@@ -26,6 +26,7 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "xla/backends/gpu/codegen/gpu_kernel_spec.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
+#include "xla/backends/gpu/runtime/kernel_spec_table.h"
 #include "xla/codegen/emitters/kernel_arguments.h"
 #include "xla/service/gpu/launch_dimensions.h"
 #include "xla/stream_executor/launch_dim.h"
@@ -164,6 +165,66 @@ TEST(CustomKernelTest, FromProtoWithClusterDims) {
   EXPECT_EQ(custom_kernel.thread_dims(), stream_executor::ThreadDim(4, 5, 6));
   EXPECT_EQ(custom_kernel.cluster_dims(), stream_executor::ClusterDim(7, 8, 9));
   EXPECT_EQ(custom_kernel.shared_memory_bytes(), 10);
+}
+
+TEST(CustomKernelTest, FromProtoWithInlineInternableKernelSpec) {
+  auto proto = ParseTextProtoOrDie<CustomKernelProto>(R"pb(
+    name: "kernel_name"
+    internable_kernel_spec {
+      kernel_spec {
+        in_process_symbol { persistent_name: "persistent_kernel_name" }
+        kernel_name: "kernel_name_in_spec"
+        arity: 42
+      }
+    }
+    block_dims { coordinates { x: 1 y: 2 z: 3 } }
+    thread_dims { coordinates { x: 4 y: 5 z: 6 } }
+    shared_memory_bytes: 7
+  )pb");
+  ASSERT_OK_AND_ASSIGN(CustomKernel custom_kernel,
+                       CustomKernel::FromProto(proto, StaticSymbolResolver));
+  EXPECT_EQ(custom_kernel.name(), "kernel_name");
+  EXPECT_EQ(custom_kernel.kernel_spec().kernel_name(), "kernel_name_in_spec");
+  EXPECT_EQ(custom_kernel.kernel_spec().arity(), 42);
+  EXPECT_EQ(custom_kernel.block_dims(), stream_executor::BlockDim(1, 2, 3));
+  EXPECT_EQ(custom_kernel.thread_dims(), stream_executor::ThreadDim(4, 5, 6));
+  EXPECT_EQ(custom_kernel.shared_memory_bytes(), 7);
+}
+
+TEST(CustomKernelTest, ToProtoAndFromProtoWithKernelSpecTable) {
+  auto proto = ParseTextProtoOrDie<CustomKernelProto>(R"pb(
+    name: "kernel_name"
+    kernel_spec {
+      in_process_symbol { persistent_name: "persistent_kernel_name" }
+      kernel_name: "kernel_name"
+      arity: 42
+    }
+    block_dims { coordinates { x: 1 y: 2 z: 3 } }
+    thread_dims { coordinates { x: 4 y: 5 z: 6 } }
+    shared_memory_bytes: 7
+  )pb");
+  ASSERT_OK_AND_ASSIGN(CustomKernel custom_kernel,
+                       CustomKernel::FromProto(proto, StaticSymbolResolver));
+
+  KernelSpecTable table;
+  custom_kernel.set_kernel_spec_table(&table);
+  ASSERT_OK_AND_ASSIGN(CustomKernelProto interned_proto,
+                       custom_kernel.ToProto());
+  EXPECT_EQ(table.size(), 1);
+  EXPECT_THAT(interned_proto, tsl::proto_testing::EqualsProto(R"pb(
+                name: "kernel_name"
+                internable_kernel_spec { kernel_spec_index: 0 }
+                block_dims { coordinates { x: 1 y: 2 z: 3 } }
+                thread_dims { coordinates { x: 4 y: 5 z: 6 } }
+                shared_memory_bytes: 7
+              )pb"));
+
+  ASSERT_OK_AND_ASSIGN(
+      CustomKernel reconstructed,
+      CustomKernel::FromProto(interned_proto, StaticSymbolResolver, &table));
+  EXPECT_EQ(reconstructed.name(), "kernel_name");
+  EXPECT_EQ(reconstructed.kernel_spec().kernel_name(), "kernel_name");
+  EXPECT_EQ(reconstructed.kernel_spec().arity(), 42);
 }
 
 }  // namespace
