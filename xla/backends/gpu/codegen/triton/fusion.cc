@@ -134,7 +134,7 @@ AsyncThunkSequence TritonFusion::Emit(
               EmitResult result) -> absl::StatusOr<ThunkSequence> {
             ASSIGN_OR_RETURN(
                 CustomKernel custom_kernel,
-                kernel::CreateOwnedCubinCustomKernel(
+                kernel::CreateSharedCubinCustomKernel(
                     result.entry.kernel_name, result.entry.binary,
                     result.kernel_arguments.args().size(),
                     result.entry.launch_dimensions.block_counts(),
@@ -254,7 +254,7 @@ xla::Future<TritonFusion::EmitResult> TritonFusion::Emit(
                                                launch_dims,
                                                /*cluster_dim=*/std::nullopt,
                                                shmem_bytes,
-                                               cubin,
+                                               std::make_shared<const std::vector<uint8_t>>(cubin),
                                                tma_metadata,
                                                use_pdl};
               });
@@ -267,8 +267,8 @@ xla::Future<TritonFusion::EmitResult> TritonFusion::Emit(
           /*discriminator=*/"TritonFusion", generate);
   return status_or_entry.Map(
       [kernel_arguments = std::move(kernel_arguments)](
-          const KernelReuseCache::Entry* entry) -> absl::StatusOr<EmitResult> {
-        return EmitResult{*entry, kernel_arguments};
+          const KernelReuseCache::Entry& entry) -> absl::StatusOr<EmitResult> {
+        return EmitResult{entry, kernel_arguments};
       });
 }
 
