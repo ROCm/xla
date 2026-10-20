@@ -105,8 +105,7 @@ class BlasLt : public gpu::BlasLt {
     RegularMatmulPlan(const BlasLt& blas_lt, MatmulDesc&& op_desc,
                       MatrixLayout&& a_desc, MatrixLayout&& b_desc,
                       MatrixLayout&& c_desc, MatrixLayout&& d_desc,
-                      bool must_swap_operands, bool has_d_scale,
-                      bool may_use_rocroller)
+                      bool must_swap_operands, bool may_use_rocroller)
         : blas_lt_(blas_lt),
           op_desc_(std::move(op_desc)),
           a_desc_(std::move(a_desc)),
@@ -114,7 +113,6 @@ class BlasLt : public gpu::BlasLt {
           c_desc_(std::move(c_desc)),
           d_desc_(std::move(d_desc)),
           must_swap_operands_(must_swap_operands),
-          has_d_scale_(has_d_scale),
           may_use_rocroller_(may_use_rocroller) {}
 
     ~RegularMatmulPlan() override = default;
@@ -146,7 +144,6 @@ class BlasLt : public gpu::BlasLt {
     MatrixLayout d_desc_;
     alignas(16) std::array<uint8_t, kMaxScaleBytes> alpha_, beta_;
     bool must_swap_operands_;
-    bool has_d_scale_;
     bool may_use_rocroller_;
     mutable absl::Mutex plan_mu_ ABSL_ACQUIRED_BEFORE(blas_lt_.rocroller_mu_,
                                                       blas_lt_.mu_);
