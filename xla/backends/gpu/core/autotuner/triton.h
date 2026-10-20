@@ -30,6 +30,7 @@ limitations under the License.
 #include "xla/backends/core/autotuner/codegen_backend.h"
 #include "xla/backends/core/mlir_context_pool.h"
 #include "xla/backends/gpu/core/autotuner/gpu_codegen_backend.h"
+#include "xla/backends/gpu/hlo/utils/conv_utils.h"
 #include "xla/hlo/analysis/alias_info.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
@@ -76,6 +77,9 @@ class TritonBackend : public GpuCodegenBackend {
 
   absl::StatusOr<std::vector<TritonGemmConfig>> GetSupportedConfigsForDot(
       const HloInstruction* instr);
+
+  absl::StatusOr<std::vector<TritonConvConfig>> GetSupportedConfigsForConv(
+      const HloInstruction& instr);
 
   absl::StatusOr<std::vector<TritonGemmConfig>> GetSupportedConfigsForScaledDot(
       const HloInstruction* instr);
