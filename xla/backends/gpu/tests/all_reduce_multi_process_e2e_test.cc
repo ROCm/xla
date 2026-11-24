@@ -139,6 +139,12 @@ absl::Status AllReduceMultiProcessTestBody(int node_id, int port) {
                  "CUDA.";
     return absl::OkStatus();
   }
+  if (!desc.gpu_compute_capability().IsCuda()) {
+    // Cross-host one-shot collectives read peer pointers out of an
+    // NCCL load/store-accessible window, which only exists on CUDA.
+    LOG(INFO) << "Cross-host one-shot collectives require CUDA.";
+    return absl::OkStatus();
+  }
 
   ABSL_ASSIGN_OR_RETURN(
       MultiProcessGpuClientSetup setup,
