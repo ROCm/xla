@@ -1128,6 +1128,82 @@ ENTRY %WhileEntry (init_data: f32[8]) -> f32[8] {
   EXPECT_EQ(CountCopies(*module), 1);
 }
 
+// A pipelined collective reads the previous iteration's gradient, and its
+// result is written in place into a stacked buffer at the previous iteration's
+// index (`prev`, tuple element 1). The next value of that index is computed
+// from the induction variable at the top of the body. Sharing one buffer for
+// both index values would need the update, and with it the collective's
+// done, to run before `next_prev` and everything that reads it, which leaves
+// nothing to overlap with the collective. Copy removal must keep the copy
+// instead of forcing that order.
+TEST_F(WhileCopyInsertionTest, KeepsCopyRatherThanOrderingAsyncDoneEarly) {
+  const std::string& hlo_string = R"(
+HloModule PipelinedCollective
+
+%add (a: f32[], b: f32[]) -> f32[] {
+  %a = f32[] parameter(0)
+  %b = f32[] parameter(1)
+  ROOT %sum = f32[] add(%a, %b)
+}
+
+%Body (p: (s32[], s32[], f32[4,16], f32[16])) -> (s32[], s32[], f32[4,16], f32[16]) {
+  %p = (s32[], s32[], f32[4,16], f32[16]) parameter(0)
+  %i = s32[] get-tuple-element(%p), index=0
+  %prev = s32[] get-tuple-element(%p), index=1
+  %stack = f32[4,16] get-tuple-element(%p), index=2
+  %grad = f32[16] get-tuple-element(%p), index=3
+  %ar-start = f32[16] all-reduce-start(%grad), replica_groups={{0,1}},
+      to_apply=%add
+  %c1 = s32[] constant(1)
+  %next_prev = s32[] subtract(%i, %c1)
+  %next_i = s32[] add(%i, %c1)
+  %work = f32[] convert(%next_prev)
+  %next_grad = f32[16] broadcast(%work), dimensions={}
+  %ar-done = f32[16] all-reduce-done(%ar-start)
+  %upd = f32[1,16] reshape(%ar-done)
+  %c0 = s32[] constant(0)
+  %stack_upd = f32[4,16] dynamic-update-slice(%stack, %upd, %prev, %c0)
+  ROOT %t = (s32[], s32[], f32[4,16], f32[16]) tuple(%next_i, %next_prev,
+      %stack_upd, %next_grad)
+}
+
+%Cond (p: (s32[], s32[], f32[4,16], f32[16])) -> pred[] {
+  %p = (s32[], s32[], f32[4,16], f32[16]) parameter(0)
+  %i = s32[] get-tuple-element(%p), index=0
+  %limit = s32[] constant(4)
+  ROOT %lt = pred[] compare(%i, %limit), direction=LT
+}
+
+ENTRY %main (stack: f32[4,16], grad: f32[16]) -> (s32[], s32[], f32[4,16], f32[16]) {
+  %stack = f32[4,16] parameter(0)
+  %grad = f32[16] parameter(1)
+  %c0 = s32[] constant(0)
+  %c1 = s32[] constant(1)
+  %init = (s32[], s32[], f32[4,16], f32[16]) tuple(%c1, %c0, %stack, %grad)
+  ROOT %while = (s32[], s32[], f32[4,16], f32[16]) while(%init),
+      condition=%Cond, body=%Body
+}
+)";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  InsertCopies(module.get());
+
+  HloInstruction* ar_done = FindInstruction(module.get(), "ar-done");
+  HloInstruction* stack_upd = FindInstruction(module.get(), "stack_upd");
+  HloInstruction* next_prev = FindInstruction(module.get(), "next_prev");
+  ASSERT_NE(ar_done, nullptr);
+  ASSERT_NE(stack_upd, nullptr);
+  ASSERT_NE(next_prev, nullptr);
+  // Nothing orders the collective's done before the next index: the update
+  // reads a copy of the index, which may run before `next_prev`.
+  HloComputation* body = module->GetComputationWithName("Body");
+  std::unique_ptr<HloReachabilityMap> reachability =
+      HloReachabilityMap::Build(body);
+  EXPECT_FALSE(reachability->IsReachable(ar_done, next_prev))
+      << module->ToString();
+  EXPECT_THAT(stack_upd->control_successors(), IsEmpty());
+  EXPECT_THAT(stack_upd->operand(2), op::Copy());
+}
+
 TEST_F(WhileCopyInsertionTest, DisableWhileLoopCopiesDuplicateInitBuffers) {
   const std::string& hlo_string = R"(
 HloModule DuplicateInitBuffers

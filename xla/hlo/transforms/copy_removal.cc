@@ -361,6 +361,9 @@ class RelativeLocationAnalysis {
       if (pred == pred->parent()->root_instruction()) {
         return false;
       }
+      if (OrdersAsyncDoneBefore(pred, succ)) {
+        return false;
+      }
       if (succ->opcode() != HloOpcode::kCopy) {
         return true;
       }
@@ -390,6 +393,36 @@ class RelativeLocationAnalysis {
                         instr2_first ? instr1 : instr2);
     }
     return true;
+  }
+
+  // Returns true if ordering `pred` before `succ` would also order the done
+  // of an asynchronous operation before `succ`, i.e. `pred` is (or runs after)
+  // an async done that does not already precede `succ`. Such an edge pulls
+  // `succ` and everything after it out of the window in which the operation
+  // can overlap other work. For example, if a pipelined reduce-scatter feeds an
+  // in-place update that reads the loop's index, forcing that update before
+  // the definition of the next index leaves no room between the collective's
+  // start and done, and the scheduler then runs it synchronously. Keeping the
+  // copy costs one copy and leaves the schedule unconstrained.
+  bool OrdersAsyncDoneBefore(const HloInstruction* pred,
+                             const HloInstruction* succ) {
+    const HloComputation* comp = pred->parent();
+    auto [it, inserted] = async_dones_.try_emplace(comp);
+    if (inserted) {
+      for (const HloInstruction* instr : comp->instructions()) {
+        if (HloDataflowAnalysis::IsAsynchronousOperationDone(
+                instr->opcode())) {
+          it->second.push_back(instr);
+        }
+      }
+    }
+    if (it->second.empty()) {
+      return false;
+    }
+    const HloReachabilityMap& rmap = pred_ordering_->reachability_map(comp);
+    return absl::c_any_of(it->second, [&](const HloInstruction* done) {
+      return rmap.IsReachable(done, pred) && !rmap.IsReachable(done, succ);
+    });
   }
 
   bool CanIntercept(const InstructionEntry& entry,
@@ -537,6 +570,10 @@ class RelativeLocationAnalysis {
   HloInstructionMap<std::vector<HloInstruction*>> ctrl_deps_;
   absl::flat_hash_map<const HloComputation*, std::vector<ForcedTarget>>
       forced_targets_;
+  // Async done instructions per computation, built on first use.
+  absl::flat_hash_map<const HloComputation*,
+                      std::vector<const HloInstruction*>>
+      async_dones_;
 };
 
 }  // namespace
