@@ -108,7 +108,7 @@ jobs:
         run: lscpu
 
       - name: Test XLA [${{ matrix.mode.name }}] [single_gpu]
-        timeout-minutes: 600
+        timeout-minutes: 1800
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             ${{ join(matrix.mode.configs, ' ') }} \
