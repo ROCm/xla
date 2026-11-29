@@ -61,7 +61,7 @@ jobs:
     needs: rocm-config
     if: github.event_name != 'pull_request_target' || github.event.label.name == 'sanitizers'
     runs-on: amd-do-linux-xla-gpu-gfx950-dpx-8
-    timeout-minutes: 960
+    timeout-minutes: 1860
     env:
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
@@ -108,7 +108,7 @@ jobs:
         run: lscpu
 
       - name: Test XLA [${{ matrix.mode.name }}] [single_gpu]
-        timeout-minutes: 1800
+        timeout-minutes: 1400
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             ${{ join(matrix.mode.configs, ' ') }} \
@@ -122,7 +122,7 @@ jobs:
 
       - name: Test XLA [${{ matrix.mode.name }}] [multi_gpu]
         if: always() && !cancelled()
-        timeout-minutes: 160
+        timeout-minutes: 860
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             ${{ join(matrix.mode.configs, ' ') }} \
@@ -134,7 +134,7 @@ jobs:
             //xla/...
 
       - name: Test XLA [${{ matrix.mode.name }}] [rocm_cpu]
-        timeout-minutes: 160
+        timeout-minutes: 460
         if: always() && !cancelled()
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
