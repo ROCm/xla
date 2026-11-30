@@ -21,9 +21,10 @@ permissions:
 on:
   workflow_dispatch:
   schedule:
-    # Daily run at 03:47 UTC. The hour is odd, so it never coincides with the
-    # even-hour XLA UT + JAX cron in rocm_xla_ci_nightly.yml.
-    - cron: "47 3 * * *"
+    # Runs every 2 days (odd days of month) at 03:47 UTC. The hour is odd, so
+    # it never coincides with the even-hour XLA UT + JAX cron in
+    # rocm_xla_ci_nightly.yml.
+    - cron: "47 3 */2 * *"
   workflow_call:
     inputs:
       repository:
