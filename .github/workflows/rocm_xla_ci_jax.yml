@@ -22,25 +22,20 @@ on:
   workflow_call:
     inputs:
       repository:
-        description: 'XLA repository to checkout'
+        description: "XLA repository to checkout"
         required: false
         type: string
-        default: 'openxla/xla'
+        default: "openxla/xla"
       ref:
-        description: 'XLA git ref to checkout'
+        description: "XLA git ref to checkout"
         required: false
         type: string
-        default: 'main'
+        default: "main"
       run_jax:
-        description: 'Set to true to run JAX tests'
+        description: "Set to true to run JAX tests"
         required: false
         type: boolean
         default: true
-      stacks:
-        description: 'ROCm stacks to test: the `stacks` output of build_tools/rocm/nightly_rocm_stacks.py. Resolved here when empty.'
-        required: false
-        type: string
-        default: ''
   pull_request_target:
     types: [labeled]
 
@@ -62,31 +57,18 @@ jobs:
       # Constant: this job only runs when the gate above passed.
       enabled: "true"
       docker-image: ${{ steps.out.outputs.docker-image }}
-      stacks: ${{ inputs.stacks || steps.stacks.outputs.stacks }}
     steps:
       - id: out
         shell: bash
         run: |
           echo "docker-image=ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f" >> "$GITHUB_OUTPUT"
 
-      - if: ${{ !inputs.stacks }}
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          sparse-checkout: |
-            build_tools/rocm
-          persist-credentials: false
-
-      - name: Resolve the ROCm stacks to test
-        if: ${{ !inputs.stacks }}
-        id: stacks
-        run: python3 build_tools/rocm/nightly_rocm_stacks.py
-
   jax-upstream:
     needs: rocm-config
     name: JAX Upstream Linux x86 AMD Instinct GPU
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
-    runs-on: amd-do-linux-xla-gpu-gfx950-dpx-4
+    runs-on: amd-do-linux-xla-gpu-gfx950-dpx-1
     timeout-minutes: 220
     # Remove this once the JAX CI is stable.
     continue-on-error: true
@@ -103,7 +85,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(needs.rocm-config.outputs.stacks) }}
+        mode:
+          - name: "therock_lts_release_7.14.1"
+            index_url: "https://repo.amd.com/rocm/whl-multi-arch/rocm_sdk_core-7.14.1-py3-none-linux_x86_64.whl"
+            version: "7.14.1"
+          - name: "therock_release"
+            index_url: "https://stable.repo.amd.com/rocm/whl-next/"
+            version: "10.0.0"
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
 
