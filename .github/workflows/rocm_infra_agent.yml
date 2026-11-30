@@ -241,7 +241,9 @@ jobs:
         timeout. It is responsible for posting its findings as a new
         comment on the issue via `gh issue comment`. It never commits,
         pushes, or opens a PR itself - if it ends up with a code change,
-        it only writes out a patch file plus a PR title/body for a later,
+        it only writes out a patch file plus a PR title/body (and, if the
+        change actually belongs on ROCm/xla's own rocm-dev-infra branch
+        rather than main, says so in a third file) for a later,
         deterministic workflow step to apply and turn into a draft PR.
         Never edit the issue body, and do not post anything to GitHub
         yourself outside of what the skill does.
@@ -267,4 +269,5 @@ jobs:
       issue_number: ${{ matrix.issue_number }}
       artifact_name: "mention-patch-${{ matrix.comment_id }}"
       commenter_login: ${{ matrix.commenter_login }}
+      base_branch: ${{ matrix.base_branch }}
     secrets: inherit

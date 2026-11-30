@@ -27,11 +27,13 @@
 # single job's own sequential steps (which is how this worked before this
 # was split out), there's no "just read the file the previous step wrote"
 # option here. If the invoked skill ends up writing /tmp/claude_fix.patch
-# (plus /tmp/claude_pr_title.txt and /tmp/claude_pr_body.txt), this
-# uploads them as an artifact under `inputs.artifact_name`, scoped to the
-# whole calling workflow run, for a later job in the caller to download
-# and apply. Callers that never produce a patch (debug-nightly-failure
-# doesn't) simply omit `artifact_name`.
+# (plus /tmp/claude_pr_title.txt and /tmp/claude_pr_body.txt, and -
+# respond-to-issue only - optionally /tmp/claude_pr_base.txt, naming which
+# ROCm/xla branch the patch actually targets), this uploads them as an
+# artifact under `inputs.artifact_name`, scoped to the whole calling
+# workflow run, for a later job in the caller to download and apply.
+# Callers that never produce a patch (debug-nightly-failure doesn't)
+# simply omit `artifact_name`.
 
 name: Claude Issue Triage
 
@@ -160,8 +162,11 @@ jobs:
       # .claude/ directory. Overlay from debug_pipeline_ref (the branch the
       # calling workflow run is testing/running from), the same way
       # claude_auto_review.yml does for the PR review skills, so a PR
-      # touching a skill exercises its own version of it.
-      - name: Fetch .claude config from ${{ inputs.debug_pipeline_ref }}
+      # touching a skill exercises its own version of it. This is a full
+      # overwrite, deliberately: `.claude/` must always be this pipeline's
+      # own version, never whatever (foreign, possibly stale) one the
+      # checked-out commit happens to carry.
+      - name: Fetch this pipeline's own config/tooling from ${{ inputs.debug_pipeline_ref }}
         if: steps.already_handled.outputs.skip != 'true'
         run: |
           git remote add rocm-xla https://github.com/ROCm/xla.git
@@ -171,6 +176,31 @@ jobs:
           # a valid ref.
           git restore --source=FETCH_HEAD --worktree -- .claude
           find .claude -type f | sort
+
+          # debug_pipeline_ref is ROCm/xla's own default branch
+          # (rocm-dev-infra) in the common case - a disjoint orphan branch
+          # (no shared history with main/openxla) carrying none of the
+          # actual XLA source tree, only this pipeline's own tooling:
+          # every .github/workflows/rocm_infra_*.yml, the
+          # collect_claude_*.sh family and friends under build_tools/rocm,
+          # ci-metrics/, debug_tools/, perf-metrics/, perf_tools/,
+          # scaling_book/ (~800 files combined, mostly under perf_tools/ and
+          # scaling_book/). None of that exists on a main/openxla-derived
+          # checkout, so respond-to-issue (which this same working tree
+          # feeds) couldn't otherwise even find the file to edit for a
+          # general-issue ask that's actually about the pipeline itself.
+          # Unlike .claude/ above, this is purely additive: only
+          # materialize a path that doesn't already exist here, never
+          # overwrite one the checked-out commit already owns - e.g.
+          # `.github/workflows/postsubmit_benchmark.yml` happens to be two
+          # unrelated files that share a name on main and rocm-dev-infra,
+          # and this must never let rocm-dev-infra's clobber main's own.
+          # `cp -n` (no-clobber) gives exactly that semantic in one shot,
+          # far cheaper than a few hundred individual `git show` calls.
+          overlay_dir="$(mktemp -d)"
+          git archive FETCH_HEAD -- .github build_tools/rocm ci-metrics debug_tools perf-metrics perf_tools scaling_book \
+            | tar -x -C "$overlay_dir"
+          cp -rn "$overlay_dir"/. ./
 
       # Only the actual bazel/run_xla_ci_build.sh invocations a skill runs
       # need the rocmless toolchain - start it here as a long-lived sidecar
@@ -250,6 +280,7 @@ jobs:
             /tmp/claude_fix.patch
             /tmp/claude_pr_title.txt
             /tmp/claude_pr_body.txt
+            /tmp/claude_pr_base.txt
           if-no-files-found: ignore
           retention-days: 1
 

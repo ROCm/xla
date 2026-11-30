@@ -62,12 +62,24 @@
 #   A single compact JSON array on stdout (diagnostics on stderr). Each
 #   element has `type: "ci_failure"` and {issue_number, comment_id,
 #   commenter_login, job_name, step_name, repository, head_sha, failure_url,
-#   run_id, job_id, instructions, instructions_hash}, or `type: "general"`
-#   and {issue_number, comment_id, commenter_login, repository, head_sha,
-#   instructions, instructions_hash} (repository/head_sha fixed at
-#   "ROCm/xla"/"main" - there's no failing job to derive them from -
-#   included only so a patch this target's skill run produces can still be
-#   applied the same way). commenter_login is the GitHub login of whoever
+#   run_id, job_id, instructions, instructions_hash, base_branch}, or
+#   `type: "general"` and {issue_number, comment_id, commenter_login,
+#   repository, head_sha, instructions, instructions_hash, base_branch}.
+#   base_branch is always the literal "main": for a ci_failure target
+#   because nightly CI only ever tests main-mirrored code, and for a
+#   general target as just the conservative default - respond-to-issue
+#   decides the real target itself (main, or ROCm/xla's own disjoint
+#   rocm-dev-infra branch, if the request turns out to be about this
+#   pipeline's own files) and overrides this by writing
+#   /tmp/claude_pr_base.txt, which claude_apply_patch.yml prefers over this
+#   field when present - see respond-to-issue/SKILL.md. repository/head_sha
+#   are likewise fixed at "ROCm/xla"/"main" for a general target - there's
+#   no failing job to derive them from, "main" is just the checkout ref
+#   claude_issue_triage.yml starts respond-to-issue's working tree from.
+#   All three fields are included (even for "general", with no distinct
+#   commit to check out) only so a patch this target's skill run produces
+#   can still be applied/PR'd the same way claude_apply_patch.yml does for
+#   a "ci_failure" target. commenter_login is the GitHub login of whoever
 #   posted the `@claude` comment - threaded all the way to
 #   claude_apply_patch.yml, which attributes the resulting commit to them
 #   (instead of the usual github-actions[bot] identity) and includes an
@@ -154,21 +166,31 @@ process_comment() {
     if [ "$IS_CI_FAILURE" != true ]; then
         echo "  -> queued (general): ${INSTRUCTIONS}" >&2
         # repository/head_sha are fixed, not derived from any failing job -
-        # there isn't one here. Still included so apply_patch_and_open_pr
-        # can apply a patch this target's skill run might produce the
-        # exact same way it does for a "ci_failure" target, with no
-        # type-specific branching of its own.
+        # there isn't one here; head_sha is just the checkout ref
+        # claude_issue_triage.yml starts from ("main" - respond-to-issue's
+        # own working tree additionally gets rocm-dev-infra's unique
+        # pipeline paths overlaid in, so it can edit either kind of file
+        # regardless). base_branch is likewise just the conservative
+        # default - respond-to-issue decides the real target itself (it
+        # knows exactly which file(s) it changed) and, if that's
+        # rocm-dev-infra instead, overrides this by writing
+        # /tmp/claude_pr_base.txt, which claude_apply_patch.yml prefers
+        # when present. Both fields are included (even with no distinct
+        # commit to check out) only so a patch this target's skill run
+        # might produce can still be applied/PR'd the same way
+        # claude_apply_patch.yml does for a "ci_failure" target.
         jq -nc \
             --arg issue_number "$ISSUE_NUMBER" \
             --arg comment_id "$COMMENT_ID" \
             --arg commenter_login "$COMMENTER_LOGIN" \
             --arg repository "$CI_REPO" \
             --arg head_sha "main" \
+            --arg base_branch "main" \
             --arg instructions "$INSTRUCTIONS" \
             --arg instructions_hash "$INSTRUCTIONS_HASH" \
             '{type: "general", issue_number: $issue_number, comment_id: $comment_id,
               commenter_login: $commenter_login,
-              repository: $repository, head_sha: $head_sha,
+              repository: $repository, head_sha: $head_sha, base_branch: $base_branch,
               instructions: $instructions, instructions_hash: $instructions_hash}'
         return
     fi
@@ -221,7 +243,7 @@ process_comment() {
           job_name: $job_name, step_name: $step_name, repository: $repository,
           head_sha: $head_sha, failure_url: $failure_url, run_id: $run_id,
           job_id: $job_id, instructions: $instructions,
-          instructions_hash: $instructions_hash}'
+          instructions_hash: $instructions_hash, base_branch: "main"}'
 }
 
 TARGETS="[]"

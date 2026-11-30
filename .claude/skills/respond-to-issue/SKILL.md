@@ -1,6 +1,6 @@
 ---
 name: respond-to-issue
-description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue - not one of the nightly monitor's own per-failure issues (those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel/gdb toolchain debug-nightly-failure and respond-to-mention use, or make a code change. A code change is written out as a plain patch file (plus a PR title/body) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue.
+description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue - not one of the nightly monitor's own per-failure issues (those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel/gdb toolchain debug-nightly-failure and respond-to-mention use, or make a code change. A code change is written out as a plain patch file (plus a PR title/body, and which of ROCm/xla's main/rocm-dev-infra branches it actually belongs to) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue.
 argument-hint: "[ci-repo] [issue-number] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
@@ -9,13 +9,28 @@ allowed-tools: Bash(gh issue comment *), Bash(gh api *), Bash(gh search prs *), 
 
 # Respond to an @claude Mention on an Ordinary Issue
 
-ROCm/xla's own default branch is already checked out in the current
-working directory - there is no specific failing commit to reproduce here
-(that's respond-to-mention's job, for the nightly monitor's own per-failure
-issues), but the same `rocmless` toolchain sidecar `debug-nightly-failure`
-and `respond-to-mention` use is already running too, if `INSTRUCTIONS`
-actually calls for building, running, or debugging something. This is the
-generic path: read the issue, do what it asks.
+ROCm/xla's `main` branch (mirrors openxla/xla - the full XLA source tree)
+is checked out in the current working directory, with one addition: every
+path this pipeline's own tooling owns - `.github/workflows/rocm_infra_*.yml`
+and friends, the `collect_claude_*.sh` family and other ROCm-only scripts
+under `build_tools/rocm/`, `.claude/skills/*`, `ci-metrics/`,
+`debug_tools/`, `perf-metrics/`, `perf_tools/`, `scaling_book/` - is
+overlaid in too, from `rocm-dev-infra`. That's ROCm/xla's own actual
+default branch: a disjoint orphan branch with no shared git history with
+`main` at all, carrying none of the actual XLA source tree, only this
+pipeline's own files. The overlay is additive only - it never replaces a
+file `main` already owns - so whichever kind of file `INSTRUCTIONS`
+actually concerns, it's already here to read and edit; you don't need to
+know which branch it lives on before you start. You **do** need to work
+out, once you've made a change, which branch it actually belongs to -
+`main` or `rocm-dev-infra` - and say so in Step 3, since the two have no
+shared history and a patch can only ever be applied/PR'd against the one
+it actually came from. There is no specific failing commit to reproduce
+here (that's respond-to-mention's job, for the nightly monitor's own
+per-failure issues), but the same `rocmless` toolchain sidecar
+`debug-nightly-failure` and `respond-to-mention` use is already running
+too, if `INSTRUCTIONS` actually calls for building, running, or debugging
+something. This is the generic path: read the issue, do what it asks.
 
 ## Arguments
 
@@ -75,9 +90,10 @@ labeled line; read the values from there.
 - **You never run `git push`, `git commit`, or `gh pr create` yourself -**
   same hard rule as respond-to-mention (a Claude Code Bash permission
   restriction, not a style choice). If you end up with a code change
-  (Step 2), write it out as a patch file (Step 3) for a deterministic
-  workflow step to apply and open as a draft PR against `ROCm/xla`'s own
-  `main` - never commit, branch, or push anything yourself.
+  (Step 2), write it out as a patch file (Step 3) - along with which
+  branch it belongs to - for a deterministic workflow step to apply and
+  open as a draft PR against it: never commit, branch, or push anything
+  yourself.
 - **State plainly, in both the PR body (if you open one) and your comment
   (Step 4), whether a change was actually built/tested or only read
   through** - never claim something "works" or "fixes" a problem without
@@ -177,7 +193,39 @@ that, working from a patch file you leave behind:
    ```
    The working tree should have exactly your change applied and nothing
    else touched - don't `git add`/`git commit`/`git checkout -b` anything.
-2. **Write the PR title and body to two more plain files**:
+2. **Decide which branch this patch actually belongs to, and record it.**
+   `main` and `rocm-dev-infra` share no git history, so this isn't
+   optional - the workflow needs to know which one to fetch and apply onto
+   before it can push anything. In practice this is purely mechanical: look
+   at the path(s) you just touched. If every one of them is under a path
+   this skill's intro said was overlaid in from `rocm-dev-infra`
+   (`.github/`, `build_tools/rocm/`, `.claude/`, `ci-metrics/`,
+   `debug_tools/`, `perf-metrics/`, `perf_tools/`, `scaling_book/`) **and**
+   it's a file that only exists because of that overlay (not one `main`
+   already had there too, like `build_tools/rocm/run_xla_ci_build.sh` or
+   `.github/workflows/ci.yml`) - it's `rocm-dev-infra`. If you're at all
+   unsure whether a given path is `main`'s own or only exists via the
+   overlay, check directly: `git show origin/rocm-dev-infra:<path>` vs.
+   `git show origin/main:<path>` (add the `rocm-xla`/`origin` remote first
+   if needed - `git remote -v`). Anything else - any ordinary XLA source
+   file, or a `main`-owned file under one of those same top-level
+   directories - is `main`. A single ask should never require touching
+   both; if you somehow find yourself editing an XLA source file and a
+   pipeline file for one instruction, that's a sign of scope creep - stick
+   to the dominant one and note the discrepancy in Step 4.
+
+   Record the decision:
+   ```
+   echo main > /tmp/claude_pr_base.txt
+   ```
+   or
+   ```
+   echo rocm-dev-infra > /tmp/claude_pr_base.txt
+   ```
+   Write exactly one of those two literal words, nothing else. Always
+   write this file whenever you write `/tmp/claude_fix.patch` - there's no
+   good default to silently fall back to if you skip it.
+3. **Write the PR title and body to two more plain files**:
    ```
    cat > /tmp/claude_pr_title.txt <<'EOF'
    [WIP] <one-line summary of the change>
@@ -188,8 +236,9 @@ that, working from a patch file you leave behind:
    ```
    The workflow treats the mere existence of a non-empty
    `/tmp/claude_fix.patch` as "there is a change to apply" - if you reach
-   this step, always write all three files; if Step 2 made no change,
-   never create any of them. If `/tmp` isn't writable in this sandbox,
+   this step, always write all four files (patch, base branch, title,
+   body); if Step 2 made no change, never create any of them. If `/tmp`
+   isn't writable in this sandbox,
    write them under `debug_tools/claude_scratch/` instead and say so
    plainly in Step 4's comment, since in that case the upload step won't
    find them and no PR will follow.
@@ -229,10 +278,11 @@ that, working from a patch file you leave behind:
    Not built or tested - written from a direct reading of the surrounding
    code only. Requested in https://github.com/<CI_REPO>/issues/<ISSUE_NUMBER>.
    ```
-3. **The workflow applies this patch directly on top of `CI_REPO`'s own
-   `main`**, pushes the resulting commit as a new branch, and opens a
-   draft PR against `main`. Not your call to make here, it's baked into
-   the workflow step itself.
+4. **The workflow applies this patch directly on top of whatever branch
+   you wrote to `/tmp/claude_pr_base.txt` in step 2**, pushes the
+   resulting commit as a new branch, and opens a draft PR against it. Not
+   your call to make beyond that one file - the actual push/PR mechanics
+   are baked into the workflow step itself.
 
 ## Step 4 — Report, as a new comment
 

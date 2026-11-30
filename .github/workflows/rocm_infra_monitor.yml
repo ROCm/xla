@@ -353,5 +353,8 @@ jobs:
       # identity to attribute the commit to - claude_apply_patch.yml treats
       # an empty commenter_login as "keep the github-actions[bot] identity".
       commenter_login: ''
+      # Always "main" (set literally by collect_claude_debug_targets.sh) -
+      # nightly CI only ever tests main-mirrored code.
+      base_branch: ${{ matrix.base_branch }}
     secrets: inherit
 
