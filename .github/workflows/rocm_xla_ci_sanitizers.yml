@@ -91,7 +91,6 @@ jobs:
           - name: "tsan"
             configs:
               - "--config=tsan"
-              - "--features=tsan"
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
 
