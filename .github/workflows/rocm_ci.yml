@@ -147,8 +147,8 @@ jobs:
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             --config=rocm_ci_hermetic \
-            --config=rocm_rbe_dynamic \
             --config=rocm_rbe \
+            --config=rocm_rbe_dynamic \
             --config=ci_single_gpu \
             --repo_env=TF_ROCM_RBE_DOCKER_IMAGE="${DOCKER_IMAGE}" \
             --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950 \
