@@ -1,0 +1,2051 @@
+{
+  "arrivals": [
+    {
+      "am_do": 6,
+      "am_hour": "00",
+      "am_nv": 6,
+      "pm_do": 66,
+      "pm_hour": "12",
+      "pm_nv": 64
+    },
+    {
+      "am_do": 16,
+      "am_hour": "01",
+      "am_nv": 6,
+      "pm_do": 105,
+      "pm_hour": "13",
+      "pm_nv": 92
+    },
+    {
+      "am_do": 14,
+      "am_hour": "02",
+      "am_nv": 16,
+      "pm_do": 108,
+      "pm_hour": "14",
+      "pm_nv": 102
+    },
+    {
+      "am_do": 37,
+      "am_hour": "03",
+      "am_nv": 32,
+      "pm_do": 27,
+      "pm_hour": "15",
+      "pm_nv": 30
+    },
+    {
+      "am_do": 48,
+      "am_hour": "04",
+      "am_nv": 40,
+      "pm_do": 41,
+      "pm_hour": "16",
+      "pm_nv": 32
+    },
+    {
+      "am_do": 62,
+      "am_hour": "05",
+      "am_nv": 62,
+      "pm_do": 93,
+      "pm_hour": "17",
+      "pm_nv": 104
+    },
+    {
+      "am_do": 106,
+      "am_hour": "06",
+      "am_nv": 70,
+      "pm_do": 26,
+      "pm_hour": "18",
+      "pm_nv": 28
+    },
+    {
+      "am_do": 83,
+      "am_hour": "07",
+      "am_nv": 76,
+      "pm_do": 85,
+      "pm_hour": "19",
+      "pm_nv": 80
+    },
+    {
+      "am_do": 71,
+      "am_hour": "08",
+      "am_nv": 76,
+      "pm_do": 37,
+      "pm_hour": "20",
+      "pm_nv": 30
+    },
+    {
+      "am_do": 122,
+      "am_hour": "09",
+      "am_nv": 128,
+      "pm_do": 26,
+      "pm_hour": "21",
+      "pm_nv": 24
+    },
+    {
+      "am_do": 124,
+      "am_hour": "10",
+      "am_nv": 116,
+      "pm_do": 23,
+      "pm_hour": "22",
+      "pm_nv": 14
+    },
+    {
+      "am_do": 57,
+      "am_hour": "11",
+      "am_nv": 58,
+      "pm_do": 4,
+      "pm_hour": "23",
+      "pm_nv": 4
+    }
+  ],
+  "arrivals_hi": 124,
+  "arrivals_lo": 4,
+  "ask_coverage": [
+    {
+      "clauses": [
+        {
+          "kind": " (XLA jobs)",
+          "nv": 643,
+          "rocm": 601,
+          "up": null
+        },
+        {
+          "kind": " (JAX jobs)",
+          "nv": 154,
+          "rocm": 144,
+          "up": null
+        }
+      ],
+      "repo": "openxla/xla"
+    },
+    {
+      "clauses": [
+        {
+          "kind": " presubmit",
+          "nv": 150,
+          "rocm": 144,
+          "up": null
+        }
+      ],
+      "repo": "jax-ml/jax"
+    }
+  ],
+  "baseline_label": null,
+  "changes": null,
+  "generated": "2026-12-01 03:59 UTC",
+  "infra": {
+    "base_do_gpus": null,
+    "base_do_nodes": null,
+    "labels_seen": 6
+  },
+  "nominal_hours": "00, 01, 02, 15, 18, 21, 22, 23",
+  "nv_peak_hours": "07, 08, 09, 10, 13, 14, 17, 19",
+  "nv_pools": [
+    {
+      "job_type": "build wheels",
+      "jobs": 228,
+      "label": "linux-x86-n4-16",
+      "over": 6,
+      "p50": "3s",
+      "p90": "3m41s",
+      "p99": "11m03s",
+      "repo": "jax-ml/jax",
+      "seen": "11-30 to 11-30"
+    },
+    {
+      "job_type": "test, build_jaxlib=false",
+      "jobs": 114,
+      "label": "linux-x86-n4-16",
+      "over": 2,
+      "p50": "3s",
+      "p90": "2m51s",
+      "p99": "10m36s",
+      "repo": "jax-ml/jax",
+      "seen": "11-30 to 11-30"
+    },
+    {
+      "job_type": "test, build_jaxlib=true",
+      "jobs": 114,
+      "label": "linux-x86-n4-16",
+      "over": 3,
+      "p50": "3s",
+      "p90": "3m03s",
+      "p99": "11m03s",
+      "repo": "jax-ml/jax",
+      "seen": "11-30 to 11-30"
+    },
+    {
+      "job_type": "XLA job",
+      "jobs": 417,
+      "label": "linux-x86-n4-16",
+      "over": 0,
+      "p50": "7s",
+      "p90": "1m46s",
+      "p99": "4m57s",
+      "repo": "openxla/xla",
+      "seen": "11-29 to 11-30"
+    },
+    {
+      "job_type": "JAX job",
+      "jobs": 417,
+      "label": "linux-x86-n4-16",
+      "over": 0,
+      "p50": "8s",
+      "p90": "2m05s",
+      "p99": "5m09s",
+      "repo": "openxla/xla",
+      "seen": "11-29 to 11-30"
+    }
+  ],
+  "peak_hours": "06, 07, 09, 10, 13, 14, 17, 19",
+  "phase_keys": [
+    "superseded",
+    "upstream",
+    "queue",
+    "setup",
+    "docker",
+    "env",
+    "test",
+    "close",
+    "gaps"
+  ],
+  "phase_labels": [
+    "Superseded runs + re-run delay",
+    "Waiting on earlier jobs",
+    "Queue for a runner",
+    "Runner set-up",
+    "Docker pull + container start",
+    "Checkout, env, wheels",
+    "Test execution",
+    "Uploads, docker stop, job close",
+    "Runner teardown + completion report"
+  ],
+  "pool_components": [
+    {
+      "component": "Queue (OpenXLA pool)",
+      "nominal_p50": "15s",
+      "nominal_p90": "39s",
+      "peak_p50": "14s",
+      "peak_p90": "28s"
+    },
+    {
+      "component": "Queue (JAX pool)",
+      "nominal_p50": "1m30s",
+      "nominal_p90": "1m30s",
+      "peak_p50": "1m45s",
+      "peak_p90": "2m18s"
+    },
+    {
+      "component": "Set-up (runner, docker, checkout, env) (OpenXLA pool)",
+      "nominal_p50": "31s",
+      "nominal_p90": "3m49s",
+      "peak_p50": "29s",
+      "peak_p90": "3m57s"
+    },
+    {
+      "component": "Set-up (runner, docker, checkout, env) (JAX pool)",
+      "nominal_p50": "1m12s",
+      "nominal_p90": "1m12s",
+      "peak_p50": "1m16s",
+      "peak_p90": "1m34s"
+    },
+    {
+      "component": "Test execution (OpenXLA pool)",
+      "nominal_p50": "11m32s",
+      "nominal_p90": "18m39s",
+      "peak_p50": "13m44s",
+      "peak_p90": "24m19s"
+    },
+    {
+      "component": "Test execution (JAX pool)",
+      "nominal_p50": "42m51s",
+      "nominal_p90": "42m51s",
+      "peak_p50": "53m20s",
+      "peak_p90": "82m21s"
+    }
+  ],
+  "pool_verdicts": [
+    {
+      "kind": "tail",
+      "nominal": "15s",
+      "peak": "14s",
+      "pool": "OpenXLA",
+      "tail": {
+        "nominal": "39s",
+        "peak": "28s"
+      }
+    },
+    {
+      "kind": "tail",
+      "nominal": "1m30s",
+      "peak": "1m45s",
+      "pool": "JAX",
+      "tail": {
+        "nominal": "1m30s",
+        "peak": "2m18s"
+      }
+    }
+  ],
+  "rbe": [
+    {
+      "cpath_p50": "0s",
+      "cpath_p90": "0s",
+      "ratio": "n/a",
+      "sampled": 89,
+      "set": "OpenXLA ROCm presubmit, XLA job (`single_gpu`)",
+      "wall_p50": "2m25s",
+      "wall_p90": "2m49s"
+    },
+    {
+      "cpath_p50": "8m02s",
+      "cpath_p90": "9m45s",
+      "ratio": "2x",
+      "sampled": 90,
+      "set": "OpenXLA ROCm presubmit, JAX job",
+      "wall_p50": "13m46s",
+      "wall_p90": "21m08s"
+    },
+    {
+      "cpath_p50": "3m52s",
+      "cpath_p90": "8m13s",
+      "ratio": "2x",
+      "sampled": 89,
+      "set": "OpenXLA NV presubmit, XLA T4 job (Google RBE)",
+      "wall_p50": "9m31s",
+      "wall_p90": "18m24s"
+    },
+    {
+      "cpath_p50": "14s",
+      "cpath_p90": "7m49s",
+      "ratio": "10x",
+      "sampled": 90,
+      "set": "JAX ROCm presubmit",
+      "wall_p50": "2m11s",
+      "wall_p90": "10m03s"
+    },
+    {
+      "cpath_p50": "4m01s",
+      "cpath_p90": "8m05s",
+      "ratio": "2x",
+      "sampled": 90,
+      "set": "JAX NV presubmit (Google RBE)",
+      "wall_p50": "8m24s",
+      "wall_p90": "13m11s"
+    }
+  ],
+  "repos": [
+    {
+      "band_hours": [
+        {
+          "commits": "8 / 8",
+          "exec": "15m00s / 15m22s",
+          "hours": "00:00-03:00 (nominal)",
+          "queue": "40s / 32s",
+          "test": "12m11s / 14m37s",
+          "tts": "15m35s / 16m44s"
+        },
+        {
+          "commits": "39 / 41",
+          "exec": "20m08s / 18m16s",
+          "hours": "03:00-06:00",
+          "queue": "39s / 4m18s",
+          "test": "17m49s / 16m46s",
+          "tts": "22m03s / 21m25s"
+        },
+        {
+          "commits": "56 / 62",
+          "exec": "22m49s / 15m41s",
+          "hours": "06:00-09:00 (peak)",
+          "queue": "24s / 2m37s",
+          "test": "21m50s / 15m07s",
+          "tts": "32m21s / 19m13s"
+        },
+        {
+          "commits": "72 / 89",
+          "exec": "33m06s / 21m04s",
+          "hours": "09:00-12:00 (peak)",
+          "queue": "19s / 2m12s",
+          "test": "31m09s / 20m31s",
+          "tts": "47m36s / 27m46s"
+        },
+        {
+          "commits": "55 / 56",
+          "exec": "20m45s / 16m01s",
+          "hours": "12:00-15:00 (peak)",
+          "queue": "35s / 16s",
+          "test": "19m14s / 15m29s",
+          "tts": "26m48s / 18m26s"
+        },
+        {
+          "commits": "29 / 27",
+          "exec": "20m21s / 24m24s",
+          "hours": "15:00-18:00",
+          "queue": "25s / 14s",
+          "test": "18m41s / 23m31s",
+          "tts": "26m01s / 26m04s"
+        },
+        {
+          "commits": "35 / 37",
+          "exec": "18m39s / 20m15s",
+          "hours": "18:00-21:00",
+          "queue": "41s / 2m26s",
+          "test": "17m00s / 19m02s",
+          "tts": "26m09s / 23m48s"
+        },
+        {
+          "commits": "8 / 8",
+          "exec": "19m27s / 18m37s",
+          "hours": "21:00-24:00 (nominal)",
+          "queue": "41s / 8s",
+          "test": "19m04s / 17m56s",
+          "tts": "20m58s / 20m02s"
+        }
+      ],
+      "band_rows": [
+        {
+          "lane": "ROCm",
+          "metric": "Time to signal (per commit)",
+          "n": "158 / 33",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "16m19s"
+          },
+          "nominal_p90": "26m25s",
+          "peak_p50": "19m42s",
+          "peak_p90": "35m11s"
+        },
+        {
+          "lane": "NV",
+          "metric": "Time to signal (per commit)",
+          "n": "179 / 35",
+          "nominal_p50": "16m21s",
+          "nominal_p90": "23m40s",
+          "peak_p50": "14m24s",
+          "peak_p90": "21m12s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Queue wait (every lane job)",
+          "n": "328 / 64",
+          "nominal_p50": "15s",
+          "nominal_p90": "39s",
+          "peak_p50": "14s",
+          "peak_p90": "28s"
+        },
+        {
+          "lane": "NV",
+          "metric": "Queue wait (every lane job)",
+          "n": "363 / 71",
+          "nominal_p50": "8s",
+          "nominal_p90": "11s",
+          "peak_p50": "9s",
+          "peak_p90": "2m19s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Job execution, XLA job",
+          "n": "154 / 33",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "12m55s"
+          },
+          "nominal_p90": {
+            "mark": "win",
+            "text": "19m45s"
+          },
+          "peak_p50": "15m34s",
+          "peak_p90": "29m00s"
+        },
+        {
+          "lane": "NV",
+          "metric": "Job execution, XLA job",
+          "n": "179 / 36",
+          "nominal_p50": "16m06s",
+          "nominal_p90": "23m06s",
+          "peak_p50": "13m44s",
+          "peak_p90": "20m31s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Test step, XLA job",
+          "n": "154 / 33",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "9m10s"
+          },
+          "nominal_p90": {
+            "mark": "win",
+            "text": "16m06s"
+          },
+          "peak_p50": {
+            "mark": "win",
+            "text": "12m00s"
+          },
+          "peak_p90": "25m12s"
+        },
+        {
+          "lane": "NV",
+          "metric": "Test step, XLA job",
+          "n": "179 / 36",
+          "nominal_p50": "15m44s",
+          "nominal_p90": "22m20s",
+          "peak_p50": "13m18s",
+          "peak_p90": "19m20s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Job execution, JAX job",
+          "n": "167 / 31",
+          "nominal_p50": "12m46s",
+          "nominal_p90": "21m17s",
+          "peak_p50": "14m44s",
+          "peak_p90": "24m13s"
+        },
+        {
+          "lane": "NV",
+          "metric": "Job execution, JAX job",
+          "n": "184 / 35",
+          "nominal_p50": "11m21s",
+          "nominal_p90": "18m12s",
+          "peak_p50": "9m31s",
+          "peak_p90": "15m06s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Test step, JAX job",
+          "n": "167 / 31",
+          "nominal_p50": "12m20s",
+          "nominal_p90": "20m48s",
+          "peak_p50": "14m03s",
+          "peak_p90": "23m47s"
+        },
+        {
+          "lane": "NV",
+          "metric": "Test step, JAX job",
+          "n": "184 / 35",
+          "nominal_p50": "10m33s",
+          "nominal_p90": "17m45s",
+          "peak_p50": "8m18s",
+          "peak_p90": "13m49s"
+        }
+      ],
+      "compare": {
+        "comparable": true,
+        "nv": 643,
+        "per_test": {
+          "direction": "faster",
+          "factor": "1.06"
+        },
+        "rocm": 601,
+        "share": "93"
+      },
+      "coverage_clauses": [
+        {
+          "label": "OpenXLA (XLA jobs)",
+          "nv": 643,
+          "per_test": {
+            "direction": "faster",
+            "factor": "1.06"
+          },
+          "rocm": 601,
+          "share": "93"
+        },
+        {
+          "label": "OpenXLA (JAX jobs)",
+          "nv": 154,
+          "per_test": {
+            "direction": "slower",
+            "factor": "1.92"
+          },
+          "rocm": 144,
+          "share": "94"
+        }
+      ],
+      "coverage_rows": [
+        {
+          "family": "OpenXLA (XLA jobs)",
+          "lane": "ROCm",
+          "p50": "14m03s",
+          "per_test": {
+            "mark": "win",
+            "text": "1.40s"
+          },
+          "sampled": 5,
+          "suite": "601 (428 + 173)"
+        },
+        {
+          "family": "OpenXLA (XLA jobs)",
+          "lane": "NV/CUDA",
+          "p50": "16m00s",
+          "per_test": "1.49s",
+          "sampled": 5,
+          "suite": "643"
+        },
+        {
+          "family": "OpenXLA (JAX jobs)",
+          "lane": "ROCm",
+          "p50": "16m17s",
+          "per_test": "6.78s",
+          "sampled": 55,
+          "suite": "144"
+        },
+        {
+          "family": "OpenXLA (JAX jobs)",
+          "lane": "NV/CUDA",
+          "p50": "9m05s",
+          "per_test": "3.54s",
+          "sampled": 50,
+          "suite": "154"
+        }
+      ],
+      "extra_metrics": [],
+      "has_families": true,
+      "jobs_nv": 2,
+      "jobs_rocm": 2,
+      "label": "OpenXLA",
+      "metrics": {
+        "nightly_bazel": {
+          "do": "36m03s  (n=9)",
+          "rbe": "11m21s  (n=24)"
+        },
+        "nightly_pytest": {
+          "do": "87m40s  (n=8)"
+        },
+        "queue_nominal": {
+          "do": "39s  (n=80)",
+          "nv": "11s  (n=84)"
+        },
+        "queue_peak": {
+          "do": "24s  (n=456)",
+          "nv": "2m02s  (n=460)"
+        },
+        "tts_nominal": {
+          "do": "26m25s  (n=33)",
+          "nv": "23m40s  (n=35)",
+          "rbe": "18m39s  (n=64)"
+        },
+        "tts_peak": {
+          "do": "35m11s  (n=158)",
+          "nv": "21m12s  (n=179)",
+          "rbe": "24m25s  (n=321)"
+        }
+      },
+      "nightly": [],
+      "nv_commits": 328,
+      "phase_lanes": [
+        {
+          "approval": {
+            "max": "59m32s",
+            "median": "59m32s",
+            "n": 1,
+            "other": "NV"
+          },
+          "lane": "ROCm",
+          "rerun": 0,
+          "signalled": 302,
+          "superseded": 0,
+          "unsignalled": 134
+        },
+        {
+          "approval": {
+            "max": "59m31s",
+            "median": "59m31s",
+            "n": 1,
+            "other": "ROCm"
+          },
+          "lane": "NV",
+          "rerun": 0,
+          "signalled": 328,
+          "superseded": 0,
+          "unsignalled": 108
+        }
+      ],
+      "phase_slowest": [
+        {
+          "family": "XLA jobs (last on 19/31)",
+          "lane_signal": "41m54s",
+          "line_item": "ROCm Time to signal presubmit (DO)",
+          "n": 31,
+          "phases": {
+            "close": "3s",
+            "docker": "8s",
+            "env": "3m17s",
+            "gaps": "3s",
+            "queue": "16s",
+            "setup": "1s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "28m57s"
+            },
+            "upstream": "1m08s"
+          },
+          "total": "33m53s"
+        },
+        {
+          "family": "JAX jobs (last on 12/31)",
+          "lane_signal": "41m54s",
+          "line_item": "ROCm Time to signal presubmit (DO)",
+          "n": 31,
+          "phases": {
+            "close": "4s",
+            "docker": "8s",
+            "env": "9s",
+            "gaps": "3s",
+            "queue": "15s",
+            "setup": "1s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "28m55s"
+            },
+            "upstream": "1m08s"
+          },
+          "total": "30m43s"
+        },
+        {
+          "family": "XLA jobs (last on 31/33)",
+          "lane_signal": "28m35s",
+          "line_item": "NV Time to signal presubmit (NV)",
+          "n": 33,
+          "phases": {
+            "close": "1s",
+            "docker": "32s",
+            "env": "8s",
+            "gaps": "4s",
+            "queue": "25s",
+            "setup": "2s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "25m49s"
+            },
+            "upstream": "2s"
+          },
+          "total": "27m04s"
+        },
+        {
+          "family": "JAX jobs (last on 2/33)",
+          "lane_signal": "28m35s",
+          "line_item": "NV Time to signal presubmit (NV)",
+          "n": 33,
+          "phases": {
+            "close": "1s",
+            "docker": "1m10s",
+            "env": "12s",
+            "gaps": "4s",
+            "queue": "26s",
+            "setup": "2s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "14m39s"
+            },
+            "upstream": "2s"
+          },
+          "total": "16m37s"
+        }
+      ],
+      "phase_typical": [
+        {
+          "family": "XLA jobs (last on 33/60)",
+          "lane_signal": "18m11s",
+          "line_item": "ROCm Time to signal presubmit (DO)",
+          "n": 60,
+          "phases": {
+            "close": "3s",
+            "docker": "9s",
+            "env": "3m26s",
+            "gaps": "3s",
+            "queue": "20s",
+            "setup": "1s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "10m14s"
+            },
+            "upstream": "2m17s"
+          },
+          "total": "16m33s"
+        },
+        {
+          "family": "JAX jobs (last on 27/60)",
+          "lane_signal": "18m11s",
+          "line_item": "ROCm Time to signal presubmit (DO)",
+          "n": 60,
+          "phases": {
+            "close": "4s",
+            "docker": "9s",
+            "env": "9s",
+            "gaps": "3s",
+            "queue": "20s",
+            "setup": "1s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "12m59s"
+            },
+            "upstream": "2m17s"
+          },
+          "total": "16m02s"
+        },
+        {
+          "family": "XLA jobs (last on 60/66)",
+          "lane_signal": "14m34s",
+          "line_item": "NV Time to signal presubmit (NV)",
+          "n": 66,
+          "phases": {
+            "close": "0s",
+            "docker": "19s",
+            "env": "7s",
+            "gaps": "4s",
+            "queue": "28s",
+            "setup": "2s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "13m10s"
+            },
+            "upstream": "3s"
+          },
+          "total": "14m14s"
+        },
+        {
+          "family": "JAX jobs (last on 6/66)",
+          "lane_signal": "14m34s",
+          "line_item": "NV Time to signal presubmit (NV)",
+          "n": 66,
+          "phases": {
+            "close": "1s",
+            "docker": "55s",
+            "env": "11s",
+            "gaps": "4s",
+            "queue": "36s",
+            "setup": "2s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "8m30s"
+            },
+            "upstream": "3s"
+          },
+          "total": "10m23s"
+        }
+      ],
+      "repo": "openxla/xla",
+      "rocm_commits": 302,
+      "same_commit": {
+        "largest_gap": [
+          {
+            "nv": "4m23s",
+            "pr": 54250,
+            "ratio": "4.5x",
+            "rocm": "19m46s",
+            "sha": "a4ed31ef5e",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "18m17s"
+              },
+              {
+                "phase": "waiting on earlier jobs",
+                "value": "54s"
+              }
+            ]
+          },
+          {
+            "nv": "5m14s",
+            "pr": null,
+            "ratio": "4.2x",
+            "rocm": "22m02s",
+            "sha": "f93ff6369c",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "21m07s"
+              },
+              {
+                "phase": "waiting on earlier jobs",
+                "value": "21s"
+              }
+            ]
+          },
+          {
+            "nv": "5m38s",
+            "pr": null,
+            "ratio": "3.9x",
+            "rocm": "21m43s",
+            "sha": "18841ee290",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "20m40s"
+              },
+              {
+                "phase": "waiting on earlier jobs",
+                "value": "24s"
+              }
+            ]
+          },
+          {
+            "nv": "6m11s",
+            "pr": null,
+            "ratio": "3.8x",
+            "rocm": "23m48s",
+            "sha": "b4f0e75388",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "22m48s"
+              },
+              {
+                "phase": "waiting on earlier jobs",
+                "value": "26s"
+              }
+            ]
+          },
+          {
+            "nv": "4m45s",
+            "pr": null,
+            "ratio": "3.7x",
+            "rocm": "17m40s",
+            "sha": "6e7168790a",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "14m51s"
+              },
+              {
+                "phase": "waiting on earlier jobs",
+                "value": "2m10s"
+              }
+            ]
+          },
+          {
+            "nv": "4m08s",
+            "pr": null,
+            "ratio": "3.7x",
+            "rocm": "15m21s",
+            "sha": "5ef1e69a94",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "14m25s"
+              },
+              {
+                "phase": "waiting on earlier jobs",
+                "value": "23s"
+              }
+            ]
+          },
+          {
+            "nv": "4m15s",
+            "pr": 53275,
+            "ratio": "3.6x",
+            "rocm": "15m12s",
+            "sha": "241131acb6",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "13m03s"
+              },
+              {
+                "phase": "waiting on earlier jobs",
+                "value": "1m30s"
+              }
+            ]
+          },
+          {
+            "nv": "4m38s",
+            "pr": 54230,
+            "ratio": "3.5x",
+            "rocm": "16m21s",
+            "sha": "71c8c272bd",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "14m44s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "40s"
+              }
+            ]
+          },
+          {
+            "nv": "8m24s",
+            "pr": null,
+            "ratio": "3.5x",
+            "rocm": "29m37s",
+            "sha": "ed394990a6",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "25m14s"
+              },
+              {
+                "phase": "checkout, env, wheels",
+                "value": "3m38s"
+              }
+            ]
+          },
+          {
+            "nv": "11m59s",
+            "pr": null,
+            "ratio": "3.4x",
+            "rocm": "40m44s",
+            "sha": "e2d8c83393",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "33m16s"
+              },
+              {
+                "phase": "checkout, env, wheels",
+                "value": "3m32s"
+              }
+            ]
+          }
+        ],
+        "matched": [
+          {
+            "commits": 287,
+            "job_type": "XLA job",
+            "p50": "10m10s / 13m17s",
+            "p90": "18m40s / 21m20s",
+            "p99": "34m57s / 31m17s",
+            "ratio": "0.72x",
+            "tail": "25m14s / 14m27s"
+          },
+          {
+            "commits": 281,
+            "job_type": "JAX job",
+            "p50": "13m32s / 8m07s",
+            "p90": "20m53s / 13m20s",
+            "p99": "44m06s / 20m04s",
+            "ratio": "1.62x",
+            "tail": "23m19s / 9m47s"
+          }
+        ],
+        "n_both": 287,
+        "n_failed": 13,
+        "outliers": {
+          "nv": {
+            "nv_p50": "26m02s",
+            "other_slow": 4,
+            "other_slow_pct": "14",
+            "prs": 29,
+            "queue": "20s",
+            "ratio": "0.83x",
+            "rocm_p50": "22m05s",
+            "teardown": "4s",
+            "test": "17m37s"
+          },
+          "rocm": {
+            "nv_p50": "16m16s",
+            "other_slow": 4,
+            "other_slow_pct": "14",
+            "prs": 29,
+            "queue": "16s",
+            "ratio": "2.15x",
+            "rocm_p50": "33m19s",
+            "teardown": "3s",
+            "test": "31m33s"
+          }
+        },
+        "ratio": {
+          "faster": 64,
+          "faster_pct": "22",
+          "p10": "0.83x",
+          "p50": "1.26x",
+          "p90": "2.25x",
+          "p99": "3.85x"
+        }
+      },
+      "tail_rows": [
+        {
+          "job_type": "*commit time to signal*",
+          "lane": "ROCm",
+          "n": 302,
+          "p50": "18m15s",
+          "p90": "31m31s",
+          "p95": "43m14s",
+          "p99": "53m05s"
+        },
+        {
+          "job_type": "JAX job",
+          "lane": "ROCm",
+          "n": 296,
+          "p50": "14m03s",
+          "p90": "22m23s",
+          "p95": "28m17s",
+          "p99": "52m20s"
+        },
+        {
+          "job_type": "XLA job",
+          "lane": "ROCm",
+          "n": 302,
+          "p50": "14m06s",
+          "p90": "26m28s",
+          "p95": "32m46s",
+          "p99": "48m38s"
+        },
+        {
+          "job_type": "*commit time to signal*",
+          "lane": "NV",
+          "n": 328,
+          "p50": "14m32s",
+          "p90": "23m09s",
+          "p95": "26m15s",
+          "p99": "36m12s"
+        },
+        {
+          "job_type": "JAX job",
+          "lane": "NV",
+          "n": 328,
+          "p50": "9m16s",
+          "p90": "15m01s",
+          "p95": "17m50s",
+          "p99": "21m58s"
+        },
+        {
+          "job_type": "XLA job",
+          "lane": "NV",
+          "n": 328,
+          "p50": "13m50s",
+          "p90": "22m32s",
+          "p95": "25m46s",
+          "p99": "32m59s"
+        }
+      ],
+      "vs_nv": {
+        "exe50": {
+          "nv": "10m46s",
+          "rocm": "14m08s"
+        },
+        "exe90": {
+          "nv": "19m43s",
+          "rocm": "23m10s"
+        },
+        "q50": {
+          "nv": "8s",
+          "rocm": "14s"
+        },
+        "tts50": {
+          "nv": "14m32s",
+          "rocm": "18m15s"
+        },
+        "tts90": {
+          "nv": "23m09s",
+          "rocm": "31m31s"
+        }
+      }
+    },
+    {
+      "band_hours": [
+        {
+          "commits": "2 / 2",
+          "exec": "9m14s / 13m40s",
+          "hours": "00:00-03:00 (nominal)",
+          "queue": "38s / 4s",
+          "test": "8m30s / 11m43s",
+          "tts": "9m53s / 14m29s"
+        },
+        {
+          "commits": "9 / 9",
+          "exec": "10m27s / 11m35s",
+          "hours": "03:00-06:00",
+          "queue": "35s / 4s",
+          "test": "10m04s / 10m56s",
+          "tts": "11m14s / 13m18s"
+        },
+        {
+          "commits": "13 / 12",
+          "exec": "10m04s / 12m31s",
+          "hours": "06:00-09:00 (peak)",
+          "queue": "37s / 3s",
+          "test": "9m38s / 11m09s",
+          "tts": "10m44s / 12m38s"
+        },
+        {
+          "commits": "24 / 23",
+          "exec": "10m02s / 11m22s",
+          "hours": "09:00-12:00 (peak)",
+          "queue": "42s / 5s",
+          "test": "9m38s / 10m42s",
+          "tts": "11m19s / 11m57s"
+        },
+        {
+          "commits": "23 / 23",
+          "exec": "11m43s / 14m37s",
+          "hours": "12:00-15:00 (peak)",
+          "queue": "41s / 7s",
+          "test": "11m01s / 12m56s",
+          "tts": "12m46s / 17m04s"
+        },
+        {
+          "commits": "24 / 22",
+          "exec": "9m36s / 12m46s",
+          "hours": "15:00-18:00",
+          "queue": "41s / 10m29s",
+          "test": "9m08s / 12m10s",
+          "tts": "8m56s / 22m19s"
+        },
+        {
+          "commits": "11 / 11",
+          "exec": "7m54s / 13m54s",
+          "hours": "18:00-21:00",
+          "queue": "23s / 10s",
+          "test": "7m32s / 11m58s",
+          "tts": "8m56s / 14m20s"
+        },
+        {
+          "commits": "5 / 5",
+          "exec": "9m54s / 14m12s",
+          "hours": "21:00-24:00 (nominal)",
+          "queue": "19s / 3s",
+          "test": "9m33s / 11m32s",
+          "tts": "10m13s / 14m41s"
+        }
+      ],
+      "band_rows": [
+        {
+          "lane": "ROCm",
+          "metric": "Time to signal (per commit)",
+          "n": "74 / 11",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "8m21s"
+          },
+          "nominal_p90": {
+            "mark": "win",
+            "text": "10m12s"
+          },
+          "peak_p50": {
+            "mark": "win",
+            "text": "4m34s"
+          },
+          "peak_p90": {
+            "mark": "win",
+            "text": "11m40s"
+          }
+        },
+        {
+          "lane": "NV",
+          "metric": "Time to signal (per commit)",
+          "n": "72 / 11",
+          "nominal_p50": "14m05s",
+          "nominal_p90": "18m41s",
+          "peak_p50": "11m34s",
+          "peak_p90": "17m37s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Queue wait (every lane job)",
+          "n": "226 / 33",
+          "nominal_p50": "15s",
+          "nominal_p90": "38s",
+          "peak_p50": "16s",
+          "peak_p90": "40s"
+        },
+        {
+          "lane": "NV",
+          "metric": "Queue wait (every lane job)",
+          "n": "297 / 44",
+          "nominal_p50": "2s",
+          "nominal_p90": "10s",
+          "peak_p50": "4s",
+          "peak_p90": "6m47s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Job execution, tests, jaxlib from PyPI",
+          "n": "76 / 11",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "3m08s"
+          },
+          "nominal_p90": {
+            "mark": "win",
+            "text": "9m16s"
+          },
+          "peak_p50": {
+            "mark": "win",
+            "text": "2m14s"
+          },
+          "peak_p90": {
+            "mark": "win",
+            "text": "9m55s"
+          }
+        },
+        {
+          "lane": "NV",
+          "metric": "Job execution, tests, jaxlib from PyPI",
+          "n": "72 / 11",
+          "nominal_p50": "14m02s",
+          "nominal_p90": "15m00s",
+          "peak_p50": "9m20s",
+          "peak_p90": "13m27s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Test step, tests, jaxlib from PyPI",
+          "n": "76 / 11",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "1m23s"
+          },
+          "nominal_p90": {
+            "mark": "win",
+            "text": "8m50s"
+          },
+          "peak_p50": {
+            "mark": "win",
+            "text": "1m27s"
+          },
+          "peak_p90": {
+            "mark": "win",
+            "text": "9m27s"
+          }
+        },
+        {
+          "lane": "NV",
+          "metric": "Test step, tests, jaxlib from PyPI",
+          "n": "72 / 11",
+          "nominal_p50": "10m47s",
+          "nominal_p90": "14m16s",
+          "peak_p50": "8m28s",
+          "peak_p90": "12m11s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Job execution, tests, jaxlib built from source",
+          "n": "74 / 11",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "7m55s"
+          },
+          "nominal_p90": {
+            "mark": "win",
+            "text": "9m54s"
+          },
+          "peak_p50": {
+            "mark": "win",
+            "text": "3m54s"
+          },
+          "peak_p90": {
+            "mark": "win",
+            "text": "10m50s"
+          }
+        },
+        {
+          "lane": "NV",
+          "metric": "Job execution, tests, jaxlib built from source",
+          "n": "74 / 11",
+          "nominal_p50": "9m39s",
+          "nominal_p90": "10m44s",
+          "peak_p50": "7m52s",
+          "peak_p90": "11m42s"
+        },
+        {
+          "lane": "ROCm",
+          "metric": "Test step, tests, jaxlib built from source",
+          "n": "74 / 11",
+          "nominal_p50": {
+            "mark": "win",
+            "text": "7m34s"
+          },
+          "nominal_p90": {
+            "mark": "win",
+            "text": "9m33s"
+          },
+          "peak_p50": {
+            "mark": "win",
+            "text": "2m24s"
+          },
+          "peak_p90": {
+            "mark": "win",
+            "text": "10m17s"
+          }
+        },
+        {
+          "lane": "NV",
+          "metric": "Test step, tests, jaxlib built from source",
+          "n": "74 / 11",
+          "nominal_p50": "7m46s",
+          "nominal_p90": "10m10s",
+          "peak_p50": "6m56s",
+          "peak_p90": "10m39s"
+        }
+      ],
+      "compare": {
+        "comparable": true,
+        "nv": 150,
+        "per_test": {
+          "direction": "faster",
+          "factor": "1.16"
+        },
+        "rocm": 144,
+        "share": "96"
+      },
+      "coverage_clauses": [
+        {
+          "label": "JAX",
+          "nv": 150,
+          "per_test": {
+            "direction": "faster",
+            "factor": "1.16"
+          },
+          "rocm": 144,
+          "share": "96"
+        }
+      ],
+      "coverage_rows": [
+        {
+          "family": "JAX",
+          "lane": "ROCm",
+          "p50": "9m27s",
+          "per_test": {
+            "mark": "win",
+            "text": "3.94s"
+          },
+          "sampled": 26,
+          "suite": "144"
+        },
+        {
+          "family": "JAX",
+          "lane": "NV/CUDA",
+          "p50": "11m24s",
+          "per_test": "4.56s",
+          "sampled": 27,
+          "suite": "150"
+        }
+      ],
+      "extra_metrics": [
+        {
+          "do": "pending: not a GitHub Actions workflow, needs definition (owner: user)",
+          "metric": "Jax-lab complete run (minutes)",
+          "nv": null,
+          "rbe": "n/a"
+        }
+      ],
+      "has_families": false,
+      "jobs_nv": 4,
+      "jobs_rocm": 3,
+      "label": "JAX",
+      "metrics": {
+        "nightly_bazel": {
+          "do": "36m03s  (n=9)",
+          "rbe": "11m21s  (n=24)"
+        },
+        "nightly_pytest": {
+          "do": "87m40s  (n=8)"
+        },
+        "queue_nominal": {
+          "do": "1m00s  (n=62)",
+          "nv": "10s  (n=44)"
+        },
+        "queue_peak": {
+          "do": "56s  (n=370)",
+          "nv": "6m44s  (n=308)"
+        },
+        "tts_nominal": {
+          "do": "10m12s  (n=11)",
+          "nv": "18m41s  (n=11)",
+          "rbe": "8m55s  (n=33)"
+        },
+        "tts_peak": {
+          "do": "11m40s  (n=74)",
+          "nv": "17m37s  (n=72)",
+          "rbe": "9m52s  (n=226)"
+        }
+      },
+      "nightly": [
+        "wheel_tests_continuous.yml",
+        "wheel_tests_nightly_release.yml"
+      ],
+      "nv_commits": 107,
+      "phase_lanes": [
+        {
+          "approval": {
+            "max": "25m12s",
+            "median": "13m02s",
+            "n": 6,
+            "other": "NV"
+          },
+          "lane": "ROCm",
+          "rerun": 0,
+          "signalled": 111,
+          "superseded": 0,
+          "unsignalled": 3
+        },
+        {
+          "approval": {
+            "max": "25m09s",
+            "median": "13m04s",
+            "n": 6,
+            "other": "ROCm"
+          },
+          "lane": "NV",
+          "rerun": 0,
+          "signalled": 107,
+          "superseded": 0,
+          "unsignalled": 7
+        }
+      ],
+      "phase_slowest": [
+        {
+          "family": "all jobs",
+          "lane_signal": {
+            "mark": "pending",
+            "text": "\u2014"
+          },
+          "line_item": "ROCm Time to signal presubmit (DO)",
+          "n": 12,
+          "phases": {
+            "close": "2s",
+            "docker": "44s",
+            "env": "6s",
+            "gaps": "3s",
+            "queue": "25s",
+            "setup": "2s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "11m47s"
+            },
+            "upstream": "1s"
+          },
+          "total": "13m11s"
+        },
+        {
+          "family": "all jobs",
+          "lane_signal": {
+            "mark": "pending",
+            "text": "\u2014"
+          },
+          "line_item": "NV Time to signal presubmit (NV)",
+          "n": 11,
+          "phases": {
+            "close": "5s",
+            "docker": "1m00s",
+            "env": "13s",
+            "gaps": "3s",
+            "queue": "4m07s",
+            "setup": "1s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "18m09s"
+            },
+            "upstream": "1s"
+          },
+          "total": "23m40s"
+        }
+      ],
+      "phase_typical": [
+        {
+          "family": "all jobs",
+          "lane_signal": {
+            "mark": "pending",
+            "text": "\u2014"
+          },
+          "line_item": "ROCm Time to signal presubmit (DO)",
+          "n": 23,
+          "phases": {
+            "close": "1s",
+            "docker": "1m18s",
+            "env": "6s",
+            "gaps": "3s",
+            "queue": "34s",
+            "setup": "2s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "2m29s"
+            },
+            "upstream": "1s"
+          },
+          "total": "4m34s"
+        },
+        {
+          "family": "all jobs",
+          "lane_signal": {
+            "mark": "pending",
+            "text": "\u2014"
+          },
+          "line_item": "NV Time to signal presubmit (NV)",
+          "n": 21,
+          "phases": {
+            "close": "5s",
+            "docker": "1m06s",
+            "env": "8s",
+            "gaps": "3s",
+            "queue": "18s",
+            "setup": "1s",
+            "superseded": "0s",
+            "test": {
+              "mark": "dominant",
+              "text": "9m35s"
+            },
+            "upstream": "1s"
+          },
+          "total": "11m18s"
+        }
+      ],
+      "repo": "jax-ml/jax",
+      "rocm_commits": 111,
+      "same_commit": {
+        "largest_gap": [
+          {
+            "nv": "11m38s",
+            "pr": 42610,
+            "ratio": "1.4x",
+            "rocm": "15m45s",
+            "sha": "06561cad3b",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "13m09s"
+              },
+              {
+                "phase": "docker pull + container start",
+                "value": "1m37s"
+              }
+            ]
+          },
+          {
+            "nv": "8m56s",
+            "pr": 43007,
+            "ratio": "1.3x",
+            "rocm": "11m23s",
+            "sha": "3b95c4152c",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "10m48s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "14s"
+              }
+            ]
+          },
+          {
+            "nv": "12m08s",
+            "pr": 42796,
+            "ratio": "1.3x",
+            "rocm": "15m17s",
+            "sha": "eb8583106e",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "14m41s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "13s"
+              }
+            ]
+          },
+          {
+            "nv": "12m02s",
+            "pr": 42624,
+            "ratio": "1.2x",
+            "rocm": "14m24s",
+            "sha": "dc89833ba0",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "13m46s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "12s"
+              }
+            ]
+          },
+          {
+            "nv": "9m12s",
+            "pr": null,
+            "ratio": "1.1x",
+            "rocm": "10m14s",
+            "sha": "af3c851569",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "9m39s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "12s"
+              }
+            ]
+          },
+          {
+            "nv": "9m06s",
+            "pr": 42998,
+            "ratio": "1.1x",
+            "rocm": "9m58s",
+            "sha": "f3bf81f396",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "9m26s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "13s"
+              }
+            ]
+          },
+          {
+            "nv": "13m24s",
+            "pr": null,
+            "ratio": "1.1x",
+            "rocm": "14m20s",
+            "sha": "b081c4b7ef",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "13m35s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "19s"
+              }
+            ]
+          },
+          {
+            "nv": "13m42s",
+            "pr": null,
+            "ratio": "1.0x",
+            "rocm": "13m13s",
+            "sha": "52f177f1dd",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "10m40s"
+              },
+              {
+                "phase": "docker pull + container start",
+                "value": "1m37s"
+              }
+            ]
+          },
+          {
+            "nv": "11m07s",
+            "pr": null,
+            "ratio": "0.9x",
+            "rocm": "10m33s",
+            "sha": "906cbd8efb",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "10m01s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "10s"
+              }
+            ]
+          },
+          {
+            "nv": "10m46s",
+            "pr": null,
+            "ratio": "0.9x",
+            "rocm": "10m01s",
+            "sha": "3686e9c8e3",
+            "where": [
+              {
+                "phase": "test execution",
+                "value": "8m58s"
+              },
+              {
+                "phase": "queue for a runner",
+                "value": "38s"
+              }
+            ]
+          }
+        ],
+        "matched": [
+          {
+            "commits": 98,
+            "job_type": "tests, jaxlib from PyPI",
+            "p50": "1m25s / 8m26s",
+            "p90": "9m10s / 12m45s",
+            "p99": "12m40s / 24m38s",
+            "ratio": "0.17x",
+            "tail": "10m30s / 11m04s"
+          },
+          {
+            "commits": 98,
+            "job_type": "tests, jaxlib built from source",
+            "p50": "2m20s / 6m56s",
+            "p90": "10m22s / 10m26s",
+            "p99": "13m37s / 20m17s",
+            "ratio": "0.35x",
+            "tail": "11m12s / 9m57s"
+          }
+        ],
+        "n_both": 98,
+        "n_failed": 9,
+        "outliers": {
+          "nv": {
+            "nv_p50": "21m30s",
+            "other_slow": 1,
+            "other_slow_pct": "10",
+            "prs": 10,
+            "queue": "24s",
+            "ratio": "0.18x",
+            "rocm_p50": "3m36s",
+            "teardown": "3s",
+            "test": "4m17s"
+          },
+          "rocm": {
+            "nv_p50": "13m08s",
+            "other_slow": 1,
+            "other_slow_pct": "10",
+            "prs": 10,
+            "queue": "25s",
+            "ratio": "0.95x",
+            "rocm_p50": "13m04s",
+            "teardown": "3s",
+            "test": "12m06s"
+          }
+        },
+        "ratio": {
+          "faster": 91,
+          "faster_pct": "93",
+          "p10": "0.20x",
+          "p50": "0.43x",
+          "p90": "0.93x",
+          "p99": "1.28x"
+        }
+      },
+      "tail_rows": [
+        {
+          "job_type": "*commit time to signal*",
+          "lane": "ROCm",
+          "n": 111,
+          "p50": "4m31s",
+          "p90": "11m37s",
+          "p95": "12m58s",
+          "p99": "15m12s"
+        },
+        {
+          "job_type": "blocking gate (1 test)",
+          "lane": "ROCm",
+          "n": 111,
+          "p50": "2m22s",
+          "p90": "3m42s",
+          "p95": "4m20s",
+          "p99": "4m48s"
+        },
+        {
+          "job_type": "test, build_jaxlib=false",
+          "lane": "ROCm",
+          "n": 111,
+          "p50": "2m51s",
+          "p90": "9m49s",
+          "p95": "11m24s",
+          "p99": "13m57s"
+        },
+        {
+          "job_type": "test, build_jaxlib=wheel",
+          "lane": "ROCm",
+          "n": 111,
+          "p50": "3m52s",
+          "p90": "10m54s",
+          "p95": "11m59s",
+          "p99": "14m51s"
+        },
+        {
+          "job_type": "*commit time to signal*",
+          "lane": "NV",
+          "n": 107,
+          "p50": "11m22s",
+          "p90": "18m24s",
+          "p95": "21m40s",
+          "p99": "32m54s"
+        },
+        {
+          "job_type": "build wheels",
+          "lane": "NV",
+          "n": 214,
+          "p50": "4m26s",
+          "p90": "6m01s",
+          "p95": "6m36s",
+          "p99": "8m01s"
+        },
+        {
+          "job_type": "test, build_jaxlib=false",
+          "lane": "NV",
+          "n": 107,
+          "p50": "9m39s",
+          "p90": "14m25s",
+          "p95": "18m10s",
+          "p99": "27m03s"
+        },
+        {
+          "job_type": "test, build_jaxlib=true",
+          "lane": "NV",
+          "n": 107,
+          "p50": "7m59s",
+          "p90": "11m03s",
+          "p95": "12m42s",
+          "p99": "21m36s"
+        }
+      ],
+      "vs_nv": {
+        "exe50": {
+          "nv": "6m49s",
+          "rocm": {
+            "mark": "win",
+            "text": "2m54s"
+          }
+        },
+        "exe90": {
+          "nv": "11m40s",
+          "rocm": {
+            "mark": "win",
+            "text": "10m11s"
+          }
+        },
+        "q50": {
+          "nv": "3s",
+          "rocm": "16s"
+        },
+        "tts50": {
+          "nv": "11m22s",
+          "rocm": {
+            "mark": "win",
+            "text": "4m31s"
+          }
+        },
+        "tts90": {
+          "nv": "18m24s",
+          "rocm": {
+            "mark": "win",
+            "text": "11m37s"
+          }
+        }
+      }
+    }
+  ],
+  "scale_sets": [
+    {
+      "gpus": "1",
+      "jobs": 824,
+      "label": "amd-do-linux-xla-gpu-gfx950-dpx-1",
+      "max": "2m41s",
+      "p50": "13s",
+      "p90": "30s",
+      "p99": "1m06s"
+    },
+    {
+      "gpus": "1",
+      "jobs": 465,
+      "label": "amd-do-linux-jax-bzl-gpu-gfx950-1",
+      "max": "2m22s",
+      "p50": "16s",
+      "p90": "41s",
+      "p99": "1m39s"
+    },
+    {
+      "gpus": "0 (CPU)",
+      "jobs": 50,
+      "label": "amd-do-linux.jax.cpu",
+      "max": "1m07s",
+      "p50": "56s",
+      "p90": "1m02s",
+      "p99": "1m07s"
+    },
+    {
+      "gpus": "4",
+      "jobs": 16,
+      "label": "amd-do-linux.jax.gpu.gfx950.4",
+      "max": "1m10s",
+      "p50": "40s",
+      "p90": "1m08s",
+      "p99": "1m10s"
+    },
+    {
+      "gpus": "1",
+      "jobs": 16,
+      "label": "amd-do-linux.jax.gpu.gfx950.1",
+      "max": "2m24s",
+      "p50": "1m38s",
+      "p90": "2m18s",
+      "p99": "2m23s"
+    },
+    {
+      "gpus": "8",
+      "jobs": 16,
+      "label": "amd-do-linux.jax.gpu.gfx950.8",
+      "max": "1m07s",
+      "p50": "38s",
+      "p90": "44s",
+      "p99": "1m04s"
+    }
+  ],
+  "shared_peak_hours": 7,
+  "span": "1 day",
+  "swing": "31.0",
+  "teardown": [
+    {
+      "jobs": 618,
+      "label": "amd-do-linux-xla-gpu-gfx950-dpx-1",
+      "over": 0,
+      "p50": "3s",
+      "p90": "4s",
+      "p99": "5s",
+      "worst": "1m01s"
+    },
+    {
+      "jobs": 460,
+      "label": "amd-do-linux-jax-bzl-gpu-gfx950-1",
+      "over": 0,
+      "p50": "3s",
+      "p90": "4s",
+      "p99": "5s",
+      "worst": "31s"
+    },
+    {
+      "jobs": 50,
+      "label": "amd-do-linux.jax.cpu",
+      "over": 0,
+      "p50": "4s",
+      "p90": "6s",
+      "p99": "46s",
+      "worst": "1m01s"
+    },
+    {
+      "jobs": 15,
+      "label": "amd-do-linux.jax.gpu.gfx950.4",
+      "over": 0,
+      "p50": "3s",
+      "p90": "4s",
+      "p99": "4s",
+      "worst": "4s"
+    },
+    {
+      "jobs": 15,
+      "label": "amd-do-linux.jax.gpu.gfx950.1",
+      "over": 0,
+      "p50": "2s",
+      "p90": "3s",
+      "p99": "3s",
+      "worst": "3s"
+    },
+    {
+      "jobs": 16,
+      "label": "amd-do-linux.jax.gpu.gfx950.8",
+      "over": 0,
+      "p50": "3s",
+      "p90": "4s",
+      "p99": "4s",
+      "worst": "4s"
+    }
+  ],
+  "window": "2026-11-30 03:55 to 2026-12-01 03:55 UTC"
+}
