@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package xla.gpu;
 
+import "xla/backends/gpu/runtime/kernel_spec_table.proto";
 import "xla/backends/gpu/runtime/thunk.proto";
 import "xla/service/cpu/executable.proto";
 import "xla/service/gpu/dense_data_intermediate.proto";
@@ -103,6 +104,8 @@ message GpuExecutableProto {
   optional xla.cpu.TargetMachineOptionsProto cpu_target_machine_options = 15;
 
   reserved 16;  // buffer_allocations_debug_summary (rolled back)
+
+  KernelSpecTableProto kernel_spec_table = 999;
 
   reserved 7;
 }
