@@ -26,8 +26,6 @@ on:
   schedule:
     # Main XLA UT + JAX run: every 6 hours at :47 (even hours UTC)
     - cron: "47 */6 * * *"
-  pull_request_target:
-    types: [labeled]
   pull_request:
     branches:
       - rocm-dev-infra

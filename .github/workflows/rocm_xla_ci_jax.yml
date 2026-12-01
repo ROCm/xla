@@ -36,8 +36,6 @@ on:
         required: false
         type: boolean
         default: true
-  pull_request_target:
-    types: [labeled]
 
 jobs:
   # Same trigger gate as rocm_xla_ci_nightly.yml, which is the usual caller:
