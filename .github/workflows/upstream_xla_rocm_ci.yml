@@ -7,7 +7,6 @@ on:
     branches:
       - rocm-dev-infra
     paths:
-      - 'build_tools/rocm/execute_ci_build_upstream.sh'
       - '.github/workflows/upstream_xla_rocm_ci.yml'
 concurrency:
   group: ${{ github.event.pull_request.number && format('Upstream ROCm CI-PR-{0}', github.event.pull_request.number) || format('{0}-{1}', github.workflow, github.ref) }}
