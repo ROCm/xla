@@ -195,12 +195,25 @@ jobs:
           # ("main").
           FETCH_REF="${{ inputs.head_sha }}"
           BASE_BRANCH="${{ inputs.base_branch }}"
+          FETCH_REPO="${{ inputs.repository }}"
           if [ -s /tmp/claude_pr_base.txt ]; then
             BASE_BRANCH=$(tr -d '[:space:]' < /tmp/claude_pr_base.txt)
             FETCH_REF="$BASE_BRANCH"
             if [ "$BASE_BRANCH" != "main" ] && [ "$BASE_BRANCH" != "rocm-dev-infra" ]; then
               echo "::warning::claude_pr_base.txt contained an unexpected value ('${BASE_BRANCH}') - refusing to guess, skipping."
               exit 0
+            fi
+            # rocm-dev-infra is ROCm/xla's own disjoint orphan branch - it
+            # has no shared history with main and does not exist in
+            # inputs.repository at all for a ci_failure/auto_verify-style
+            # caller (almost always openxla/xla). Fetching "rocm-dev-infra"
+            # from there 404s outright, so once the override resolves to it,
+            # always fetch from ROCm/xla instead, regardless of what
+            # inputs.repository says - confirmed in production on
+            # ROCm/xla#1637, where this made the ci_failure flow unable to
+            # ever target rocm-dev-infra.
+            if [ "$BASE_BRANCH" = "rocm-dev-infra" ]; then
+              FETCH_REPO="ROCm/xla"
             fi
           fi
 
@@ -226,24 +239,24 @@ jobs:
           BRANCH="claude/verify-fix/${SHA_SHORT}-${PATCH_HASH}-${{ github.run_id }}"
 
           # Base the fix on the exact commit/branch the skill that produced
-          # this patch actually worked from (inputs.repository@FETCH_REF -
-          # for a ci_failure/auto_verify fix, the same commit
-          # claude_issue_triage.yml's "Checkout the commit that failed" step
-          # checked out; for a general-issue fix, whichever branch
-          # BASE_BRANCH resolved to above), not on any arbitrary tip. For
-          # the former, the red->green->red cycle that produced the patch
-          # only proves it works against that one commit - rebasing onto a
-          # later tip (ROCm/xla's or even openxla/xla's own main) would ship
-          # something that was never actually verified. GitHub allows
-          # fetching an arbitrary commit SHA directly (no need to walk
-          # main's history to find it), and since that head_sha only gets
-          # older relative to ROCm/xla's main (kept in sync by
-          # sync_upstream.yml) the push below is normally pushing a commit
-          # the remote already has as an ancestor, not a fresh tip it might
-          # not have caught up to yet.
+          # this patch actually worked from (FETCH_REPO@FETCH_REF - for a
+          # ci_failure/auto_verify fix, inputs.repository (almost always
+          # openxla/xla) at the same commit claude_issue_triage.yml's
+          # "Checkout the commit that failed" step checked out; for a
+          # general-issue fix targeting rocm-dev-infra, always ROCm/xla,
+          # per FETCH_REPO above), not on any arbitrary tip. For the former,
+          # the red->green->red cycle that produced the patch only proves it
+          # works against that one commit - rebasing onto a later tip
+          # (ROCm/xla's or even openxla/xla's own main) would ship something
+          # that was never actually verified. GitHub allows fetching an
+          # arbitrary commit SHA directly (no need to walk main's history to
+          # find it), and since that head_sha only gets older relative to
+          # ROCm/xla's main (kept in sync by sync_upstream.yml) the push
+          # below is normally pushing a commit the remote already has as an
+          # ancestor, not a fresh tip it might not have caught up to yet.
           WORKDIR=$(mktemp -d)
           git -C "$WORKDIR" init -q
-          git -C "$WORKDIR" remote add upstream "https://github.com/${{ inputs.repository }}.git"
+          git -C "$WORKDIR" remote add upstream "https://github.com/${FETCH_REPO}.git"
           git -C "$WORKDIR" fetch -q --depth=1 upstream "$FETCH_REF"
           git -C "$WORKDIR" checkout -q -b "$BRANCH" FETCH_HEAD
 
