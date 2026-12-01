@@ -74,7 +74,6 @@ struct EstimationContext {
   const se::DeviceDescription& device_description;
   // When set, replaces the XLA cost model for this dot.
   const OrigamiDotCostModel* origami = nullptr;
-  OrigamiEstimateOptions origami_options;
 };
 
 absl::StatusOr<absl::Duration> EstimateRunTimeWithConfig(
@@ -113,8 +112,7 @@ absl::StatusOr<OrderedEstimatesAndConfigs> EstimateConfigs(
     bool enable_same_shape_multi_output_fusion) {
   if (context.origami != nullptr) {
     absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
-        estimates = context.origami->EstimateRunTimes(context.dot, configs,
-                                                      context.origami_options);
+        estimates = context.origami->EstimateRunTimes(context.dot, configs);
     if (estimates.ok()) {
       OrderedEstimatesAndConfigs ordered;
       for (const auto& [config, duration] : *estimates) {
@@ -242,9 +240,6 @@ std::string CostModelGemmTilingOptions::ToString() const {
   if (filter.has_value()) {
     absl::StrAppend(&s, " filter: ", *filter);
   }
-  absl::StrAppend(&s, " restrict_knobs: ", restrict_knobs);
-  absl::StrAppend(&s, " drop_narrow_reads: ", drop_narrow_reads);
-  absl::StrAppend(&s, " heuristics_variance: ", heuristics_variance);
   absl::StrAppend(&s, " }");
   return s;
 }
@@ -292,30 +287,6 @@ absl::StatusOr<CostModelGemmTilingOptions> ParseCostModelGemmTilingOptions(
       } else {
         return absl::InvalidArgumentError(
             absl::StrCat("Could not parse 'mixin_only_faster' value: ", value));
-      }
-    } else if (key == "heuristics_variance") {
-      double val = 0.0;
-      if (absl::SimpleAtod(value, &val) && val >= 0.0) {
-        parsed_options.heuristics_variance = val;
-      } else {
-        return absl::InvalidArgumentError(absl::StrCat(
-            "Could not parse 'heuristics_variance' value: ", value));
-      }
-    } else if (key == "drop_narrow_reads") {
-      int val = 0;
-      if (absl::SimpleAtoi(value, &val)) {
-        parsed_options.drop_narrow_reads = (val != 0);
-      } else {
-        return absl::InvalidArgumentError(
-            absl::StrCat("Could not parse 'drop_narrow_reads' value: ", value));
-      }
-    } else if (key == "restrict_knobs") {
-      int val = 0;
-      if (absl::SimpleAtoi(value, &val)) {
-        parsed_options.restrict_knobs = (val != 0);
-      } else {
-        return absl::InvalidArgumentError(
-            absl::StrCat("Could not parse 'restrict_knobs' value: ", value));
       }
     } else if (key == "filter") {
       float val = 0.f;
@@ -439,9 +410,6 @@ absl::StatusOr<std::vector<TritonGemmConfig>> OptimizeConfigsWithCostModel(
 
   detail::ExtractedModuleAndContext extracted =
       detail::CreateEstimationContext(dot, device_description, debug_options);
-  extracted.context.origami_options = {options.restrict_knobs,
-                                       options.drop_narrow_reads,
-                                       options.heuristics_variance};
   const detail::EstimationContext& context = extracted.context;
 
   VLOG(1) << "Performing Cost Model config optimizations with "

@@ -15,14 +15,12 @@ limitations under the License.
 
 #include "xla/backends/gpu/autotuner/triton/origami_cost_model.h"
 
-#include <algorithm>
 #include <memory>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "absl/status/status.h"
-#include "absl/time/time.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
@@ -127,11 +125,27 @@ TEST_F(OrigamiDotCostModelTest, EstimatesAreFiniteAndOrdered) {
   }
 }
 
-TEST_F(OrigamiDotCostModelTest, NumWarpsDoesNotChangeTheEstimate) {
+TEST_F(OrigamiDotCostModelTest, NumWarpsReachesOrigamiThroughWaveGroup) {
+  // Origami prices each wave's share of the macrotile as mt / wave_group, so
+  // num_warps must change the estimate once it is mapped onto one.
   TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
   std::vector<TritonGemmConfig> configs = {
       Config(128, 128, 64, /*stages=*/2, /*warps=*/4),
       Config(128, 128, 64, /*stages=*/2, /*warps=*/8)};
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 2);
+  EXPECT_NE(estimates.at(configs[0]), estimates.at(configs[1]));
+}
+
+TEST_F(OrigamiDotCostModelTest, ExcessWarpsDoNotLookFaster) {
+  // A 64x8 tile holds 4 MFMA tiles, so w8 cannot beat w4: the extra waves have
+  // no instruction tile. Without a cap Origami divides the macrotile by 8 and
+  // prices half an instruction per wave, making w8 look twice as fast.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  std::vector<TritonGemmConfig> configs = {
+      Config(64, 8, 128, /*stages=*/1, /*warps=*/4),
+      Config(64, 8, 128, /*stages=*/1, /*warps=*/8)};
   TF_ASSERT_OK_AND_ASSIGN(
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
   ASSERT_EQ(estimates.size(), 2);
@@ -149,34 +163,6 @@ TEST_F(OrigamiDotCostModelTest, NumStagesReachesOrigamiThroughOccupancy) {
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
   ASSERT_EQ(estimates.size(), 2);
   EXPECT_LT(estimates.at(configs[0]), estimates.at(configs[1]));
-}
-
-TEST_F(OrigamiDotCostModelTest, HeuristicsVarianceWidensTheTieBreakBand) {
-  // Within the band Origami orders tied tiles by arithmetic intensity, so a
-  // wider band can change which shapes make the cut. Outside it, ranking is
-  // by latency alone and the band is inert.
-  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI350X()));
-  const HloDotInstruction* dot = ParseDot(kBf16Gemm);
-  std::vector<TritonGemmConfig> configs = {
-      Config(16, 32, 256, 4, 4), Config(32, 64, 32, 4, 4),
-      Config(64, 64, 64, 4, 4), Config(128, 128, 64, 2, 4),
-      Config(256, 256, 64, 2, 8)};
-  auto best = [&](double variance) {
-    auto estimates = model
-                         ->EstimateRunTimes(dot, configs,
-                                            {/*restrict_knobs=*/false,
-                                             /*drop_narrow_reads=*/false,
-                                             /*heuristics_variance=*/variance})
-                         .value();
-    return std::min_element(
-               estimates.begin(), estimates.end(),
-               [](const auto& a, const auto& b) { return a.second < b.second; })
-        ->first;
-  };
-
-  // Deterministic, and not sensitive to leftover global state.
-  EXPECT_EQ(best(0.0), best(0.0));
-  EXPECT_EQ(best(0.5), best(0.5));
 }
 
 TEST_F(OrigamiDotCostModelTest, PricesTilesNarrowerThanTheMfmaInstruction) {
@@ -256,27 +242,6 @@ ENTRY e {
   TF_ASSERT_OK_AND_ASSIGN(auto estimates,
                           model->EstimateRunTimes(ParseDot(kHlo), configs));
   EXPECT_THAT(estimates, Not(IsEmpty()));
-}
-
-TEST_F(OrigamiDotCostModelTest, DropsSubCacheLineReadsOfLargeOperands) {
-  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI350X()));
-  const HloDotInstruction* dot = ParseDot(kBf16Gemm);
-  // block_n=32 reads the 32MB rhs in 64-byte strips; block_n=64 fills a line.
-  std::vector<TritonGemmConfig> configs = {Config(16, 32, 256, 4, 4),
-                                           Config(32, 64, 32, 4, 4)};
-
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto kept, model->EstimateRunTimes(dot, configs,
-                                         {/*restrict_knobs=*/false,
-                                          /*drop_narrow_reads=*/true}));
-  EXPECT_THAT(kept, Not(IsEmpty()));
-  for (const auto& [c, duration] : kept) EXPECT_NE(c.block_n, 32);
-
-  TF_ASSERT_OK_AND_ASSIGN(
-      auto all, model->EstimateRunTimes(dot, configs,
-                                        {/*restrict_knobs=*/false,
-                                         /*drop_narrow_reads=*/false}));
-  EXPECT_GT(all.size(), kept.size());
 }
 
 }  // namespace

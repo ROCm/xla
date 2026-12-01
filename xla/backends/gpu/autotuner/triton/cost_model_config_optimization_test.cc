@@ -500,15 +500,13 @@ TEST_F(CostModelConfigOptimizationHloTest, OrigamiFallsBackOnCudaTarget) {
   EXPECT_EQ(optimized.size(), 2);
 }
 
-TEST_F(CostModelConfigOptimizationHloTest, ParsesTopConfigsOption) {
+TEST_F(CostModelConfigOptimizationHloTest, IgnoresUnknownOption) {
   google::protobuf::Map<std::string, std::string> options;
-  options["drop_narrow_reads"] = "0";
+  options["drop_narrow_reads"] = "0";  // a removed option
+  options["mixin"] = "3";
   ASSERT_OK_AND_ASSIGN(detail::CostModelGemmTilingOptions parsed,
                        detail::ParseCostModelGemmTilingOptions(options));
-  EXPECT_EQ(parsed.drop_narrow_reads, false);
-
-  options["drop_narrow_reads"] = "nonsense";
-  EXPECT_FALSE(detail::ParseCostModelGemmTilingOptions(options).ok());
+  EXPECT_EQ(parsed.mixin, 3);
 }
 
 TEST_F(CostModelConfigOptimizationHloTest, OrigamiKeepsDefaultSetAsFloor) {

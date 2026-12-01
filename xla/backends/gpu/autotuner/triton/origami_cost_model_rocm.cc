@@ -17,6 +17,7 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -57,26 +58,23 @@ using ::origami::hardware_t;
 using ::origami::problem_t;
 using ::origami::transpose_t;
 
-// What Origami actually consumes: tile shape, MFMA size, occupancy.
-using OrigamiKey = std::tuple<int, int, int, int, int>;
+// What Origami actually consumes: tile shape, MFMA size, occupancy and the
+// wave group it derives from num_warps.
+using OrigamiKey = std::tuple<int, int, int, int, int, int, int>;
 
 OrigamiKey KeyOfOrigamiConfig(const config_t& c) {
-  return {static_cast<int>(c.mt.m), static_cast<int>(c.mt.n),
-          static_cast<int>(c.mt.k), static_cast<int>(c.mi.m), c.occupancy};
+  const auto& t = c.tensile();
+  return {static_cast<int>(c.mt.m),
+          static_cast<int>(c.mt.n),
+          static_cast<int>(c.mt.k),
+          static_cast<int>(c.mi.m),
+          c.occupancy,
+          t.wave_group_m,
+          t.wave_group_n};
 }
 
 // Separates Origami's rank within a tie; well below any real estimate.
 constexpr absl::Duration kRankEpsilon = absl::Nanoseconds(1);
-
-// Origami has no counterpart for these, so sweeping them multiplies the
-// candidate set without the model being able to discriminate. Values follow
-// tritonBLAS, which pins rather than searches them.
-bool HasAllowedKnobs(const TritonGemmConfig& c) {
-  if (c.is_tma_allowed || c.is_warp_specialization_allowed) return false;
-  if (c.num_warps != 4 && c.num_warps != 8) return false;
-  if (c.num_stages != 2 && c.num_stages != 3) return false;
-  return true;
-}
 
 struct MatrixInstruction {
   int64_t m;
@@ -88,7 +86,6 @@ struct MatrixInstruction {
 // the async-copy path (Triton's composePaddedLayoutForAsyncCopyCDNA4).
 constexpr int64_t kGfx950PadInterval = 512;
 constexpr int64_t kGfx950PadElems = 16;
-constexpr int64_t kCacheLineBytes = 128;
 constexpr int kMaxOccupancy = 8;
 
 std::optional<data_type_t> ToOrigamiDtype(PrimitiveType type) {
@@ -136,6 +133,36 @@ std::optional<MatrixInstruction> GetMatrixInstruction(absl::string_view gfx,
   }
   if (!k.has_value()) return std::nullopt;
   return MatrixInstruction{mn, mn, *k};
+}
+
+// Triton's num_warps as a 2D wave group, split to follow the tile's aspect
+// ratio the way Triton lays warps out. Origami reads it for SIMD occupancy
+// and for sizing each wave's LDS reads; without it every config is modelled
+// at the 2x2 default regardless of its num_warps.
+//
+// Capped at one MFMA tile per wave in each dimension: a wave cannot own less
+// than an instruction, so warps past the cap are idle rather than useful, and
+// tie with the largest group that fits. Uncapped, narrow tiles were given wave
+// groups that measured far slower than Origami predicted.
+std::pair<int, int> WaveGroup(int num_warps, const dim3_t& mt,
+                              const MatrixInstruction& mi) {
+  const int warps = num_warps > 0 ? num_warps : 4;
+  const int max_m = std::max<int>(1, mt.m / mi.m);
+  const int max_n = std::max<int>(1, mt.n / mi.n);
+  std::pair<int, int> best{1, 1};
+  double best_skew = std::numeric_limits<double>::max();
+  for (int wg_m = 1; wg_m <= std::min(warps, max_m); wg_m *= 2) {
+    const int wg_n = std::min(warps / wg_m, max_n);
+    if (wg_n < 1) continue;
+    const double m = static_cast<double>(mt.m) / wg_m;
+    const double n = static_cast<double>(mt.n) / wg_n;
+    const double skew = m > n ? m / n : n / m;
+    if (skew < best_skew) {
+      best_skew = skew;
+      best = {wg_m, wg_n};
+    }
+  }
+  return best;
 }
 
 int64_t PaddedElems(int64_t n) {
@@ -224,11 +251,10 @@ absl::StatusOr<DotShape> GetDotShape(const HloDotInstruction* dot) {
 class OrigamiDotCostModel::Impl {
  public:
   Impl(hardware_t hardware, std::string gfx, int64_t shared_memory_limit,
-       int64_t l2_bytes, double clock_ghz)
+       double clock_ghz)
       : hardware_(std::move(hardware)),
         gfx_(std::move(gfx)),
         shared_memory_limit_(shared_memory_limit),
-        l2_bytes_(l2_bytes),
         clock_ghz_(clock_ghz),
         async_copy_(gfx_ == "gfx950") {}
 
@@ -237,27 +263,17 @@ class OrigamiDotCostModel::Impl {
   // and num_stages never reach the model.
   absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
   EstimateRunTimes(const HloDotInstruction* dot,
-                   absl::Span<const TritonGemmConfig> configs,
-                   const OrigamiEstimateOptions& options) const {
+                   absl::Span<const TritonGemmConfig> configs) const {
     ABSL_ASSIGN_OR_RETURN(DotShape shape, GetDotShape(dot));
     ABSL_ASSIGN_OR_RETURN(problem_t problem, MakeProblem(dot, shape));
 
     const int64_t lhs_bits = primitive_util::BitWidth(shape.lhs_type);
     const int64_t rhs_bits = primitive_util::BitWidth(shape.rhs_type);
     const int64_t operand_bits = std::max(lhs_bits, rhs_bits);
-    const transpose_t a_trans =
-        ContractingIsMinor(dot->operand(0)->shape(), shape.lhs_contracting);
-    const transpose_t b_trans =
-        ContractingIsMinor(dot->operand(1)->shape(), shape.rhs_contracting);
-
     absl::flat_hash_map<OrigamiKey, config_t> by_key;
     std::vector<std::pair<TritonGemmConfig, OrigamiKey>> runnable;
     runnable.reserve(configs.size());
     for (const TritonGemmConfig& config : configs) {
-      if (options.drop_narrow_reads &&
-          HasNarrowDramRead(config, shape, a_trans, b_trans)) {
-        continue;
-      }
       std::optional<config_t> c =
           MakeOrigamiConfig(config, lhs_bits, rhs_bits, operand_bits);
       if (!c.has_value()) continue;
@@ -268,15 +284,17 @@ class OrigamiDotCostModel::Impl {
     absl::flat_hash_map<TritonGemmConfig, absl::Duration> estimates;
     if (runnable.empty()) return estimates;
 
-    // Process-global; every call in a compilation passes the same value.
-    origami::runtime_options::get().heuristics_variance =
-        options.heuristics_variance;
-
     std::vector<config_t> unique;
     unique.reserve(by_key.size());
     for (const auto& [key, c] : by_key) unique.push_back(c);
-    std::vector<origami::prediction_result_t> ranked =
-        origami::rank_configs(problem, hardware_, unique);
+    // Origami signals errors by throwing; XLA does not use exceptions.
+    std::vector<origami::prediction_result_t> ranked;
+    try {
+      ranked = origami::rank_configs(problem, hardware_, unique);
+    } catch (const std::exception& e) {
+      return absl::InternalError(
+          absl::StrCat("Origami rank_configs failed: ", e.what()));
+    }
 
     absl::flat_hash_map<OrigamiKey, absl::Duration> priced;
     priced.reserve(by_key.size());
@@ -348,32 +366,6 @@ class OrigamiDotCostModel::Impl {
     return problem;
   }
 
-  // True when a tile reads an operand in strips narrower than a cache line
-  // AND that operand is too large to stay resident in L2, so the wasted
-  // fraction of each line reaches DRAM. Only the non-contracting dimension
-  // counts: where the contracting dimension is minor-most, the rest of the
-  // line is what the same workgroup reads on its next k-iteration. Origami
-  // assumes the sharing holds either way and under-predicts such tilings by
-  // ~2x. See docs/origami-upstream-issue.md.
-  bool HasNarrowDramRead(const TritonGemmConfig& config, const DotShape& shape,
-                         transpose_t a_trans, transpose_t b_trans) const {
-    const int64_t lhs_bits = primitive_util::BitWidth(shape.lhs_type);
-    const int64_t rhs_bits = primitive_util::BitWidth(shape.rhs_type);
-    const int64_t batch = std::max<int64_t>(shape.b, 1);
-
-    auto narrow = [&](transpose_t trans, int64_t tile_dim, int64_t problem_dim,
-                      int64_t bits, int64_t elems) {
-      if (trans == transpose_t::T) return false;
-      return CeilOfRatio<int64_t>(tile_dim * bits, 8) < kCacheLineBytes &&
-             CeilOfRatio<int64_t>(elems * bits, 8) > l2_bytes_ &&
-             tile_dim < problem_dim;
-    };
-    return narrow(a_trans, config.block_m, shape.m, lhs_bits,
-                  batch * shape.m * shape.k) ||
-           narrow(b_trans, config.block_n, shape.n, rhs_bits,
-                  batch * shape.k * shape.n);
-  }
-
   std::optional<config_t> MakeOrigamiConfig(const TritonGemmConfig& config,
                                             int64_t lhs_bits, int64_t rhs_bits,
                                             int64_t operand_bits) const {
@@ -389,23 +381,25 @@ class OrigamiDotCostModel::Impl {
     if (!mi.has_value()) return std::nullopt;
 
     config_t c;
-    // A tile narrower than the MFMA still issues whole instructions, with the
-    // remainder masked off, so price it at that footprint. Dropping these
-    // instead costs us the measured winners on skinny-N GEMMs, where block_n
-    // is routinely 8.
-    c.mt = dim3_t(std::max<int64_t>(config.block_m, mi->m),
-                  std::max<int64_t>(config.block_n, mi->n), config.block_k);
+    // Tiles narrower than the MFMA are passed through: Origami ceil-divides mt
+    // by mi, and rounding here would instead shrink the modelled grid, which
+    // is derived from mt.
+    c.mt = dim3_t(config.block_m, config.block_n, config.block_k);
     c.mi = dim3_t(mi->m, mi->n, mi->k);
     c.occupancy = LdsOccupancy(lds_bytes, shared_memory_limit_);
     c.stream_k = 0;
     c.grid_selection = origami::grid_selection_t::data_parallel;
+    auto [wg_m, wg_n] = WaveGroup(config.num_warps, c.mt, *mi);
+    origami::tensile_params_t& t = c.tensile();
+    t.wave_group_m = wg_m;
+    t.wave_group_n = wg_n;
+    t.wave_num = static_cast<std::size_t>(wg_m) * wg_n;
     return c;
   }
 
   hardware_t hardware_;
   std::string gfx_;
   int64_t shared_memory_limit_;
-  int64_t l2_bytes_;
   double clock_ghz_;
   bool async_copy_;
 };
@@ -446,21 +440,14 @@ OrigamiDotCostModel::Create(const se::DeviceDescription& device_description) {
       arch, cus, lds, regs, l2, static_cast<int>(clock_ghz * 1e6));
 
   return absl::WrapUnique(new OrigamiDotCostModel(std::make_unique<Impl>(
-      std::move(hardware), gfx, lds, l2, static_cast<double>(clock_ghz))));
+      std::move(hardware), gfx, lds, static_cast<double>(clock_ghz))));
 }
 
 absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
 OrigamiDotCostModel::EstimateRunTimes(
-    const HloDotInstruction* dot, absl::Span<const TritonGemmConfig> configs,
-    const OrigamiEstimateOptions& options) const {
-  std::vector<TritonGemmConfig> candidates;
-  candidates.reserve(configs.size());
-  for (const TritonGemmConfig& config : configs) {
-    if (!options.restrict_knobs || HasAllowedKnobs(config))
-      candidates.push_back(config);
-  }
-  if (candidates.empty()) candidates.assign(configs.begin(), configs.end());
-  return impl_->EstimateRunTimes(dot, candidates, options);
+    const HloDotInstruction* dot,
+    absl::Span<const TritonGemmConfig> configs) const {
+  return impl_->EstimateRunTimes(dot, configs);
 }
 
 absl::Status IsSupportedByOrigami(

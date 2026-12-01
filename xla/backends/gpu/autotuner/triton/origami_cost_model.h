@@ -31,21 +31,6 @@ limitations under the License.
 
 namespace xla::gpu {
 
-struct OrigamiEstimateOptions {
-  // Drop configs whose num_warps/num_stages/TMA/warp-specialization Origami
-  // cannot model. Measured near-neutral; off by default.
-  bool restrict_knobs = false;
-  // Drop configs reading an out-of-cache operand in sub-cache-line strips.
-  // Targets an Origami ranking defect (docs/origami-upstream-issue.md), but
-  // also catches every block_n=8 config, which measurement says are winners
-  // on skinny-N GEMMs. Off until a campaign says otherwise.
-  bool drop_narrow_reads = false;
-  // Relative latency band within which Origami applies its own tie-breaks
-  // (arithmetic intensity, then problem-dimension affinity, tile size and
-  // occupancy fit). Origami's default of 0 admits exact ties only.
-  double heuristics_variance = 0.0;
-};
-
 // Analytic GEMM cost model backed by AMD's Origami, for pre-selecting Triton
 // GEMM configs for the autotuner on ROCm. See docs/origami-xla-cost-model-plan.
 class OrigamiDotCostModel {
@@ -66,8 +51,7 @@ class OrigamiDotCostModel {
   // ordering by duration reproduces it.
   absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
   EstimateRunTimes(const HloDotInstruction* dot,
-                   absl::Span<const TritonGemmConfig> configs,
-                   const OrigamiEstimateOptions& options = {}) const;
+                   absl::Span<const TritonGemmConfig> configs) const;
 
  private:
   class Impl;

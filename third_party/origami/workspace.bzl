@@ -27,7 +27,7 @@ load("//third_party:repo.bzl", "tf_http_archive", "tf_mirror_urls")
 
 # Bump deliberately: the cost model's predictions change with it.
 ORIGAMI_COMMIT = "0d9c1802af3f78cc348ed0e34c1dfabcd5b427a0"
-ORIGAMI_SHA256 = ""
+ORIGAMI_SHA256 = "83c5db79b912aee3a5519a69a71cf958c5a52b0837cfeafcbc13b5890cb80231"
 
 def repo():
     tf_http_archive(
