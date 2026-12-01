@@ -19,6 +19,7 @@ limitations under the License.
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,6 +43,8 @@ limitations under the License.
 
 namespace xla {
 
+class AsyncOverlapTracker;
+
 // Tracks the HLO values within each buffer during copy removal. Eliding a copy
 // merges the circular doubly linked value lists of its source and destination
 // buffers without paying the cost of a mutable HloAliasAnalysis.
@@ -54,6 +57,8 @@ class CopyRemover {
               const AliasInfo* alias_info, HloOrdering* ordering,
               const absl::flat_hash_set<absl::string_view>& execution_threads,
               std::optional<int64_t> view_color = std::nullopt);
+
+  ~CopyRemover();
 
   CopyRemover(const CopyRemover&) = delete;
   CopyRemover& operator=(const CopyRemover&) = delete;
@@ -141,6 +146,10 @@ class CopyRemover {
   absl::flat_hash_map<const HloValue*, int> value_to_buffer_;
 
   std::optional<int64_t> view_color_;
+  // Overlap windows of asynchronous operations; consulted before region
+  // analysis adds a control edge. Lives as long as the remover, so its
+  // per-computation state is built once rather than once per copy.
+  std::unique_ptr<AsyncOverlapTracker> async_overlap_;
   std::deque<HloUse> view_uses_;
   absl::flat_hash_set<const HloUse*> view_uses_by_pointer_;
 };
