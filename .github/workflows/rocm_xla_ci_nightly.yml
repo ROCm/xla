@@ -96,8 +96,6 @@ jobs:
     runs-on: ${{ matrix.mode.runner }}
     env:
       COMMON_ARGS: >-
-        --config=rocm_ci_hermetic
-        --config=${{ matrix.mode.rbe_config }}
         --local_test_jobs=1
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
         --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=default
@@ -115,6 +113,10 @@ jobs:
         --repo_env=ROCM_PATH=
         --repo_env=ROCM_DISTRO_URL=${{ matrix.mode.distro_url }}
         --repo_env=ROCM_DISTRO_HASH=${{ matrix.mode.distro_hash }}
+      # Space-separated form of matrix.mode.configs, expanded into
+      # --config=<name> flags by the "Compute RBE config arguments" step
+      # below.
+      RBE_CONFIGS: ${{ join(matrix.mode.configs, ' ') }}
     strategy:
       fail-fast: false
       matrix:
@@ -123,27 +125,31 @@ jobs:
             distro_url: "https://repo.amd.com/rocm/tarball-multi-arch/therock-dist-linux-multiarch-7.14.1.tar.gz"
             distro_hash: "no_hash"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe"
+            # RBE-related configs in the order they must be applied: later
+            # configs win on single-valued flags they share (e.g.
+            # --spawn_strategy), so rocm_rbe_dynamic must always be last for
+            # its dynamic local/remote scheduler to actually take effect.
+            configs: ["rocm_ci_hermetic", "rocm_rbe", "rocm_rbe_dynamic"]
           - name: "therock_release_10.2"
             distro_url: "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz"
             distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe"
+            configs: ["rocm_ci_hermetic", "rocm_rbe", "rocm_rbe_dynamic"]
           - name: "therock_release"
             distro_url: "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz"
             distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-4"
-            rbe_config: "rocm_rbe"
+            configs: ["rocm_ci_hermetic", "rocm_rbe", "rocm_rbe_dynamic"]
           - name: "therock_nightly"
             distro_url: "https://rc.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-${{ needs.rocm-config.outputs.therock-version }}.tar.gz"
             distro_hash: "no_hash"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe"
+            configs: ["rocm_ci_hermetic", "rocm_rbe", "rocm_rbe_dynamic"]
           - name: "therock_release_bb"
             distro_url: "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz"
             distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe_dev"
+            configs: ["rocm_ci_hermetic", "rocm_rbe_dev", "rocm_rbe_dynamic"]
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
 
@@ -176,10 +182,19 @@ jobs:
             echo "rocminfo not found in this container image; skipping diagnostic step."
           fi
 
+      - name: Compute RBE config arguments
+        # Expands matrix.mode.configs (via the RBE_CONFIGS env above) into
+        # --config=<name> flags, one per entry, preserving matrix order.
+        run: |
+          RBE_CONFIG_ARGS=""
+          for c in ${RBE_CONFIGS}; do
+            RBE_CONFIG_ARGS="${RBE_CONFIG_ARGS} --config=${c}"
+          done
+          echo "RBE_CONFIG_ARGS=${RBE_CONFIG_ARGS}" >> "$GITHUB_ENV"
+
       - name: Test XLA [${{ matrix.mode.name }}] [single_gpu]
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
-            --config=rocm_rbe_dynamic \
             --config=ci_single_gpu \
             --local_test_jobs=1 \
             --jobs=30 \
@@ -188,6 +203,7 @@ jobs:
             --build_event_json_file=xla_${{ matrix.mode.name }}_single_gpu_build_events.json \
             ${COMMON_ARGS} \
             ${ROCM_DISTRO_ARGS} \
+            ${RBE_CONFIG_ARGS} \
             -- \
             //xla/...
 
@@ -203,6 +219,7 @@ jobs:
             --build_event_json_file=xla_${{ matrix.mode.name }}_multi_gpu_build_events.json \
             ${COMMON_ARGS} \
             ${ROCM_DISTRO_ARGS} \
+            ${RBE_CONFIG_ARGS} \
             --spawn_strategy=local \
             --strategy=TestRunner=local \
             -- \
@@ -212,13 +229,13 @@ jobs:
         if: always() && !cancelled()
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
-            --config=rocm_rbe_dynamic \
             --config=ci_rocm_cpu \
             --local_test_jobs=70 \
             --bes_keywords=cpu \
             --build_event_json_file=xla_${{ matrix.mode.name }}_rocm_cpu_build_events.json \
             ${COMMON_ARGS} \
             ${ROCM_DISTRO_ARGS} \
+            ${RBE_CONFIG_ARGS} \
             --spawn_strategy=local \
             -- \
             //xla/...
