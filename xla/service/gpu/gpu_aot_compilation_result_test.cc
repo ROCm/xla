@@ -31,9 +31,13 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "riegeli/bytes/string_reader.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.h"
+#include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
 #include "xla/backends/gpu/runtime/custom_kernel_thunk.h"
+#include "xla/backends/gpu/runtime/internable_kernel_loader_spec.pb.h"
+#include "xla/backends/gpu/runtime/kernel_spec_table.pb.h"
 #include "xla/backends/gpu/runtime/kernel_thunk.h"
 #include "xla/backends/gpu/runtime/thunk.h"
+#include "xla/backends/gpu/runtime/thunk.pb.h"
 #include "xla/backends/gpu/runtime/thunk_executor.h"
 #include "xla/codegen/emitters/kernel_arguments.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -62,6 +66,7 @@ limitations under the License.
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/lib/core/status_test_util.h"
+#include "xla/tsl/lib/strings/proto_serialization.h"
 #include "xla/tsl/util/proto/parse_text_proto.h"
 #include "xla/tsl/util/proto/proto_matchers.h"
 #include "xla/util/split_proto/split_proto_reader.h"
@@ -106,7 +111,11 @@ class GpuAotCompilationResultTest : public ::testing::Test {
   void* const kCudaSymbol = reinterpret_cast<void*>(0x1234567890);
 
   // Creates a dummy GpuExecutableProto, the actual values don't matter much.
-  absl::StatusOr<GpuExecutableProto> CreateGpuExecutableProto() {
+  //
+  // `num_custom_kernels` custom kernel thunks are emitted, all of them running
+  // the same kernel, which is what deduplication is meant to collapse.
+  absl::StatusOr<GpuExecutableProto> CreateGpuExecutableProto(
+      int num_custom_kernels = 1) {
     Thunk::ThunkInfo thunk_info;
     thunk_info.thunk_id = 123;
 
@@ -130,9 +139,11 @@ class GpuAotCompilationResultTest : public ::testing::Test {
                 /*arity=*/42),
         stream_executor::BlockDim(), stream_executor::ThreadDim(),
         /*shared_memory_bytes=*/23};
-    thunk_sequence.Emplace<CustomKernelThunk>(
-        thunk_info, custom_kernel, emitters::KernelArguments({}),
-        gpu_topology.num_devices_per_process());
+    for (int i = 0; i < num_custom_kernels; ++i) {
+      thunk_sequence.Emplace<CustomKernelThunk>(
+          thunk_info, custom_kernel, emitters::KernelArguments({}),
+          gpu_topology.num_devices_per_process());
+    }
 
     auto hlo_module = std::make_unique<HloModule>("test_module_with_shape",
                                                   HloModuleConfig());
@@ -293,6 +304,165 @@ TEST_F(GpuAotCompilationResultTest, GetCompiledMemoryStats) {
   EXPECT_EQ(memory_stats.peak_memory_in_bytes, 1024);
   EXPECT_EQ(memory_stats.serialized_buffer_assignment,
             reference_executable.buffer_assignment().SerializeAsString());
+}
+
+// Rewrites every top-level custom kernel in `proto` to carry its kernel loader
+// spec inline and drops the table. This is the representation that was written
+// before deduplication existed, so it serves as the baseline for size and
+// round-trip comparisons. The test module only has top-level custom kernel
+// thunks, so nested thunk sequences are not visited.
+void InlineKernelSpecs(GpuExecutableProto& proto) {
+  const KernelSpecTableProto table = proto.kernel_spec_table();
+  for (ThunkProto& thunk : *proto.mutable_thunks()) {
+    if (!thunk.has_custom_kernel_thunk()) {
+      continue;
+    }
+    CustomKernelProto* custom_kernel =
+        thunk.mutable_custom_kernel_thunk()->mutable_custom_kernel();
+    if (!custom_kernel->has_internable_kernel_spec()) {
+      continue;
+    }
+    const int32_t index =
+        custom_kernel->internable_kernel_spec().kernel_spec_index();
+    // Assigning the `kernel_spec` oneof member clears `internable_kernel_spec`.
+    *custom_kernel->mutable_kernel_spec() = table.kernel_specs(index);
+  }
+  proto.clear_kernel_spec_table();
+}
+
+TEST_F(GpuAotCompilationResultTest, DeduplicatesRepeatedCustomKernels) {
+  constexpr int kNumCustomKernels = 4;
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto executable,
+                       CreateGpuExecutableProto(kNumCustomKernels));
+
+  EXPECT_EQ(executable.kernel_spec_table().kernel_specs_size(), 1);
+  int num_custom_kernel_thunks = 0;
+  for (const ThunkProto& thunk : executable.thunks()) {
+    if (!thunk.has_custom_kernel_thunk()) {
+      continue;
+    }
+    ++num_custom_kernel_thunks;
+    const CustomKernelProto& custom_kernel =
+        thunk.custom_kernel_thunk().custom_kernel();
+    EXPECT_TRUE(custom_kernel.has_internable_kernel_spec());
+    EXPECT_TRUE(custom_kernel.internable_kernel_spec().has_kernel_spec_index());
+    EXPECT_EQ(custom_kernel.internable_kernel_spec().kernel_spec_index(), 0);
+  }
+  EXPECT_EQ(num_custom_kernel_thunks, kNumCustomKernels);
+}
+
+TEST_F(GpuAotCompilationResultTest, DeduplicationShrinksTheExecutable) {
+  constexpr int kNumCustomKernels = 4;
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
+                       CreateGpuExecutableProto(kNumCustomKernels));
+  GpuExecutableProto inlined = deduplicated;
+  InlineKernelSpecs(inlined);
+
+  EXPECT_LT(deduplicated.ByteSizeLong(), inlined.ByteSizeLong());
+}
+
+TEST_F(GpuAotCompilationResultTest, DeduplicationIsDeterministic) {
+  constexpr int kNumCustomKernels = 4;
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto first,
+                       CreateGpuExecutableProto(kNumCustomKernels));
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto second,
+                       CreateGpuExecutableProto(kNumCustomKernels));
+
+  // Module IDs come from a global counter, so they differ between the two
+  // compilations for reasons unrelated to deduplication.
+  first.mutable_hlo_module_with_config()->mutable_hlo_module()->clear_id();
+  second.mutable_hlo_module_with_config()->mutable_hlo_module()->clear_id();
+
+  std::string first_bytes;
+  std::string second_bytes;
+  ASSERT_TRUE(tsl::SerializeToStringDeterministic(first, &first_bytes));
+  ASSERT_TRUE(tsl::SerializeToStringDeterministic(second, &second_bytes));
+  EXPECT_EQ(first_bytes, second_bytes);
+}
+
+// Loading an executable with a deduplicated table and re-serializing it must
+// reproduce the same proto.
+TEST_F(GpuAotCompilationResultTest, LoadsDeduplicatedExecutable) {
+  constexpr int kNumCustomKernels = 4;
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
+                       CreateGpuExecutableProto(kNumCustomKernels));
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<GpuAotCompilationResult> result,
+                       GpuAotCompilationResult::FromProto(deduplicated));
+  EnsureCudaSymbolIsRegistered();
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Executable> executable,
+      std::move(*result).LoadExecutable(platform_.id(), GetDeviceDescription(),
+                                        DebugOptions()));
+  auto* gpu_executable = dynamic_cast<GpuExecutable*>(executable.get());
+  ASSERT_NE(gpu_executable, nullptr) << "Executable is not a GpuExecutable.";
+
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reserialized,
+                       gpu_executable->ToProto());
+  EXPECT_EQ(reserialized.kernel_spec_table().kernel_specs_size(), 1);
+
+  // HLO module IDs are re-created during deserialization.
+  reserialized.mutable_hlo_module_with_config()
+      ->mutable_hlo_module()
+      ->clear_id();
+  deduplicated.mutable_hlo_module_with_config()
+      ->mutable_hlo_module()
+      ->clear_id();
+  EXPECT_THAT(reserialized, EqualsProto(deduplicated));
+}
+
+// An executable that has inline kernel specs, as written before deduplication
+// existed, must still load. Re-serializing it must produce the deduplicated
+// representation.
+TEST_F(GpuAotCompilationResultTest, LoadsExecutableWithInlineKernelSpecs) {
+  constexpr int kNumCustomKernels = 4;
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
+                       CreateGpuExecutableProto(kNumCustomKernels));
+  GpuExecutableProto inlined = deduplicated;
+  InlineKernelSpecs(inlined);
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<GpuAotCompilationResult> result,
+                       GpuAotCompilationResult::FromProto(inlined));
+  EnsureCudaSymbolIsRegistered();
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Executable> executable,
+      std::move(*result).LoadExecutable(platform_.id(), GetDeviceDescription(),
+                                        DebugOptions()));
+  auto* gpu_executable = dynamic_cast<GpuExecutable*>(executable.get());
+  ASSERT_NE(gpu_executable, nullptr) << "Executable is not a GpuExecutable.";
+
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reserialized,
+                       gpu_executable->ToProto());
+  reserialized.mutable_hlo_module_with_config()
+      ->mutable_hlo_module()
+      ->clear_id();
+  deduplicated.mutable_hlo_module_with_config()
+      ->mutable_hlo_module()
+      ->clear_id();
+  EXPECT_THAT(reserialized, EqualsProto(deduplicated));
+}
+
+TEST_F(GpuAotCompilationResultTest, SerializesDeduplicatedExecutable) {
+  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
+                       CreateGpuExecutableProto(/*num_custom_kernels=*/4));
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+  ASSERT_OK_AND_ASSIGN(std::string serialized_result,
+                       result->SerializeAsString());
+
+  GpuExecutableProto deserialized_executable;
+  ASSERT_OK(ReadSplitProto(
+      std::make_unique<riegeli::StringReader<>>(serialized_result),
+      deserialized_executable));
+
+  deserialized_executable.mutable_hlo_module_with_config()
+      ->mutable_hlo_module()
+      ->clear_id();
+  reference_executable.mutable_hlo_module_with_config()
+      ->mutable_hlo_module()
+      ->clear_id();
+  EXPECT_THAT(deserialized_executable, EqualsProto(reference_executable));
 }
 
 }  // namespace
