@@ -19,6 +19,8 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -57,6 +59,144 @@ limitations under the License.
 #include "xla/util.h"
 
 namespace xla {
+
+// Tracks how much work each asynchronous operation (a start/done pair in one
+// computation) can overlap, so that region analysis does not add a control
+// edge that takes most of that work away. An instruction is in the overlap
+// window of a pair if it is neither an ancestor of the start nor a descendant
+// of the done, i.e. the scheduler may place it between the two.
+class AsyncOverlapTracker {
+ public:
+  // Returns true if ordering `pred` before `succ` would leave some async
+  // operation in their computation with less than half of the window it had
+  // when copy removal started. Such an edge shrinks a window in one of two
+  // ways: if the done precedes `pred` but not `succ`, then `succ` and its
+  // descendants must run after the done; if `succ` precedes the start but
+  // `pred` does not, then `pred` and its ancestors must run before the start.
+  // `rmap` is the computation's reachability, including the control edges
+  // committed so far; the uncommitted edges of the copy being analyzed are
+  // ignored (each of them is checked here as well).
+  bool ShrinksOverlap(const HloReachabilityMap& rmap,
+                      const HloInstruction* pred, const HloInstruction* succ) {
+    const ComputationInfo& info = GetInfo(rmap, pred->parent());
+    if (info.windows.empty()) {
+      return false;
+    }
+    const Index pred_idx = rmap.GetIndex(pred);
+    const Index succ_idx = rmap.GetIndex(succ);
+    for (const Window& window : info.windows) {
+      const bool delays_done = rmap.IsReachable(window.done, pred_idx) &&
+                               !rmap.IsReachable(window.done, succ_idx);
+      const bool advances_start = rmap.IsReachable(succ_idx, window.start) &&
+                                  !rmap.IsReachable(pred_idx, window.start);
+      if (!delays_done && !advances_start) {
+        continue;
+      }
+      // The edge is fine once half of the initial window is left.
+      const int64_t enough = (window.initial_size + 1) / 2;
+      const int64_t remaining = WindowSize(
+          rmap, info.work, window,
+          delays_done ? std::optional<Index>(succ_idx) : std::nullopt,
+          advances_start ? std::optional<Index>(pred_idx) : std::nullopt,
+          enough);
+      if (remaining < enough) {
+        VLOG(2) << "Not ordering " << pred->name() << " before " << succ->name()
+                << ": the overlap window of an async "
+                << "operation would shrink from " << window.initial_size
+                << " to " << remaining << " instructions";
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  using Index = HloReachabilityMap::Index;
+  struct Window {
+    Index start;
+    Index done;
+    // Instructions in the window before copy removal added any edge to the
+    // computation; edges are checked against this, so that several small
+    // edges cannot erode a window one by one.
+    int64_t initial_size;
+  };
+  struct ComputationInfo {
+    std::vector<Window> windows;
+    // Instructions that do work, i.e. that count towards a window.
+    std::vector<Index> work;
+  };
+
+  // Built on the first query for `comp`. Region analysis queries a
+  // computation before it adds the first control edge to it, so the initial
+  // window sizes are those of the input graph.
+  const ComputationInfo& GetInfo(const HloReachabilityMap& rmap,
+                                 const HloComputation* comp) {
+    auto [it, inserted] = info_.try_emplace(comp);
+    ComputationInfo& info = it->second;
+    if (!inserted) {
+      return info;
+    }
+    for (const HloInstruction* instr : comp->instructions()) {
+      switch (instr->opcode()) {
+        case HloOpcode::kParameter:
+        case HloOpcode::kConstant:
+        case HloOpcode::kGetTupleElement:
+        case HloOpcode::kTuple:
+        case HloOpcode::kBitcast:
+          break;
+        default:
+          info.work.push_back(rmap.GetIndex(instr));
+      }
+      if (!HloDataflowAnalysis::IsAsynchronousOperationDone(instr->opcode()) ||
+          instr->operand_count() == 0) {
+        continue;
+      }
+      const HloInstruction* start = instr->operand(0);
+      while (start->opcode() == HloOpcode::kAsyncUpdate) {
+        start = start->operand(0);
+      }
+      if (HloDataflowAnalysis::IsAsynchronousOperationStart(start->opcode()) &&
+          start->parent() == comp) {
+        info.windows.push_back(
+            {rmap.GetIndex(start), rmap.GetIndex(instr), /*initial_size=*/0});
+      }
+    }
+    if (info.windows.empty()) {
+      info.work.clear();
+    }
+    for (Window& window : info.windows) {
+      window.initial_size =
+          WindowSize(rmap, info.work, window, std::nullopt, std::nullopt,
+                     std::numeric_limits<int64_t>::max());
+    }
+    return info;
+  }
+
+  // Counts the work instructions in `window`, leaving out `cut_after` and its
+  // descendants and `cut_before` and its ancestors. Stops at `limit`.
+  static int64_t WindowSize(const HloReachabilityMap& rmap,
+                            absl::Span<const Index> work, const Window& window,
+                            std::optional<Index> cut_after,
+                            std::optional<Index> cut_before, int64_t limit) {
+    int64_t size = 0;
+    for (Index idx : work) {
+      if (size >= limit) {
+        break;
+      }
+      if (rmap.IsReachable(idx, window.start) ||
+          rmap.IsReachable(window.done, idx) ||
+          (cut_after.has_value() && rmap.IsReachable(*cut_after, idx)) ||
+          (cut_before.has_value() && rmap.IsReachable(idx, *cut_before))) {
+        continue;
+      }
+      ++size;
+    }
+    return size;
+  }
+
+  absl::flat_hash_map<const HloComputation*, ComputationInfo> info_;
+};
+
 namespace {
 
 struct InstructionInfo {
@@ -148,11 +288,13 @@ struct RegionRelation {
 class RelativeLocationAnalysis {
  public:
   RelativeLocationAnalysis(HloOrdering* ordering, const AliasInfo* alias_info,
-                           const HloDataflowAnalysis* dataflow)
+                           const HloDataflowAnalysis* dataflow,
+                           AsyncOverlapTracker* async_overlap)
       : ordering_(ordering),
         pred_ordering_(dynamic_cast<PredecessorHloOrdering*>(ordering)),
         alias_info_(alias_info),
-        dataflow_(dataflow) {
+        dataflow_(dataflow),
+        async_overlap_(async_overlap) {
     CHECK_NE(dataflow_, nullptr);
   }
 
@@ -361,7 +503,14 @@ class RelativeLocationAnalysis {
       if (pred == pred->parent()->root_instruction()) {
         return false;
       }
-      if (OrdersAsyncDoneBefore(pred, succ)) {
+      // Keep the copy rather than take most of the work an asynchronous
+      // operation could overlap out of its window: e.g. ordering the readers
+      // of a loop-carried index that run after a collective's done before
+      // the next index, which every slice in the loop body reads, would
+      // leave nothing to schedule between the collective's start and done.
+      if (async_overlap_ != nullptr &&
+          async_overlap_->ShrinksOverlap(
+              pred_ordering_->reachability_map(pred->parent()), pred, succ)) {
         return false;
       }
       if (succ->opcode() != HloOpcode::kCopy) {
@@ -393,36 +542,6 @@ class RelativeLocationAnalysis {
                         instr2_first ? instr1 : instr2);
     }
     return true;
-  }
-
-  // Returns true if ordering `pred` before `succ` would also order the done
-  // of an asynchronous operation before `succ`, i.e. `pred` is (or runs after)
-  // an async done that does not already precede `succ`. Such an edge pulls
-  // `succ` and everything after it out of the window in which the operation
-  // can overlap other work. For example, if a pipelined reduce-scatter feeds an
-  // in-place update that reads the loop's index, forcing that update before
-  // the definition of the next index leaves no room between the collective's
-  // start and done, and the scheduler then runs it synchronously. Keeping the
-  // copy costs one copy and leaves the schedule unconstrained.
-  bool OrdersAsyncDoneBefore(const HloInstruction* pred,
-                             const HloInstruction* succ) {
-    const HloComputation* comp = pred->parent();
-    auto [it, inserted] = async_dones_.try_emplace(comp);
-    if (inserted) {
-      for (const HloInstruction* instr : comp->instructions()) {
-        if (HloDataflowAnalysis::IsAsynchronousOperationDone(
-                instr->opcode())) {
-          it->second.push_back(instr);
-        }
-      }
-    }
-    if (it->second.empty()) {
-      return false;
-    }
-    const HloReachabilityMap& rmap = pred_ordering_->reachability_map(comp);
-    return absl::c_any_of(it->second, [&](const HloInstruction* done) {
-      return rmap.IsReachable(done, pred) && !rmap.IsReachable(done, succ);
-    });
   }
 
   bool CanIntercept(const InstructionEntry& entry,
@@ -570,10 +689,7 @@ class RelativeLocationAnalysis {
   HloInstructionMap<std::vector<HloInstruction*>> ctrl_deps_;
   absl::flat_hash_map<const HloComputation*, std::vector<ForcedTarget>>
       forced_targets_;
-  // Async done instructions per computation, built on first use.
-  absl::flat_hash_map<const HloComputation*,
-                      std::vector<const HloInstruction*>>
-      async_dones_;
+  AsyncOverlapTracker* async_overlap_;
 };
 
 }  // namespace
@@ -587,7 +703,8 @@ CopyRemover::CopyRemover(
       alias_info_(alias_info),
       ordering_(ordering),
       buffer_union_find_(alias_analysis.buffers().size()),
-      view_color_(view_color) {
+      view_color_(view_color),
+      async_overlap_(std::make_unique<AsyncOverlapTracker>()) {
   // Assign postorder instruction ids (parameters first, callees before callers)
   // as a strict weak ordering tie breaker for sorting buffer values.
   absl::flat_hash_map<int64_t, int64_t> instruction_ids;
@@ -1064,7 +1181,8 @@ bool CopyRemover::ValuesInterfere(const ValueNode* src, const ValueNode* dest,
   auto same_buffer = [this](const HloValue* a, const HloValue* b) {
     return SameBuffer(a, b);
   };
-  RelativeLocationAnalysis analysis(ordering_, alias_info_, &dataflow_);
+  RelativeLocationAnalysis analysis(ordering_, alias_info_, &dataflow_,
+                                    async_overlap_.get());
   RegionRelation r1 =
       analysis.Analyze(src_regions, dest_regions, src->value, same_buffer,
                        [&](RegionRelation r) { return interferes(r, {}); });
@@ -1080,6 +1198,8 @@ bool CopyRemover::ValuesInterfere(const ValueNode* src, const ValueNode* dest,
   analysis.CommitControlDependencies();
   return false;
 }
+
+CopyRemover::~CopyRemover() = default;
 
 void CopyRemover::ForEachValueInRange(
     const ValueNode* start,

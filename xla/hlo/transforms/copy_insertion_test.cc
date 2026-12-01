@@ -83,6 +83,7 @@ class CopyInsertionTestPeer {
 
 namespace {
 
+using ::testing::ElementsAre;
 using ::testing::IsEmpty;
 using ::testing::NotNull;
 using ::testing::UnorderedElementsAre;
@@ -1128,17 +1129,52 @@ ENTRY %WhileEntry (init_data: f32[8]) -> f32[8] {
   EXPECT_EQ(CountCopies(*module), 1);
 }
 
-// A pipelined collective reads the previous iteration's gradient, and its
-// result is written in place into a stacked buffer at the previous iteration's
-// index (`prev`, tuple element 1). The next value of that index is computed
-// from the induction variable at the top of the body. Sharing one buffer for
-// both index values would need the update, and with it the collective's
-// done, to run before `next_prev` and everything that reads it, which leaves
-// nothing to overlap with the collective. Copy removal must keep the copy
-// instead of forcing that order.
-TEST_F(WhileCopyInsertionTest, KeepsCopyRatherThanOrderingAsyncDoneEarly) {
-  const std::string& hlo_string = R"(
-HloModule PipelinedCollective
+// Async collectives whose overlap window copy removal must not close: a
+// dedicated start/done pair (all-reduce-start) and an async-start/async-done
+// pair wrapping a computation (reduce-scatter, as GPU emits it).
+enum class AsyncCollective { kAllReduceStart, kReduceScatterStart };
+
+class AsyncOverlapCopyInsertionTest
+    : public CopyInsertionTest,
+      public ::testing::WithParamInterface<AsyncCollective> {
+ protected:
+  // Length of the collective's f32 operand; its result is always f32[16].
+  int64_t OperandLength() const {
+    return GetParam() == AsyncCollective::kAllReduceStart ? 16 : 32;
+  }
+
+  // HLO lines that define %start and %done = f32[16] from `operand`.
+  std::string Collective(absl::string_view operand) const {
+    if (GetParam() == AsyncCollective::kAllReduceStart) {
+      return absl::Substitute(R"(
+  %start = f32[16] all-reduce-start($0), replica_groups={{0,1}},
+      to_apply=%add
+  %done = f32[16] all-reduce-done(%start))",
+                              operand);
+    }
+    return absl::Substitute(R"(
+  %start = ((f32[32]), f32[16]) reduce-scatter-start($0),
+      replica_groups={{0,1}}, dimensions={0}, to_apply=%add
+  %done = f32[16] reduce-scatter-done(%start))",
+                            operand);
+  }
+
+  // A loop body that starts a collective on the previous iteration's
+  // gradient (tuple element 3) and writes its result in place into a stacked
+  // buffer at the previous iteration's index (`prev`, element 1). The next
+  // index values are computed from the induction variable, and a chain of
+  // elementwise work computes the next gradient, either from `next_prev`
+  // (`index_feeds_work`) or from the current gradient.
+  std::string DoneSideModule(bool index_feeds_work) const {
+    const std::string seed =
+        index_feeds_work
+            ? absl::Substitute(
+                  "%seed = f32[] convert(%next_prev)\n"
+                  "  %b = f32[$0] broadcast(%seed), dimensions={}",
+                  OperandLength())
+            : absl::Substitute("%b = f32[$0] negate(%grad)", OperandLength());
+    return absl::Substitute(R"(
+HloModule AsyncDoneSide
 
 %add (a: f32[], b: f32[]) -> f32[] {
   %a = f32[] parameter(0)
@@ -1146,63 +1182,189 @@ HloModule PipelinedCollective
   ROOT %sum = f32[] add(%a, %b)
 }
 
-%Body (p: (s32[], s32[], f32[4,16], f32[16])) -> (s32[], s32[], f32[4,16], f32[16]) {
-  %p = (s32[], s32[], f32[4,16], f32[16]) parameter(0)
+%Body (p: (s32[], s32[], f32[4,16], f32[$0])) -> (s32[], s32[], f32[4,16], f32[$0]) {
+  %p = (s32[], s32[], f32[4,16], f32[$0]) parameter(0)
   %i = s32[] get-tuple-element(%p), index=0
   %prev = s32[] get-tuple-element(%p), index=1
   %stack = f32[4,16] get-tuple-element(%p), index=2
-  %grad = f32[16] get-tuple-element(%p), index=3
-  %ar-start = f32[16] all-reduce-start(%grad), replica_groups={{0,1}},
-      to_apply=%add
+  %grad = f32[$0] get-tuple-element(%p), index=3$1
   %c1 = s32[] constant(1)
   %next_prev = s32[] subtract(%i, %c1)
   %next_i = s32[] add(%i, %c1)
-  %work = f32[] convert(%next_prev)
-  %next_grad = f32[16] broadcast(%work), dimensions={}
-  %ar-done = f32[16] all-reduce-done(%ar-start)
-  %upd = f32[1,16] reshape(%ar-done)
+  $2
+  %y0 = f32[$0] cosine(%b)
+  %y1 = f32[$0] sine(%y0)
+  %y2 = f32[$0] cosine(%y1)
+  %y3 = f32[$0] sine(%y2)
+  %next_grad = f32[$0] multiply(%y3, %y3)
+  %upd = f32[1,16] reshape(%done)
   %c0 = s32[] constant(0)
   %stack_upd = f32[4,16] dynamic-update-slice(%stack, %upd, %prev, %c0)
-  ROOT %t = (s32[], s32[], f32[4,16], f32[16]) tuple(%next_i, %next_prev,
+  ROOT %t = (s32[], s32[], f32[4,16], f32[$0]) tuple(%next_i, %next_prev,
       %stack_upd, %next_grad)
 }
 
-%Cond (p: (s32[], s32[], f32[4,16], f32[16])) -> pred[] {
-  %p = (s32[], s32[], f32[4,16], f32[16]) parameter(0)
+%Cond (p: (s32[], s32[], f32[4,16], f32[$0])) -> pred[] {
+  %p = (s32[], s32[], f32[4,16], f32[$0]) parameter(0)
   %i = s32[] get-tuple-element(%p), index=0
   %limit = s32[] constant(4)
   ROOT %lt = pred[] compare(%i, %limit), direction=LT
 }
 
-ENTRY %main (stack: f32[4,16], grad: f32[16]) -> (s32[], s32[], f32[4,16], f32[16]) {
+ENTRY %main (stack: f32[4,16], grad: f32[$0]) -> (s32[], s32[], f32[4,16], f32[$0]) {
   %stack = f32[4,16] parameter(0)
-  %grad = f32[16] parameter(1)
+  %grad = f32[$0] parameter(1)
   %c0 = s32[] constant(0)
   %c1 = s32[] constant(1)
-  %init = (s32[], s32[], f32[4,16], f32[16]) tuple(%c1, %c0, %stack, %grad)
-  ROOT %while = (s32[], s32[], f32[4,16], f32[16]) while(%init),
+  %init = (s32[], s32[], f32[4,16], f32[$0]) tuple(%c1, %c0, %stack, %grad)
+  ROOT %while = (s32[], s32[], f32[4,16], f32[$0]) while(%init),
       condition=%Cond, body=%Body
 }
-)";
+)",
+                            OperandLength(), Collective("%grad"), seed);
+  }
+};
+
+// The next gradient is computed from `next_prev`, so `next_prev` precedes all
+// the work the collective could overlap. Sharing one buffer for both values
+// of `prev` would need the update, and with it the collective's done, to run
+// before `next_prev`, which leaves nothing to overlap. Copy removal must keep
+// a copy of `prev` instead.
+TEST_P(AsyncOverlapCopyInsertionTest, KeepsCopyRatherThanClosingDoneSide) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(DoneSideModule(
+                                        /*index_feeds_work=*/true)));
+  InsertCopies(module.get());
+
+  HloComputation* body = module->GetComputationWithName("Body");
+  ASSERT_NE(body, nullptr);
+  HloInstruction* done = FindInstruction(module.get(), "done");
+  HloInstruction* next_prev = FindInstruction(module.get(), "next_prev");
+  HloInstruction* y0 = FindInstruction(module.get(), "y0");
+  ASSERT_NE(done, nullptr);
+  ASSERT_NE(next_prev, nullptr);
+  ASSERT_NE(y0, nullptr);
+  std::unique_ptr<HloReachabilityMap> reachability =
+      HloReachabilityMap::Build(body);
+  // Nothing orders the done before the next index or the gradient work; the
+  // loop carries a copy of `next_prev`.
+  EXPECT_FALSE(reachability->IsReachable(done, next_prev))
+      << module->ToString();
+  EXPECT_FALSE(reachability->IsReachable(done, y0));
+  EXPECT_THAT(body->root_instruction()->operand(1), op::Copy(next_prev));
+}
+
+// Same loop, but the next gradient does not depend on the index. Ordering the
+// update before `next_prev` takes only the index arithmetic out of the
+// collective's window, so copy removal still elides the copy of `prev` by
+// adding that control edge.
+TEST_P(AsyncOverlapCopyInsertionTest, ElidesCopyWhenDoneSideOrderIsCheap) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(DoneSideModule(
+                                        /*index_feeds_work=*/false)));
+  InsertCopies(module.get());
+
+  HloComputation* body = module->GetComputationWithName("Body");
+  ASSERT_NE(body, nullptr);
+  HloInstruction* done = FindInstruction(module.get(), "done");
+  HloInstruction* stack_upd = FindInstruction(module.get(), "stack_upd");
+  HloInstruction* next_prev = FindInstruction(module.get(), "next_prev");
+  HloInstruction* y0 = FindInstruction(module.get(), "y0");
+  ASSERT_NE(done, nullptr);
+  ASSERT_NE(stack_upd, nullptr);
+  ASSERT_NE(next_prev, nullptr);
+  ASSERT_NE(y0, nullptr);
+  std::unique_ptr<HloReachabilityMap> reachability =
+      HloReachabilityMap::Build(body);
+  EXPECT_THAT(body->root_instruction()->operand(1), next_prev)
+      << module->ToString();
+  EXPECT_THAT(stack_upd->operand(2), op::GetTupleElement(op::Parameter(0), 1));
+  EXPECT_TRUE(reachability->IsReachable(stack_upd, next_prev));
+  EXPECT_FALSE(reachability->IsReachable(done, y0));
+}
+
+// A loop body that slices the next iteration's row of `w` and starts a
+// collective on it, while a chain of elementwise work writes the previous
+// iteration's row of an accumulator in place. Sharing one buffer for the
+// induction variable and its next value would need that in-place update,
+// and with it the elementwise work, to run before `next_i` and so before the
+// collective's start, which leaves nothing to overlap. Copy removal must keep
+// a copy of the induction variable instead.
+TEST_P(AsyncOverlapCopyInsertionTest, KeepsCopyRatherThanClosingStartSide) {
+  const std::string hlo_string =
+      absl::Substitute(R"(
+HloModule AsyncStartSide
+
+%add (a: f32[], b: f32[]) -> f32[] {
+  %a = f32[] parameter(0)
+  %b = f32[] parameter(1)
+  ROOT %sum = f32[] add(%a, %b)
+}
+
+%Body (p: (s32[], f32[4,$0], f32[16], f32[4,16])) -> (s32[], f32[4,$0], f32[16], f32[4,16]) {
+  %p = (s32[], f32[4,$0], f32[16], f32[4,16]) parameter(0)
+  %i = s32[] get-tuple-element(%p), index=0
+  %w = f32[4,$0] get-tuple-element(%p), index=1
+  %x = f32[16] get-tuple-element(%p), index=2
+  %acc = f32[4,16] get-tuple-element(%p), index=3
+  %c0 = s32[] constant(0)
+  %c1 = s32[] constant(1)
+  %next_i = s32[] add(%i, %c1)
+  %row = f32[1,$0] dynamic-slice(%w, %next_i, %c0), dynamic_slice_sizes={1,$0}
+  %operand = f32[$0] reshape(%row)$1
+  %y0 = f32[16] multiply(%x, %x)
+  %y1 = f32[16] sine(%y0)
+  %y2 = f32[16] cosine(%y1)
+  %upd = f32[1,16] reshape(%y2)
+  %acc_upd = f32[4,16] dynamic-update-slice(%acc, %upd, %i, %c0)
+  ROOT %t = (s32[], f32[4,$0], f32[16], f32[4,16]) tuple(%next_i, %w, %done,
+      %acc_upd)
+}
+
+%Cond (p: (s32[], f32[4,$0], f32[16], f32[4,16])) -> pred[] {
+  %p = (s32[], f32[4,$0], f32[16], f32[4,16]) parameter(0)
+  %i = s32[] get-tuple-element(%p), index=0
+  %limit = s32[] constant(3)
+  ROOT %lt = pred[] compare(%i, %limit), direction=LT
+}
+
+ENTRY %main (w: f32[4,$0], x: f32[16], acc: f32[4,16]) -> (s32[], f32[4,$0], f32[16], f32[4,16]) {
+  %w = f32[4,$0] parameter(0)
+  %x = f32[16] parameter(1)
+  %acc = f32[4,16] parameter(2)
+  %c0 = s32[] constant(0)
+  %init = (s32[], f32[4,$0], f32[16], f32[4,16]) tuple(%c0, %w, %x, %acc)
+  ROOT %while = (s32[], f32[4,$0], f32[16], f32[4,16]) while(%init),
+      condition=%Cond, body=%Body
+}
+)",
+                       OperandLength(), Collective("%operand"));
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
   InsertCopies(module.get());
 
-  HloInstruction* ar_done = FindInstruction(module.get(), "ar-done");
-  HloInstruction* stack_upd = FindInstruction(module.get(), "stack_upd");
-  HloInstruction* next_prev = FindInstruction(module.get(), "next_prev");
-  ASSERT_NE(ar_done, nullptr);
-  ASSERT_NE(stack_upd, nullptr);
-  ASSERT_NE(next_prev, nullptr);
-  // Nothing orders the collective's done before the next index: the update
-  // reads a copy of the index, which may run before `next_prev`.
   HloComputation* body = module->GetComputationWithName("Body");
+  ASSERT_NE(body, nullptr);
+  HloInstruction* start = FindInstruction(module.get(), "start");
+  HloInstruction* next_i = FindInstruction(module.get(), "next_i");
+  HloInstruction* y2 = FindInstruction(module.get(), "y2");
+  ASSERT_NE(start, nullptr);
+  ASSERT_NE(next_i, nullptr);
+  ASSERT_NE(y2, nullptr);
   std::unique_ptr<HloReachabilityMap> reachability =
       HloReachabilityMap::Build(body);
-  EXPECT_FALSE(reachability->IsReachable(ar_done, next_prev))
-      << module->ToString();
-  EXPECT_THAT(stack_upd->control_successors(), IsEmpty());
-  EXPECT_THAT(stack_upd->operand(2), op::Copy());
+  // Nothing orders the elementwise work before the collective's start; the
+  // loop carries a copy of `next_i`.
+  EXPECT_FALSE(reachability->IsReachable(y2, start)) << module->ToString();
+  EXPECT_THAT(body->root_instruction()->operand(0), op::Copy(next_i));
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    AsyncCollectives, AsyncOverlapCopyInsertionTest,
+    ::testing::Values(AsyncCollective::kAllReduceStart,
+                      AsyncCollective::kReduceScatterStart),
+    [](const ::testing::TestParamInfo<AsyncCollective>& info) {
+      return info.param == AsyncCollective::kAllReduceStart
+                 ? "AllReduceStart"
+                 : "ReduceScatterStart";
+    });
 
 TEST_F(WhileCopyInsertionTest, DisableWhileLoopCopiesDuplicateInitBuffers) {
   const std::string& hlo_string = R"(
