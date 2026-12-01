@@ -57,7 +57,10 @@
 # Output:
 #   A single compact JSON array on stdout (diagnostics on stderr), each
 #   element: {issue_number, repository, head_sha, run_id, job_id, job_name,
-#   step_name, failure_url}. "[]" if there is nothing to debug.
+#   step_name, failure_url, base_branch}. base_branch is always the literal
+#   "main" - nightly CI only ever tests main-mirrored code, so any fix this
+#   leads to (via auto_verify/apply_auto_verified_patch) always targets
+#   main, never rocm-dev-infra. "[]" if there is nothing to debug.
 #
 # Exit codes:
 #   0: Success
@@ -242,7 +245,7 @@ if [ -s "$FAILURES_FILE" ]; then
             --arg failure_url "$JOB_URL" \
             '{issue_number: $issue_number, repository: $repository, head_sha: $head_sha,
               run_id: $run_id, job_id: $job_id, job_name: $job_name,
-              step_name: $step_name, failure_url: $failure_url}')
+              step_name: $step_name, failure_url: $failure_url, base_branch: "main"}')
         TARGETS=$(printf '%s' "$TARGETS" | jq -c --argjson t "$TARGET" '. + [$t]')
     done < "$FAILURES_FILE"
 fi
@@ -344,7 +347,7 @@ for ISSUE_NUMBER in "${ISSUE_NUMBERS[@]}"; do
         --arg failure_url "$FAILURE_URL" \
         '{issue_number: $issue_number, repository: $repository, head_sha: $head_sha,
           run_id: $run_id, job_id: $job_id, job_name: $job_name,
-          step_name: $step_name, failure_url: $failure_url}')
+          step_name: $step_name, failure_url: $failure_url, base_branch: "main"}')
     TARGETS=$(printf '%s' "$TARGETS" | jq -c --argjson t "$TARGET" '. + [$t]')
 done
 
