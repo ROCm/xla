@@ -59,7 +59,7 @@ jobs:
       # jobs can read it as "the nightly pipeline is enabled for this event".
       enabled: "true"
       docker-image: ${{ steps.out.outputs.docker-image }}
-      therock-version: ${{ steps.therock.outputs.therock_version }}
+      matrix-modes: ${{ steps.matrix.outputs.modes }}
     steps:
       - id: out
         shell: bash
@@ -74,30 +74,32 @@ jobs:
             build_tools/rocm
           persist-credentials: false
 
-      - name: Fetch theRock version detection from ROCm/xla
+      - name: Fetch nightly matrix script from ROCm/xla
         run: |
-          wget -O build_tools/rocm/detect-therock-version.sh "https://raw.githubusercontent.com/ROCm/xla/refs/heads/rocm-dev-infra/build_tools/rocm/detect-therock-version.sh"
-          chmod +x build_tools/rocm/detect-therock-version.sh
+          wget -O build_tools/rocm/compute_nightly_matrix.py "https://raw.githubusercontent.com/ROCm/xla/refs/heads/rocm-dev-infra/build_tools/rocm/compute_nightly_matrix.py"
 
-      - name: Detect latest TheRock version
-        id: therock
-        env:
-          ROCM_PIP_SOURCE: prerelease
-          GPU_TARGET: device-all
-          ROCM_SDK_VERSION: "10.2"
-          PIP_INDEX_PATH: ""
-          THEROCK_INDEX_URL: "https://rc.repo.amd.com/rocm/whl-next/"
-        run: bash build_tools/rocm/detect-therock-version.sh
+      - name: Compute execute-xla-ut-nightly matrix
+        id: matrix
+        # Resolves the latest nightly/RC TheRock build straight from Quartz;
+        # see the script for details. A stream with no published build yet
+        # just omits its leg rather than failing this step.
+        run: python3 build_tools/rocm/compute_nightly_matrix.py
 
   execute-xla-ut-nightly:
     needs: rocm-config
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
-    runs-on: ${{ matrix.mode.runner }}
+    # Single-GPU modes run on the -1 pool; the rest need the 4-GPU -4 pool.
+    runs-on: ${{ matrix.mode.is_single_gpu && 'amd-do-linux-xla-gpu-gfx950-dpx-1' || 'amd-do-linux-xla-gpu-gfx950-dpx-4' }}
     env:
+      # The three --config flags are listed in the order they must be
+      # applied: later --config entries win on single-valued flags they
+      # share (e.g. --spawn_strategy), so rocm_rbe_dynamic must always be
+      # last for its dynamic local/remote scheduler to actually take effect.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
-        --config=${{ matrix.mode.rbe_config }}
+        --config=${{ matrix.mode.run_on_bb_rbe && 'rocm_rbe_dev' || 'rocm_rbe' }}
+        --config=rocm_rbe_dynamic
         --local_test_jobs=1
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
         --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=default
@@ -118,32 +120,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode:
-          - name: "therock_lts_release_7.14.1"
-            distro_url: "https://repo.amd.com/rocm/tarball-multi-arch/therock-dist-linux-multiarch-7.14.1.tar.gz"
-            distro_hash: "no_hash"
-            runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe"
-          - name: "therock_release_10.2"
-            distro_url: "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz"
-            distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
-            runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe"
-          - name: "therock_release"
-            distro_url: "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz"
-            distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
-            runner: "amd-do-linux-xla-gpu-gfx950-dpx-4"
-            rbe_config: "rocm_rbe"
-          - name: "therock_nightly"
-            distro_url: "https://rc.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-${{ needs.rocm-config.outputs.therock-version }}.tar.gz"
-            distro_hash: "no_hash"
-            runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe"
-          - name: "therock_release_bb"
-            distro_url: "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz"
-            distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
-            runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
-            rbe_config: "rocm_rbe_dev"
+        # Built entirely in rocm-config's "Compute execute-xla-ut-nightly
+        # matrix" step; see the comment on its matrix-modes output for why
+        # this can't be a static list with a separate dynamic `exclude:`.
+        mode: ${{ fromJSON(needs.rocm-config.outputs.matrix-modes) }}
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
 
@@ -179,31 +159,28 @@ jobs:
       - name: Test XLA [${{ matrix.mode.name }}] [single_gpu]
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
-            --config=rocm_rbe_dynamic \
             --config=ci_single_gpu \
-            --local_test_jobs=1 \
-            --jobs=30 \
-            --spawn_strategy=local \
-            --bes_keywords=single_gpu \
-            --build_event_json_file=xla_${{ matrix.mode.name }}_single_gpu_build_events.json \
             ${COMMON_ARGS} \
             ${ROCM_DISTRO_ARGS} \
+            --local_test_jobs=1 \
+            --jobs=30 \
+            --bes_keywords=single_gpu \
+            --build_event_json_file=xla_${{ matrix.mode.name }}_single_gpu_build_events.json \
             -- \
             //xla/...
 
       - name: Test XLA [${{ matrix.mode.name }}] [multi_gpu]
         # Multi-GPU needs a 4-GPU runner; skip it on single-GPU modes.
-        if: always() && !cancelled() && endsWith(matrix.mode.runner, '-4')
+        if: always() && !cancelled() && !matrix.mode.is_single_gpu
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             --config=ci_multi_gpu \
+            ${COMMON_ARGS} \
+            ${ROCM_DISTRO_ARGS} \
             --local_test_jobs=1 \
             --test_strategy=exclusive \
             --bes_keywords=multi_gpu \
             --build_event_json_file=xla_${{ matrix.mode.name }}_multi_gpu_build_events.json \
-            ${COMMON_ARGS} \
-            ${ROCM_DISTRO_ARGS} \
-            --spawn_strategy=local \
             --strategy=TestRunner=local \
             -- \
             //xla/...
@@ -212,14 +189,12 @@ jobs:
         if: always() && !cancelled()
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
-            --config=rocm_rbe_dynamic \
             --config=ci_rocm_cpu \
+            ${COMMON_ARGS} \
+            ${ROCM_DISTRO_ARGS} \
             --local_test_jobs=70 \
             --bes_keywords=cpu \
             --build_event_json_file=xla_${{ matrix.mode.name }}_rocm_cpu_build_events.json \
-            ${COMMON_ARGS} \
-            ${ROCM_DISTRO_ARGS} \
-            --spawn_strategy=local \
             -- \
             //xla/...
 
