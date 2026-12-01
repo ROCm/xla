@@ -37,8 +37,6 @@ on:
         required: false
         type: string
         default: "main"
-  pull_request_target:
-    types: [labeled]
   pull_request:
     paths:
       - ".github/workflows/rocm_xla_ci_sanitizers.yml"
@@ -60,7 +58,6 @@ jobs:
 
   execute-xla-ut-sanitizers:
     needs: rocm-config
-    if: github.event_name != 'pull_request_target' || github.event.label.name == 'sanitizers'
     runs-on: amd-do-linux-xla-gpu-gfx950-dpx-8
     timeout-minutes: 960
     env:
