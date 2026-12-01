@@ -59,7 +59,13 @@ jobs:
       # jobs can read it as "the nightly pipeline is enabled for this event".
       enabled: "true"
       docker-image: ${{ steps.out.outputs.docker-image }}
-      therock-version: ${{ steps.therock.outputs.therock_version }}
+      therock-rc-distro-url: ${{ steps.tarball-urls.outputs.rc-url }}
+      therock-nightly-distro-url: ${{ steps.tarball-urls.outputs.nightly-url }}
+      # JSON array of {name: ...} matrix.mode entries to drop from
+      # execute-xla-ut-nightly's matrix via `exclude:`, e.g. therock_next_rc
+      # when the 10.3 RC hasn't been published to rc.repo.amd.com yet, or
+      # therock_nightly when rocm.nightlies.amd.com has no build yet.
+      exclude-modes: ${{ steps.exclude.outputs.modes }}
     steps:
       - id: out
         shell: bash
@@ -79,15 +85,59 @@ jobs:
           wget -O build_tools/rocm/detect-therock-version.sh "https://raw.githubusercontent.com/ROCm/xla/refs/heads/rocm-dev-infra/build_tools/rocm/detect-therock-version.sh"
           chmod +x build_tools/rocm/detect-therock-version.sh
 
-      - name: Detect latest TheRock version
+      - name: Detect latest TheRock version rc
         id: therock
+        # The 10.3 RC may not be published yet; that's not a pipeline
+        # failure, just a reason to exclude the therock_next_rc leg below.
+        continue-on-error: true
         env:
           ROCM_PIP_SOURCE: prerelease
           GPU_TARGET: device-all
-          ROCM_SDK_VERSION: "10.2"
+          ROCM_SDK_VERSION: "10.3"
           PIP_INDEX_PATH: ""
           THEROCK_INDEX_URL: "https://rc.repo.amd.com/rocm/whl-next/"
         run: bash build_tools/rocm/detect-therock-version.sh
+
+      - name: Detect latest TheRock version nightly
+        id: therock-nightly
+        # Mirrors the rc detection above: a transient gap in the nightly
+        # index is not a pipeline failure, just a reason to exclude the
+        # therock_nightly leg below.
+        continue-on-error: true
+        env:
+          ROCM_PIP_SOURCE: nightlies
+          GPU_TARGET: device-all
+          ROCM_SDK_VERSION: ""
+          PIP_INDEX_PATH: ""
+          THEROCK_INDEX_URL: "https://rocm.nightlies.amd.com/whl-multi-arch/"
+        run: bash build_tools/rocm/detect-therock-version.sh
+
+      - name: Compute dynamic matrix exclusions
+        id: exclude
+        # The rest of execute-xla-ut-nightly's matrix.mode stays a static
+        # YAML list; only these two legs depend on whether their respective
+        # TheRock build was actually published, so only they are computed
+        # here and dropped via `exclude:` instead.
+        shell: bash
+        run: |
+          modes='[]'
+          if [ "${{ steps.therock.outcome }}" != "success" ]; then
+            modes=$(jq -c '. + [{"name": "therock_next_rc"}]' <<< "$modes")
+          fi
+          if [ "${{ steps.therock-nightly.outcome }}" != "success" ]; then
+            modes=$(jq -c '. + [{"name": "therock_nightly"}]' <<< "$modes")
+          fi
+          echo "modes=$modes" >> "$GITHUB_OUTPUT"
+
+      - name: Compute TheRock tarball URLs
+        id: tarball-urls
+        # execute-xla-ut-nightly's matrix just references these outputs
+        # verbatim as distro_url, rather than re-deriving the URL from a
+        # bare version number in the matrix itself.
+        shell: bash
+        run: |
+          echo "rc-url=https://rc.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-${{ steps.therock.outputs.therock_version }}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "nightly-url=https://rocm.nightlies.amd.com/tarball-multi-arch/therock-dist-linux-multiarch-${{ steps.therock-nightly.outputs.therock_version }}.tar.gz" >> "$GITHUB_OUTPUT"
 
   execute-xla-ut-nightly:
     needs: rocm-config
@@ -129,9 +179,9 @@ jobs:
             distro_hash: "no_hash"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
             rbe_config: "rocm_rbe"
-          - name: "therock_release_10.2"
-            distro_url: "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz"
-            distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
+          - name: "therock_nightly"
+            distro_url: ${{ needs.rocm-config.outputs.therock-nightly-distro-url }}
+            distro_hash: "no_hash"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
             rbe_config: "rocm_rbe"
           - name: "therock_release"
@@ -139,8 +189,8 @@ jobs:
             distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-4"
             rbe_config: "rocm_rbe"
-          - name: "therock_nightly"
-            distro_url: "https://rc.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-${{ needs.rocm-config.outputs.therock-version }}.tar.gz"
+          - name: "therock_next_rc"
+            distro_url: ${{ needs.rocm-config.outputs.therock-rc-distro-url }}
             distro_hash: "no_hash"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
             rbe_config: "rocm_rbe"
@@ -149,6 +199,10 @@ jobs:
             distro_hash: "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b"
             runner: "amd-do-linux-xla-gpu-gfx950-dpx-1"
             rbe_config: "rocm_rbe_dev"
+        # Drops therock_next_rc/therock_nightly entries whose TheRock build
+        # isn't actually published yet; see rocm-config's "Compute dynamic
+        # matrix exclusions" step.
+        exclude: ${{ fromJSON(needs.rocm-config.outputs.exclude-modes) }}
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
 
