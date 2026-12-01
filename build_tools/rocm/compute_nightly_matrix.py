@@ -51,24 +51,24 @@ THEROCK_LTS_RELEASE = {
     "name": "therock_lts_release_7.14.1",
     "distro_url": "https://repo.amd.com/rocm/tarball-multi-arch/therock-dist-linux-multiarch-7.14.1.tar.gz",
     "distro_hash": "no_hash",
-    "runner": "amd-do-linux-xla-gpu-gfx950-dpx-1",
-    "rbe_config": "rocm_rbe",
+    "is_single_gpu": True,
+    "run_on_bb_rbe": False,
 }
 
 THEROCK_RELEASE = {
     "name": "therock_release",
     "distro_url": "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz",
     "distro_hash": "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b",
-    "runner": "amd-do-linux-xla-gpu-gfx950-dpx-4",
-    "rbe_config": "rocm_rbe",
+    "is_single_gpu": False,
+    "run_on_bb_rbe": False,
 }
 
 THEROCK_RELEASE_BB = {
     "name": "therock_release_bb",
-    "distro_url": "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz",
-    "distro_hash": "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b",
-    "runner": "amd-do-linux-xla-gpu-gfx950-dpx-1",
-    "rbe_config": "rocm_rbe_dev",
+    "distro_url": THEROCK_RELEASE["distro_url"],
+    "distro_hash": THEROCK_RELEASE["distro_hash"],
+    "is_single_gpu": True,
+    "run_on_bb_rbe": True,
 }
 
 
@@ -134,8 +134,8 @@ def therock_nightly(distro_url, distro_hash):
         "name": "therock_nightly",
         "distro_url": distro_url,
         "distro_hash": distro_hash,
-        "runner": "amd-do-linux-xla-gpu-gfx950-dpx-1",
-        "rbe_config": "rocm_rbe",
+        "is_single_gpu": True,
+        "run_on_bb_rbe": False,
     }
 
 
@@ -144,8 +144,8 @@ def therock_next_rc(distro_url, distro_hash):
         "name": "therock_next_rc",
         "distro_url": distro_url,
         "distro_hash": distro_hash,
-        "runner": "amd-do-linux-xla-gpu-gfx950-dpx-1",
-        "rbe_config": "rocm_rbe",
+        "is_single_gpu": True,
+        "run_on_bb_rbe": False,
     }
 
 

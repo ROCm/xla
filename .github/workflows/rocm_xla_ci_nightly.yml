@@ -89,7 +89,8 @@ jobs:
     needs: rocm-config
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
-    runs-on: ${{ matrix.mode.runner }}
+    # Single-GPU modes run on the -1 pool; the rest need the 4-GPU -4 pool.
+    runs-on: ${{ matrix.mode.is_single_gpu && 'amd-do-linux-xla-gpu-gfx950-dpx-1' || 'amd-do-linux-xla-gpu-gfx950-dpx-4' }}
     env:
       # The three --config flags are listed in the order they must be
       # applied: later --config entries win on single-valued flags they
@@ -97,7 +98,7 @@ jobs:
       # last for its dynamic local/remote scheduler to actually take effect.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
-        --config=${{ matrix.mode.rbe_config }}
+        --config=${{ matrix.mode.run_on_bb_rbe && 'rocm_rbe_dev' || 'rocm_rbe' }}
         --config=rocm_rbe_dynamic
         --local_test_jobs=1
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
@@ -170,7 +171,7 @@ jobs:
 
       - name: Test XLA [${{ matrix.mode.name }}] [multi_gpu]
         # Multi-GPU needs a 4-GPU runner; skip it on single-GPU modes.
-        if: always() && !cancelled() && endsWith(matrix.mode.runner, '-4')
+        if: always() && !cancelled() && !matrix.mode.is_single_gpu
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             --config=ci_multi_gpu \
