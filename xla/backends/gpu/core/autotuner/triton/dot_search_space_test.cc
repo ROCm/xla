@@ -287,14 +287,14 @@ TEST_F(DotSearchSpaceTest, KeepsLowOccupancyTilesForMemoryBoundProblem) {
 
 TEST_F(DotSearchSpaceTest, EliminatesLowOccupancyTilesForComputeBoundProblem) {
   // Compute-bound. The expensive LHS gives enough tilings for the pruning.
-  constexpr const char* kModuleText = R"(
+  constexpr const char* kModuleText = R"hlo(
 ENTRY e {
   p0 = f16[1024,1024] parameter(0)
   e0 = f16[1024,1024] exponential(p0)
   p1 = f16[1024,1024] parameter(1)
   ROOT r = f16[1024,1024] dot(e0, p1),
     lhs_contracting_dims={1}, rhs_contracting_dims={0}
-})";
+})hlo";
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
                        ParseAndReturnVerifiedModule(kModuleText));
   TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
@@ -308,14 +308,14 @@ ENTRY e {
 TEST_F(DotSearchSpaceTest,
        KeepsLowOccupancyTilesForMemoryBoundProblemWithHardwareDerivedRidge) {
   // Memory-bound on MI350: tilings with >= 26 result tiles (of 256) are kept.
-  constexpr const char* kModuleText = R"(
+  constexpr const char* kModuleText = R"hlo(
 ENTRY e {
   p0 = bf16[4,6144,1024] parameter(0)
   p1 = bf16[4,1024,32] parameter(1)
   ROOT r = f32[4,6144,32] dot(p0, p1),
     lhs_batch_dims={0}, rhs_batch_dims={0},
     lhs_contracting_dims={2}, rhs_contracting_dims={1}
-})";
+})hlo";
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
                        ParseAndReturnVerifiedModule(kModuleText));
   TritonDotFusionSearchSpace search_space(
