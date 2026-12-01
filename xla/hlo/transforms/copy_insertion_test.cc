@@ -83,7 +83,6 @@ class CopyInsertionTestPeer {
 
 namespace {
 
-using ::testing::ElementsAre;
 using ::testing::IsEmpty;
 using ::testing::NotNull;
 using ::testing::UnorderedElementsAre;
