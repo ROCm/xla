@@ -92,12 +92,8 @@ struct CudaCubinInMemory {
 };
 
 // Like CudaCubinInMemory but the CUBIN data is owned by the loader spec.
-//
-// The bytes are held behind a shared_ptr so that identical CUBIN blobs are
-// deduplicated: specs created via CreateOwningCudaCubinInMemorySpec with byte
-// identical payloads share a single backing allocation (see kernel_spec.cc).
 struct OwningCudaCubinInMemory {
-  std::shared_ptr<const std::vector<uint8_t>> cubin_bytes;
+  std::vector<uint8_t> cubin_bytes;
 };
 
 // Like OwningCudaCubinInMemory, but the CUBIN data is held in a reference
@@ -158,9 +154,8 @@ class KernelLoaderSpec {
       return std::get<CudaCubinInMemory>(payload_);
     }
     if (std::holds_alternative<OwningCudaCubinInMemory>(payload_)) {
-      const OwningCudaCubinInMemory& owning =
-          std::get<OwningCudaCubinInMemory>(payload_);
-      return CudaCubinInMemory{absl::MakeConstSpan(*owning.cubin_bytes)};
+      return CudaCubinInMemory{
+          std::get<OwningCudaCubinInMemory>(payload_).cubin_bytes};
     }
     if (std::holds_alternative<SharedCudaCubinInMemory>(payload_)) {
       return CudaCubinInMemory{
@@ -198,11 +193,7 @@ class KernelLoaderSpec {
       size_t arity,
       KernelArgsPacking kernel_args_packing = KernelArgsPackingFunc{});
   static KernelLoaderSpec CreateOwningCudaCubinInMemorySpec(
-      std::vector<uint8_t>&& cubin_bytes, std::string kernel_name, size_t arity,
-      KernelArgsPacking kernel_args_packing = KernelArgsPackingFunc{});
-  static KernelLoaderSpec CreateOwningCudaCubinInMemorySpec(
-      const std::vector<uint8_t>& cubin_bytes, std::string kernel_name,
-      size_t arity,
+      std::vector<uint8_t> cubin_bytes, std::string kernel_name, size_t arity,
       KernelArgsPacking kernel_args_packing = KernelArgsPackingFunc{});
   // Like CreateOwningCudaCubinInMemorySpec, but the CUBIN buffer can be shared
   // with other specs. `cubin_bytes` must not be null.
