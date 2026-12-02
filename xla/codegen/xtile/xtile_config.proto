@@ -63,9 +63,8 @@ message BlockLevelFusionConfig {
   // Number of tiles per pid.
   int32 num_tiles_per_pid = 9;
 
-  // The `group_size` in the block-level fusion config. Used for L2 tile
-  // reordering (grouping) in ragged-dot fusions. A value <= 1 disables the
-  // reordering.
+  // Used for L2-aware tile reordering (grouping, and on AMD an XCD remap).
+  // A value <= 1 disables the reordering.
   int32 group_size = 10;
 
   // Tile sizes of the sequential dimensions in the fusion, in TilingSpace

@@ -451,6 +451,11 @@ class DeviceDescription {
   }
   int locality_domain_count() const { return locality_domain_count_; }
 
+  // AMD only: XCDs, each with a private L2. 0 if unknown.
+  int num_accelerator_complex_dies() const {
+    return num_accelerator_complex_dies_;
+  }
+
   bool confidential_computing_enabled() const {
     return confidential_computing_enabled_;
   }
@@ -576,6 +581,9 @@ class DeviceDescription {
     confidential_computing_enabled_ = value;
   }
   void set_locality_domain_count(int value) { locality_domain_count_ = value; }
+  void set_num_accelerator_complex_dies(int value) {
+    num_accelerator_complex_dies_ = value;
+  }
 
   void set_device_interconnect_info(DeviceInterconnectInfo info) {
     interconnect_info_ = std::move(info);
@@ -668,6 +676,7 @@ class DeviceDescription {
   uint64_t collective_memory_granularity_ = 0;
   bool confidential_computing_enabled_ = false;
   int locality_domain_count_ = 0;
+  int num_accelerator_complex_dies_ = 0;
 
   // Please keep the fields in sync with the proto.
   // LINT.ThenChange(//tensorflow/compiler/xla/stream_executor/device_description.proto)

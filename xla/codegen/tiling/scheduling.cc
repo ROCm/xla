@@ -642,6 +642,9 @@ absl::StatusOr<Schedule> GetSchedule(
   }
   schedule.num_tiles = Product(block_counts);
   schedule.num_pids = CeilOfRatio(schedule.num_tiles, num_tiles_per_pid);
+  if (!block_counts.empty()) {
+    schedule.innermost_block_count = block_counts.back();
+  }
   return schedule;
 }
 

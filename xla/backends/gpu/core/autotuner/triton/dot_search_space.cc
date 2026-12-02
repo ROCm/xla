@@ -124,6 +124,10 @@ TritonDotFusionSearchSpace::TritonDotFusionSearchSpace(
                                   ->config()
                                   .debug_options()
                                   .xla_gpu_exhaustive_tiling_search();
+  xcd_aware_tile_order_ = dot->GetModule()
+                              ->config()
+                              .debug_options()
+                              .xla_gpu_experimental_xcd_aware_tile_order();
   has_concatenate_ = HloBfsAnyOf({dot}, [](const HloInstruction* instr) {
     return instr->opcode() == HloOpcode::kConcatenate;
   });
@@ -153,6 +157,11 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::GenerateConfigs(
             .rocm_compute_capability()
             ->has_mfma_instr_support()) {
       ExtendConfigs(configs, &TritonDotFusionSearchSpace::AddMfmaSizeParameter);
+    }
+    if (xcd_aware_tile_order_ &&
+        device_description_.num_accelerator_complex_dies() > 1) {
+      ExtendConfigs(configs,
+                    &TritonDotFusionSearchSpace::AddGroupSizeParameter);
     }
   }
 
@@ -724,6 +733,29 @@ void TritonDotFusionSearchSpace::AddMfmaSizeParameter(
   new_config.config.mfma_size = mfma_size;
   VLOG(10) << "Adding mfma_size parameter: config = " << new_config.ToString();
   updated_configs.push_back(new_config);
+}
+
+void TritonDotFusionSearchSpace::AddGroupSizeParameter(
+    const ConfigWithNotes& config,
+    std::vector<ConfigWithNotes>& updated_configs) const {
+  updated_configs.push_back(config);
+  // A single row or column of tiles leaves nothing to reorder. Both
+  // orientations are checked since the schedule may traverse 'n' first.
+  if (CeilOfRatio<int64_t>(lhs_parallel_size_, config.config.block_m) <= 1 ||
+      CeilOfRatio<int64_t>(rhs_parallel_size_, config.config.block_n) <= 1) {
+    return;
+  }
+  static constexpr int kGroupSizeValues[] = {8};
+  static constexpr int kExhaustiveGroupSizeValues[] = {4, 8, 16};
+  for (int group_size : exhaustive_tiling_search_
+                            ? absl::Span<const int>(kExhaustiveGroupSizeValues)
+                            : absl::Span<const int>(kGroupSizeValues)) {
+    ConfigWithNotes new_config = config;
+    new_config.config.group_size = group_size;
+    VLOG(10) << "Adding group_size parameter: config = "
+             << new_config.ToString();
+    updated_configs.push_back(new_config);
+  }
 }
 
 int MfmaSizeToTry(int block_m, int block_n) {

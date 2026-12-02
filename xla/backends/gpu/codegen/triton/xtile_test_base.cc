@@ -84,7 +84,7 @@ absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>>
 XTileTestBase::CreateXTileIrAndFileCheck(
     const HloComputation& computation,
     const BlockLevelParameters& block_level_parameters,
-    absl::string_view filecheck_pattern) {
+    absl::string_view filecheck_pattern, int num_l2_domains) {
   mlir::OwningOpRef<mlir::ModuleOp> xtile_dialect_module;
   LoadMlirDialectsForTriton(*mlir_context());
   auto* fusion = Cast<HloFusionInstruction>(computation.FusionInstruction());
@@ -125,7 +125,8 @@ XTileTestBase::CreateXTileIrAndFileCheck(
       xtile_dialect_module,
       xtile::EmitXTileModule("xtile_dialect_fn", *fusion, tiled_computation,
                              *mlir_context(), collective_spec,
-                             /*gpu_cc=*/std::nullopt, /*num_tiles_per_pid=*/1));
+                             /*gpu_cc=*/std::nullopt, /*num_tiles_per_pid=*/1,
+                             num_l2_domains));
   std::string out;
   llvm::raw_string_ostream os(out);
   xtile_dialect_module->print(os);

@@ -234,6 +234,12 @@ class TritonDotFusionSearchSpace {
       const ConfigWithNotes& config,
       std::vector<ConfigWithNotes>& updated_configs) const;
 
+  // Extend the passed configs with group_size values for the XCD-aware tile
+  // order.
+  void AddGroupSizeParameter(
+      const ConfigWithNotes& config,
+      std::vector<ConfigWithNotes>& updated_configs) const;
+
   // The order of these fields is important: the values of those defined earlier
   // are used to compute the values of later ones.
   se::DeviceDescription device_description_;
@@ -254,6 +260,7 @@ class TritonDotFusionSearchSpace {
   int min_warps_per_cta_;
   int min_contracting_tile_size_;
   bool exhaustive_tiling_search_;
+  bool xcd_aware_tile_order_;
   bool has_concatenate_ = false;
 };
 

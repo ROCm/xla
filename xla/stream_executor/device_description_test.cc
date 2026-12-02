@@ -257,6 +257,20 @@ TEST(DeviceDescription, LocalityDomainCountProtoAndEquality) {
                               {DeviceDescription::CompareOptions::kPortable}));
 }
 
+TEST(DeviceDescription, NumAcceleratorComplexDiesProtoAndEquality) {
+  DeviceDescription device_description;
+  device_description.set_num_accelerator_complex_dies(8);
+  ASSERT_OK_AND_ASSIGN(
+      DeviceDescription from_proto,
+      DeviceDescription::FromProto(device_description.ToProto()));
+  EXPECT_EQ(from_proto.num_accelerator_complex_dies(), 8);
+  EXPECT_EQ(from_proto, device_description);
+
+  DeviceDescription other = device_description;
+  other.set_num_accelerator_complex_dies(1);
+  EXPECT_NE(other, device_description);
+}
+
 TEST(DeviceDescription, EqualsToIgnoringVersionNumbers) {
   ASSERT_OK_AND_ASSIGN(
       stream_executor::GpuTargetConfigProto gpu_target_config_proto,

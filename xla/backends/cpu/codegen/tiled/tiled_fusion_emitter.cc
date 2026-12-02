@@ -454,6 +454,7 @@ absl::StatusOr<KernelDefinition<MlirKernelSource>> EmitTiledFusionKernelImpl(
                              /*collective_spec=*/{},
                              /*gpu_cc=*/std::nullopt,
                              /*num_tiles_per_pid=*/num_tiles_per_pid,
+                             /*num_l2_domains=*/0,
                              /*is_cpu=*/true));
   return CreateTiledKernelDefinition(context, fusion, buffer_assignment, name,
                                      num_used_work_groups, std::move(module));

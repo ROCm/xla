@@ -103,6 +103,9 @@ message GpuDeviceInfoProto {
   // Number of physical locality domains exposed by the device. Values less
   // than two do not provide non-default locality-domain memory placement.
   int32 locality_domain_count = 49;
+  // AMD only: accelerator complex dies (XCDs), each with a private L2. 0 if
+  // unknown.
+  int32 num_accelerator_complex_dies = 50;
 }
 
 message RuntimeVersionProto {

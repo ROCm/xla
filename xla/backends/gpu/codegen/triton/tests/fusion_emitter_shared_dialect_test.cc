@@ -13,12 +13,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <memory>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "xla/backends/gpu/codegen/triton/xtile_test_base.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
@@ -332,6 +332,66 @@ ENTRY e {
 CHECK: %[[RES:.*]] = stablehlo.dot_general %[[ARG0:.*]], %[[ARG1:.*]], contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT] : (tensor<32x8xf32>, tensor<8x8xf32>) -> tensor<32x8xf32>
 CHECK: %[[ADD_RES:.*]] = arith.addf %[[ARG2:.*]], %[[RES]] : tensor<32x8xf32>
 )"));
+}
+
+constexpr absl::string_view kDotWithGroupSizeHloTextFormat = R"(
+HloModule t
+
+dot_fusion {
+  fdot.p0 = f32[1024,512] parameter(0)
+  fdot.p1 = f32[512,1024] parameter(1)
+  ROOT dot = f32[1024,1024] dot(fdot.p0, fdot.p1),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0},
+    backend_config={sizes:[32]}
+}
+
+ENTRY e {
+  p0 = f32[1024,512] parameter(0)
+  p1 = f32[512,1024] parameter(1)
+  ROOT custom-call = f32[1024,1024] fusion(p0, p1), kind=kCustom,
+    calls=dot_fusion,
+    backend_config={"fusion_backend_config": {kind: "__triton",
+      block_level_fusion_config: {
+        output_tiles: [{sizes: ["64", "64"]}], num_warps: 4, num_ctas: 1,
+        num_stages: 1, group_size: %d}}}
+})";
+
+TEST_F(XTileDialectTest, DotWithGroupSizeGetsTheXcdAwareTileOrder) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(
+                           absl::StrFormat(kDotWithGroupSizeHloTextFormat, 8)));
+
+  BlockLevelParameters block_level_parameters;
+  block_level_parameters.output_tile_sizes = {{64, 64}};
+
+  EXPECT_OK(CreateXTileIrAndFileCheck(
+      *module->GetComputationWithName("dot_fusion"), block_level_parameters,
+      R"(
+CHECK: xtile.entry_func
+CHECK: arith.remsi
+CHECK: arith.minsi
+CHECK: arith.index_cast %{{.*}} : i32 to index
+CHECK: stablehlo.dot_general
+)",
+      /*num_l2_domains=*/8));
+}
+
+TEST_F(XTileDialectTest, DotWithoutGroupSizeKeepsTheDefaultTileOrder) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(
+                           absl::StrFormat(kDotWithGroupSizeHloTextFormat, 1)));
+
+  BlockLevelParameters block_level_parameters;
+  block_level_parameters.output_tile_sizes = {{64, 64}};
+
+  EXPECT_OK(CreateXTileIrAndFileCheck(
+      *module->GetComputationWithName("dot_fusion"), block_level_parameters,
+      R"(
+CHECK: xtile.entry_func
+CHECK-NOT: arith.remsi
+CHECK: stablehlo.dot_general
+)",
+      /*num_l2_domains=*/8));
 }
 
 TEST_F(XTileDialectTest, HloScaledDotIsLoweredToXTileDotScaled) {

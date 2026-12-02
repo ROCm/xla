@@ -1025,6 +1025,17 @@ RocmExecutor::CreateDeviceDescription(int device_ordinal) {
   desc.set_shared_memory_per_block(prop.sharedMemPerBlock);
   desc.set_shared_memory_per_block_optin(prop.sharedMemPerBlockOptin);
   desc.set_core_count(prop.multiProcessorCount);
+#if HIP_VERSION >= 60200000
+  {
+    int32_t num_xccs = 0;
+    if (hipDeviceGetAttribute(&num_xccs, hipDeviceAttributeNumberOfXccs,
+                              static_cast<hipDevice_t>(device_ordinal)) ==
+            hipSuccess &&
+        num_xccs > 0) {
+      desc.set_num_accelerator_complex_dies(num_xccs);
+    }
+  }
+#endif
   {
     desc.set_fpus_per_core(GetFpusPerCore(desc.gpu_compute_capability()));
     FillExecutionUnitDesc(desc.gpu_compute_capability(), desc.clock_rate_ghz(),
