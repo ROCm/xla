@@ -13,9 +13,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -23,6 +20,8 @@ limitations under the License.
 #include <type_traits>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/log/log.h"
 #include "xla/primitive_util.h"
 #include "xla/stream_executor/blas.h"
@@ -258,9 +257,7 @@ TEST_F(RocmBlasLtTest, S8S8F32Gemm) {
                          /*skip_if_unsupported=*/true);
 }
 
-TEST_F(RocmBlasLtTest, BF16GeluAuxGemm) {
-  RunGeluAuxGemm<xla::bfloat16>();
-}
+TEST_F(RocmBlasLtTest, BF16GeluAuxGemm) { RunGeluAuxGemm<xla::bfloat16>(); }
 
 TEST_F(RocmBlasLtTest, F16GeluAuxGemm) { RunGeluAuxGemm<xla::half>(); }
 

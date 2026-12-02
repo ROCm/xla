@@ -588,9 +588,9 @@ absl::StatusOr<BlasLt::MatmulPlanPtr> BlasLt::GetHipBlasLtMatmulPlan(
     ABSL_RETURN_IF_ERROR(
         SetAttr(op_desc.get(), HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE,
                 static_cast<int64_t>(output_layout.batch_stride)));
-    ABSL_RETURN_IF_ERROR(
-        SetAttr(op_desc.get(), HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE,
-                static_cast<int32_t>(d_desc.type())));
+    ABSL_RETURN_IF_ERROR(SetAttr(op_desc.get(),
+                                 HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE,
+                                 static_cast<int32_t>(d_desc.type())));
   }
 
   std::tuple operand_types{a_desc.type(), b_desc.type(), c_desc.type(),
