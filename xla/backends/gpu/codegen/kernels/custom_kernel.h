@@ -47,7 +47,8 @@ namespace se = ::stream_executor;  // NOLINT
 class CustomKernel {
  public:
   CustomKernel(const GpuKernelSpec& spec, se::KernelLoaderSpec kernel_spec);
-  CustomKernel(const GpuKernelSpec& spec, InternableKernelLoaderSpec kernel_spec);
+  CustomKernel(const GpuKernelSpec& spec,
+               InternableKernelLoaderSpec kernel_spec);
 
   absl::string_view name() const;
 

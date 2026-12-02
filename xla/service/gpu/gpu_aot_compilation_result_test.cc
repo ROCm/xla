@@ -15,15 +15,14 @@ limitations under the License.
 
 #include "xla/service/gpu/gpu_aot_compilation_result.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
@@ -449,8 +448,9 @@ void InlineKernelSpecs(GpuExecutableProto& proto) {
 
 TEST_F(GpuAotCompilationResultTest, DeduplicatesRepeatedCustomKernels) {
   constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto executable,
-                       CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
+  ASSERT_OK_AND_ASSIGN(
+      GpuExecutableProto executable,
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
 
   EXPECT_EQ(executable.kernel_spec_table().kernel_specs_size(), 1);
   int num_custom_kernel_thunks = 0;
@@ -470,8 +470,9 @@ TEST_F(GpuAotCompilationResultTest, DeduplicatesRepeatedCustomKernels) {
 
 TEST_F(GpuAotCompilationResultTest, DeduplicationShrinksTheExecutable) {
   constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
-                       CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
+  ASSERT_OK_AND_ASSIGN(
+      GpuExecutableProto deduplicated,
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
   GpuExecutableProto inlined = deduplicated;
   InlineKernelSpecs(inlined);
 
@@ -480,10 +481,12 @@ TEST_F(GpuAotCompilationResultTest, DeduplicationShrinksTheExecutable) {
 
 TEST_F(GpuAotCompilationResultTest, DeduplicationIsDeterministic) {
   constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto first,
-                       CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto second,
-                       CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
+  ASSERT_OK_AND_ASSIGN(
+      GpuExecutableProto first,
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
+  ASSERT_OK_AND_ASSIGN(
+      GpuExecutableProto second,
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
 
   // Module IDs come from a global counter, so they differ between the two
   // compilations for reasons unrelated to deduplication.
@@ -501,8 +504,9 @@ TEST_F(GpuAotCompilationResultTest, DeduplicationIsDeterministic) {
 // reproduce the same proto.
 TEST_F(GpuAotCompilationResultTest, LoadsDeduplicatedExecutable) {
   constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
-                       CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
+  ASSERT_OK_AND_ASSIGN(
+      GpuExecutableProto deduplicated,
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
 
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<GpuAotCompilationResult> result,
                        GpuAotCompilationResult::FromProto(deduplicated));
@@ -533,8 +537,9 @@ TEST_F(GpuAotCompilationResultTest, LoadsDeduplicatedExecutable) {
 // representation.
 TEST_F(GpuAotCompilationResultTest, LoadsExecutableWithInlineKernelSpecs) {
   constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
-                       CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
+  ASSERT_OK_AND_ASSIGN(
+      GpuExecutableProto deduplicated,
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true, kNumCustomKernels));
   GpuExecutableProto inlined = deduplicated;
   InlineKernelSpecs(inlined);
 
@@ -561,7 +566,8 @@ TEST_F(GpuAotCompilationResultTest, LoadsExecutableWithInlineKernelSpecs) {
 
 TEST_F(GpuAotCompilationResultTest, SerializesDeduplicatedExecutable) {
   ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
-                       CreateGpuExecutableProto(/*embed_hlo_module=*/true, /*num_custom_kernels=*/4));
+                       CreateGpuExecutableProto(/*embed_hlo_module=*/true,
+                                                /*num_custom_kernels=*/4));
   ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<GpuAotCompilationResult> result,
       GpuAotCompilationResult::FromProto(reference_executable));

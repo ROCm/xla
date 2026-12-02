@@ -48,9 +48,11 @@ CustomKernel::CustomKernel(std::string name, se::KernelLoaderSpec kernel_spec,
                            size_t shared_memory_bytes)
     : CustomKernel(std::move(name),
                    InternableKernelLoaderSpec(std::move(kernel_spec)),
-                   block_dims, thread_dims, cluster_dims, shared_memory_bytes) {}
+                   block_dims, thread_dims, cluster_dims, shared_memory_bytes) {
+}
 
-CustomKernel::CustomKernel(std::string name, InternableKernelLoaderSpec kernel_spec,
+CustomKernel::CustomKernel(std::string name,
+                           InternableKernelLoaderSpec kernel_spec,
                            se::BlockDim block_dims, se::ThreadDim thread_dims,
                            size_t shared_memory_bytes)
     : name_(std::move(name)),
@@ -60,7 +62,8 @@ CustomKernel::CustomKernel(std::string name, InternableKernelLoaderSpec kernel_s
       cluster_dims_(std::nullopt),
       shared_memory_bytes_(shared_memory_bytes) {}
 
-CustomKernel::CustomKernel(std::string name, InternableKernelLoaderSpec kernel_spec,
+CustomKernel::CustomKernel(std::string name,
+                           InternableKernelLoaderSpec kernel_spec,
                            se::BlockDim block_dims, se::ThreadDim thread_dims,
                            se::ClusterDim cluster_dims,
                            size_t shared_memory_bytes)
@@ -145,10 +148,9 @@ absl::StatusOr<CustomKernel> CustomKernel::FromProto(
               proto.internable_kernel_spec(), symbol_resolver,
               kernel_spec_table);
         }
-        ABSL_ASSIGN_OR_RETURN(
-            se::KernelLoaderSpec raw_spec,
-            se::KernelLoaderSpec::FromProto(proto.kernel_spec(),
-                                            symbol_resolver));
+        ABSL_ASSIGN_OR_RETURN(se::KernelLoaderSpec raw_spec,
+                              se::KernelLoaderSpec::FromProto(
+                                  proto.kernel_spec(), symbol_resolver));
         return InternableKernelLoaderSpec(std::move(raw_spec));
       }());
   ABSL_ASSIGN_OR_RETURN(se::BlockDim block_dims,

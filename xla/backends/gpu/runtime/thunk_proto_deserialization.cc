@@ -225,8 +225,8 @@ absl::StatusOr<std::unique_ptr<Thunk>> DeserializeThunkProtoImpl(
                 thunk_proto, custom_allocations, hlo_module, platform_name,
                 host_executable_async_events_map, host_send_recv_async_events,
                 async_execution_map, gpu_compute_capability, symbol_resolver,
-                cpu_target_machine_options, gpu_topology,
-                runtime_debug_options, kernel_spec_table);
+                cpu_target_machine_options, gpu_topology, runtime_debug_options,
+                kernel_spec_table);
           };
       return DynamicSliceFusionV2Thunk::FromProto(
           std::move(thunk_info), thunk_proto.dynamic_slice_fusion_thunk(),
