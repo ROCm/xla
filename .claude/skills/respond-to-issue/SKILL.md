@@ -56,9 +56,9 @@ labeled line; read the values from there.
 ## IMPORTANT: scope and safety
 
 - **If you do build or run anything**, read and follow
-  `.claude/skills/_shared/rocm-build-safety.md` - this skill doesn't get a
+  `.claude/skills/rocm-build-safety/SKILL.md` - this skill doesn't get a
   lighter version of those rules just because the ask is more open-ended.
-  `.claude/skills/_shared/debugging-techniques.md` applies unchanged too,
+  `.claude/skills/gpu-debugging/SKILL.md` applies unchanged too,
   if `INSTRUCTIONS` calls for that kind of debugging.
 - **Decision-making before any build (Steps 0-2) is hard-capped at 30
   minutes of wall-clock time**, matching respond-to-mention. Time spent
@@ -68,7 +68,7 @@ labeled line; read the values from there.
 - Only act on this one issue, per `INSTRUCTIONS` specifically. Do not go
   looking at other issues or unrelated comments.
 - **You never run `git push`, `git commit`, or `gh pr create` yourself -**
-  see Step 3 / `.claude/skills/_shared/patch-handoff.md` for why and for
+  see Step 3 / `.claude/skills/patch-handoff/SKILL.md` for why and for
   what a deterministic workflow step does instead. If you end up with a
   code change (Step 2), write it out as a patch file (Step 3) - along with
   which branch it belongs to - for that step to apply and open as a draft
@@ -91,7 +91,7 @@ labeled line; read the values from there.
 
 ## Step 0 — Check whether this exact instruction was already acted on
 
-Read and follow `.claude/skills/_shared/already-handled-check.md`, using
+Read and follow `.claude/skills/already-handled-check/SKILL.md`, using
 marker `<!-- claude-mention:INSTRUCTIONS_HASH -->` (substitute the literal
 `INSTRUCTIONS_HASH` value you were given, no other change). Keep the
 fetched comments around - Step 1 reads them too.
@@ -125,8 +125,8 @@ Use your judgment on what's actually being asked, and answer it directly:
   numbers) rather than vague impressions.
 - **A build/run/debug request** ("does this build", "run this test",
   "reproduce X", "what does this print") - use the `rocmless` toolchain per
-  `.claude/skills/_shared/rocm-build-safety.md` (see the safety rules
-  above), and `.claude/skills/_shared/debugging-techniques.md` if the ask
+  `.claude/skills/rocm-build-safety/SKILL.md` (see the safety rules
+  above), and `.claude/skills/gpu-debugging/SKILL.md` if the ask
   calls for gdb/objdump/VLOG work.
 - **A code change** ("fix this", "add X", "update Y") - make the change
   directly in the checked-out working tree via `Edit`/`Write`. Keep it
@@ -145,7 +145,7 @@ question-answering, or build/debug-only ask.
 Only reached if Step 2 ended with an actual code change in the working
 tree. Nothing has been committed.
 
-Read and follow `.claude/skills/_shared/patch-handoff.md`, including its
+Read and follow `.claude/skills/patch-handoff/SKILL.md`, including its
 base-branch-decision sub-step - it applies to this skill, since
 `main`/`rocm-dev-infra` share no git history and the workflow needs to know
 which one to fetch and apply onto before it can push anything. Deciding is

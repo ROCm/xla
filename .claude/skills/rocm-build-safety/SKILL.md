@@ -1,9 +1,14 @@
+---
+name: rocm-build-safety
+description: Mandatory container, RBE, and target-narrowing rules for every Bazel/run_xla_ci_build.sh invocation on the ROCm nightly-CI debug runner - wrap in docker exec rocmless-debug, add --strategy=TestRunner=remote,local, narrow to the specific target(s), override the EngFlow hostname for rocm_rbe, and clean up scratch files afterward. Read and followed by debug-nightly-failure, respond-to-mention, and respond-to-issue before any build/test command. Not meant to be invoked standalone.
+---
+
 # ROCm build/test safety rules
 
-Shared by `debug-nightly-failure`, `respond-to-mention`, and
-`respond-to-issue` - every Bazel/`run_xla_ci_build.sh` invocation any of
-those skills runs, anywhere, follows these rules. Not itself invokable as a
-skill; read and follow it from the task skill that pointed you here.
+Read and followed inline by `debug-nightly-failure`, `respond-to-mention`,
+and `respond-to-issue` - every Bazel/`run_xla_ci_build.sh` invocation any of
+those skills runs, anywhere, follows these rules. Not meant to run
+standalone; read and follow it from the task skill that pointed you here.
 
 - **This skill runs on the bare `build-only-xla` host, not inside any
   container.** A `rocmless` container named `rocmless-debug` is already
@@ -55,6 +60,6 @@ skill; read and follow it from the task skill that pointed you here.
 - Clean up any scratch files before finishing - nothing from a debugging
   session is meant to be committed. This includes `/tmp/gdb_*`, extra build
   outputs, and - unlike `/tmp` - specifically `debug_tools/claude_scratch/`
-  if you used it (see `debugging-techniques.md`'s `--run_under` wrapper),
+  if you used it (see the `gpu-debugging` skill's `--run_under` wrapper),
   since that one lives inside the git working tree:
   `rm -rf debug_tools/claude_scratch`.
