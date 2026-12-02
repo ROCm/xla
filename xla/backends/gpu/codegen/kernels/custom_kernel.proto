@@ -21,7 +21,7 @@ message CustomKernelProto {
     // An internable kernel loader spec that either contains an inline spec or
     // an index into `GpuExecutableProto.kernel_specs`. Lets a kernel that is
     // invoked several times in a module be stored only once.
-    InternableKernelLoaderSpecProto internable_kernel_spec = 7;
+    InternableKernelLoaderSpecProto internable_kernel_spec = 999;
   }
 
   stream_executor.BlockDimProto block_dims = 3;
