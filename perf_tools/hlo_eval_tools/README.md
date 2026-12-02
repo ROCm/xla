@@ -94,8 +94,11 @@ hlo_eval_tools/
     gemma3_4b/{training,inference}/
     gp3_oss_20b/{training,inference}/
     llama3_8b/{training,inference}/
+    llama3_8b_fp8/training/
     mixtral_8x7b/{training,inference}/
+    mixtral_8x7b_fp8/training/
     qwen3_14b/{training,inference}/
+    qwen3_14b_fp8/training/
     gpt_j_6b/{training,inference}/
     flan_t5_large/{training,inference}/
   vision_diffusion/
@@ -125,7 +128,7 @@ CSV headers scoped to a single run and makes cross-run comparison straightforwar
 
 | Category folder | Models |
 | --- | --- |
-| `large_language_models/` | `deepseek2_16b`, `gemma3_4b`, `gp3_oss_20b`, `llama3_8b`, `mixtral_8x7b`, `qwen3_14b`, `gpt_j_6b`, `flan_t5_large` |
+| `large_language_models/` | `deepseek2_16b`, `gemma3_4b`, `gp3_oss_20b`, `llama3_8b`, `mixtral_8x7b`, `qwen3_14b`, `gpt_j_6b`, `flan_t5_large`; FP8 training: `llama3_8b_fp8`, `mixtral_8x7b_fp8`, `qwen3_14b_fp8` |
 | `vision_diffusion/` | `resnet50`, `imagenette`, `efficientnet`, `vit`, `mlp_mixer`, `clip`, `detr`, `stable_diffusion_1_5`, `sdxl`, `dit` |
 | `multimodal/` | `paligemma`, `siglip`, `lit`, `cappa` |
 | `science/` | `alphafold3`, `colabfold` |
@@ -154,8 +157,10 @@ Provenance: dumped with a from-source build of ROCm JAX/XLA (`jax 0.10.2` built
 against the `rocm-jaxlib-v0.10.2` XLA branch) on a gfx950 node. Scope is
 compilation-only — synthetic inputs and randomly-initialized weights are enough to
 emit the `before_optimizations` HLO, so no trained checkpoints or datasets are
-needed. The six MaxText LLMs' training is dumped on 8 GPUs (FSDP,
-`num_partitions=8`); all other training is single-GPU. Multi-GPU inference uses
+needed. The training of the six MaxText LLMs and of the three FP8 variants is dumped on 8 GPUs (FSDP,
+`num_partitions=8`); all other training is single-GPU. The MaxText training modules
+of `llama3_8b`, `qwen3_14b` and `mixtral_8x7b` come from MaxText `87331f618a`
+(see [FP8 training modules](#fp8-training-modules)). Multi-GPU inference uses
 tensor-parallel for the MaxText LLMs and FSDP for everything else (see
 [Multi-GPU inference](#multi-gpu-inference)).
 
@@ -167,6 +172,9 @@ tensor-parallel for the MaxText LLMs and FSDP for everything else (see
 | `gp3_oss_20b` | 8 | 1 / 2 / 4 / 8 | MaxText (gpt-oss-20b) |
 | `mixtral_8x7b` | 8 | 1 / 2 / 4 / 8 | MaxText; 1-GPU leaf has 2 prefill buckets + generate |
 | `qwen3_14b` | 8 | 1 / 2 / 4 / 8 | MaxText |
+| `llama3_8b_fp8` | 8 | — | MaxText `quantization=fp8`; see [FP8 training modules](#fp8-training-modules) |
+| `mixtral_8x7b_fp8` | 8 | — | MaxText `quantization=fp8` |
+| `qwen3_14b_fp8` | 8 | — | MaxText `quantization=fp8` |
 | `gpt_j_6b` | 1 | 1 / 2 / 4 / 8 | HF `FlaxGPTJForCausalLM`; multi-GPU = FSDP |
 | `flan_t5_large` | 1 | 1 / 2 / 4 / 8 | HF `FlaxT5ForConditionalGeneration`; multi-GPU = FSDP |
 | `resnet50` | 1 | 1 / 2 / 4 / 8 | big_vision BiT ResNetV2-50 |
@@ -187,8 +195,9 @@ tensor-parallel for the MaxText LLMs and FSDP for everything else (see
 | `colabfold` | — | 1 / 2 / 4 / 8 | inference-only; AlphaFold2 single-sequence |
 
 `—` in Training means the model has no public training path (dumped
-inference-only). In total the tree holds 141 HLO modules across 24 models: 22
-training + 119 inference (summed over the 1/2/4/8-GPU inference leaves). Each LLM
+inference-only); in Inference, that the FP8 variants are training-only. In total
+the tree holds 144 HLO modules across 24 models and the FP8 variants of three of
+them: 25 training + 119 inference (summed over the 1/2/4/8-GPU inference leaves). Each LLM
 inference leaf holds its `prefill` + `generate` modules (mixtral's 1-GPU leaf: 2
 prefill buckets + generate); every other inference leaf holds one forward module.
 
@@ -198,6 +207,55 @@ inference-only).
 source stack, so they use compact, architecturally-faithful flax implementations
 (representative op mixes for benchmarking, not weight-identical to reference
 checkpoints).
+
+## FP8 training modules
+
+`llama3_8b_fp8`, `qwen3_14b_fp8` and `mixtral_8x7b_fp8` hold the training step of
+the MaxText model of the same name with its matmuls in FP8 (`quantization=fp8`,
+Flax's delayed scaling), dumped in the configuration of the BF16 module beside it:
+8 GPUs with FSDP, global batch 96 x 2048 tokens. Only the quantization differs:
+
+- Each quantized matmul quantizes its input and kernel to `f8e4m3fn` and the
+  gradient of its output to `f8e5m2`, and keeps a scale and an amax history of
+  1024 steps for each of the three. They are train state: per matmul, six more
+  arrays enter the module and leave it updated.
+- Llama 3.1 8B and Qwen3 14B quantize 7 matmuls per layer (query, key, value,
+  attention output and the three MLP matmuls), Mixtral 8 (its router as well), so
+  their modules take 42, 42 and 48 more arguments than the BF16 ones. Every op of
+  the BF16 module is still there, with the same number of dots; the logits matmul
+  stays BF16.
+
+Replaying them exercises the XLA side of FP8 training: how the dots with FP8
+operands are compiled, the layouts of the FP8 operands, and the fusions of the
+quantization and of the amax reductions. With XLA's default flags on openxla/xla
+`daa2e70b`, most FP8 dots become Triton GEMM fusions with FP8 operands and the rest
+hipBLASLt FP8 GEMMs (`__cublas$lt$matmul$f8`): 21 + 6 in `llama3_8b_fp8`, 18 + 9 in
+`qwen3_14b_fp8`, 16 + 16 in `mixtral_8x7b_fp8`. Where neither applies, the GEMM
+rewriter turns an FP8 dot into an F16 one without a warning, so a module that gets
+slower is worth a look at its optimized HLO.
+
+Both the BF16 and the FP8 modules of these three models come from MaxText
+[`87331f618a`](https://github.com/AI-Hypercomputer/maxtext/commit/87331f618a942660356a4958a64b27a88fdf0e80)
+(2026-06-26), whose default is the Linen model. Without `quantization=fp8`, this
+command reproduces the three checked-in BF16 training modules byte for byte in
+`ghcr.io/rocm/jax-ubu22.rocm7.2.4`, with `jax`, `jaxlib`, `jax-rocm7-plugin` and
+`jax-rocm7-pjrt` 0.10.2 and the rest of MaxText's requirements resolved as of
+2026-07-09 (`uv pip install --exclude-newer 2026-07-09`) in the system Python, and
+MaxText at `/tf/jax-lab/targets/maxtext_release/maxtext` (the modules record their
+source paths); with it, as shown, it gives the FP8 ones:
+
+```bash
+XLA_FLAGS="--xla_dump_to=<dir> --xla_dump_hlo_as_text" \
+python3 -m maxtext.trainers.pre_train.train src/maxtext/configs/base.yml \
+  run_name=dump base_output_directory=<dir> hardware=gpu dataset_type=synthetic \
+  enable_checkpointing=false jax_cache_dir="" steps=1 attention=dot_product \
+  model_name=llama3.1-8b quantization=fp8
+```
+
+`qwen3_14b_fp8` uses `model_name=qwen3-14b`, `mixtral_8x7b_fp8`
+`model_name=mixtral-8x7b sparse_matmul=false`. `jax_cache_dir=""` keeps a cached
+executable from skipping the compile, and with it the dump. The leaf holds the first
+`jit_train_step` module the run compiles.
 
 ## Multi-GPU inference
 
@@ -843,19 +901,19 @@ On this build, `llama3_8b` 8-GPU inference (prefill / generate) measures
 28.96 / 34.85 ms unpartitioned, against the checked-in 25.77 / 31.87 ms, and
 16.05 / 13.77 ms partitioned.
 
-The `training.csv` files of the MaxText LLMs were measured on the
+The `training.csv` files of the MaxText LLMs and of the FP8 variants were measured on the
 same build, partitioned (`--num_partitions=8 --use_spmd_partitioning
 --use_shardy_partitioner`, `--num_repeats=5`), on MI350X on 2026-12-02; time per
 step:
 
-| Model | BF16 |
-| --- | ---: |
-| `llama3_8b` | 2173 ms |
-| `qwen3_14b` | 3813 ms |
-| `mixtral_8x7b` | 8582 ms |
-| `deepseek2_16b` | 3710 ms |
-| `gemma3_4b` | 1076 ms |
-| `gp3_oss_20b` | 5811 ms |
+| Model | BF16 | FP8 |
+| --- | ---: | ---: |
+| `llama3_8b` | 2173 ms | 1936 ms |
+| `qwen3_14b` | 3813 ms | 3329 ms |
+| `mixtral_8x7b` | 8582 ms | 6430 ms |
+| `deepseek2_16b` | 3710 ms | |
+| `gemma3_4b` | 1076 ms | |
+| `gp3_oss_20b` | 5811 ms | |
 
 ## Known build limitations (ROCm 7.2.4 / rocm-jaxlib-v0.10.2)
 
@@ -871,7 +929,7 @@ the multi-GPU modules unpartitioned. The 12 failures:
   `xla::gpu::CustomKernelThunk` (a custom GPU kernel inside the evoformer
   while-loops).
 
-Partitioned, all six 8-GPU MaxText training modules run on
+Partitioned, all six 8-GPU MaxText training modules and the three FP8 ones run on
 this build. The first run of the BF16 `mixtral_8x7b` module hung in RCCL clique
 initialization (all eight threads had joined; no progress for 22 minutes) and a
 second run passed. The flags do not touch the `mixtral_8x7b` 1-GPU
