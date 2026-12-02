@@ -63,15 +63,16 @@ struct ComputationFingerprint {
   }
 };
 
-// A built and serialized cuDNN graph.
+// A built and serialized DNN-library graph. For hipDNN, `plan_id` is the id
+// of the engine the plan was built with.
 struct CompiledCudnnGraph {
   int64_t plan_id = 0;
   int64_t workspace_size = 0;
   std::string serialized_graph;
 };
 
-// Identifies a built cuDNN graph: contains everything that affects building
-// the graph of a fusion.
+// Identifies a built cuDNN or hipDNN graph: contains everything that affects
+// building the graph of a fusion.
 struct CompiledCudnnGraphCacheKey {
   DeviceFingerprint device_fingerprint;
   // Whether the graph is built without a cuDNN handle.
@@ -82,13 +83,17 @@ struct CompiledCudnnGraphCacheKey {
   // The requested execution plan, or nullopt for the first plan that builds.
   std::optional<int64_t> plan_id;
   ComputationFingerprint computation_fingerprint;
+  // The library that builds the graph, where a device can have more than one
+  // or the library is not pinned down by the device description: empty for
+  // cuDNN, the hipDNN frontend, backend and engine plugins for hipDNN.
+  std::string backend_identity;
 
  private:
   // Defined before its users, since its return type is deduced.
   auto Tie() const {
     return std::tie(device_fingerprint, deviceless, require_determinism,
                     allow_tf32, force_tensor_ir, plan_id,
-                    computation_fingerprint);
+                    computation_fingerprint, backend_identity);
   }
 
  public:

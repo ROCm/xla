@@ -18,6 +18,7 @@ limitations under the License.
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,12 +29,14 @@ limitations under the License.
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fusion_utils.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/hlo/analysis/hlo_reachability.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -234,11 +237,66 @@ std::pair<HloInstruction*, HloInstruction*> TryFuseConvolutionPrologue(
   return {create_operand(0), create_operand(1)};
 }
 
+// Clones the epilogue hipDNN fuses with `convolution` into `builder`. The bias
+// becomes a parameter of the fusion; the bounds of the rectifier are constants
+// and stay inside.
+void FuseHipDnnEpilogue(
+    const HipDnnConvEpilogue& epilogue, HloComputation::Builder& builder,
+    std::vector<HloInstruction*>& fusion_params,
+    absl::flat_hash_map<HloInstruction*, HloInstruction*>& fused_hlo_map) {
+  auto fuse_operand = [&](HloInstruction* operand) -> HloInstruction* {
+    if (auto it = fused_hlo_map.find(operand); it != fused_hlo_map.end()) {
+      return it->second;
+    }
+    if (operand == epilogue.bias_broadcast) {
+      HloInstruction* bias = operand->mutable_operand(0);
+      HloInstruction* fused_bias =
+          builder.AddInstruction(HloInstruction::CreateParameter(
+              fusion_params.size(), bias->shape(), bias->name()));
+      fusion_params.push_back(bias);
+      return builder.AddInstruction(
+          operand->CloneWithNewOperands(operand->shape(), {fused_bias}));
+    }
+    // A bound of the rectifier: a scalar constant, possibly broadcast.
+    if (operand->opcode() == HloOpcode::kBroadcast) {
+      HloInstruction* fused_constant =
+          builder.AddInstruction(operand->operand(0)->Clone());
+      return builder.AddInstruction(
+          operand->CloneWithNewOperands(operand->shape(), {fused_constant}));
+    }
+    CHECK(operand->opcode() == HloOpcode::kConstant) << operand->ToString();
+    return builder.AddInstruction(operand->Clone());
+  };
+  for (HloInstruction* hlo : epilogue.instructions) {
+    HloInstruction::InstructionVector new_operands;
+    for (HloInstruction* operand : hlo->operands()) {
+      new_operands.push_back(fuse_operand(operand));
+    }
+    HloInstruction* fused_hlo = builder.AddInstruction(
+        hlo->CloneWithNewOperands(hlo->shape(), new_operands));
+    CHECK(fused_hlo_map.insert({hlo, fused_hlo}).second);
+  }
+}
+
+// Builds the fusion of `convolution`, with as much of its epilogue as the DNN
+// library of the device fuses if `fuse_epilogue` is set, and adds it to the
+// computation of the convolution. The fusion does not replace anything yet:
+// `fusion_outputs` receives the instructions it is going to replace.
 HloInstruction* CreateGpuConvFusion(
     HloInstruction* convolution, std::vector<HloInstruction*>& fusion_outputs,
-    const se::DeviceDescription& device_info) {
-  std::vector<HloInstruction*> fusible_users =
-      GetAllReachableAndFusible(convolution, fusion_outputs, device_info);
+    const se::DeviceDescription& device_info, bool fuse_epilogue) {
+  std::vector<HloInstruction*> fusible_users;
+  std::optional<HipDnnConvEpilogue> hipdnn_epilogue;
+  if (!fuse_epilogue) {
+    fusion_outputs.push_back(convolution);
+  } else if (device_info.gpu_compute_capability().IsRocm()) {
+    hipdnn_epilogue = MatchHipDnnConvEpilogue(convolution);
+    fusion_outputs.push_back(
+        hipdnn_epilogue.has_value() ? hipdnn_epilogue->result() : convolution);
+  } else {
+    fusible_users =
+        GetAllReachableAndFusible(convolution, fusion_outputs, device_info);
+  }
 
   HloComputation::Builder builder = CreateConvFusionBuilder(convolution);
 
@@ -257,8 +315,12 @@ HloInstruction* CreateGpuConvFusion(
       convolution->CloneWithNewOperands(convolution->shape(), {lhs, rhs}));
   fused_hlo_map[convolution] = fused_conv;
 
-  FuseTowardUsers(builder, fusion_params, fusible_users, fused_hlo_map,
-                  device_info, IsNCHW(convolution));
+  if (hipdnn_epilogue.has_value()) {
+    FuseHipDnnEpilogue(*hipdnn_epilogue, builder, fusion_params, fused_hlo_map);
+  } else {
+    FuseTowardUsers(builder, fusion_params, fusible_users, fused_hlo_map,
+                    device_info, IsNCHW(convolution));
+  }
 
   HloInstruction* root = nullptr;
   Shape root_shape;
@@ -289,18 +351,15 @@ HloInstruction* CreateGpuConvFusion(
       new_computation));
 }
 
-absl::StatusOr<bool> RunOnInstruction(
-    HloInstruction* conv, const se::DeviceDescription& device_info) {
-  if (DynCast<HloConvolutionInstruction>(conv)->convolution_kind() ==
-      CONVOLUTION_KIND_UNSET) {
-    return false;
-  }
-
-  std::vector<HloInstruction*> fusion_outputs;
+// Builds a fusion of `conv` and marks it as a DNN-library graph fusion.
+// `fusion_outputs` receives the instructions the fusion is going to replace.
+absl::StatusOr<HloInstruction*> CreateConfiguredConvFusion(
+    HloInstruction* conv, std::vector<HloInstruction*>& fusion_outputs,
+    const se::DeviceDescription& device_info, bool fuse_epilogue) {
   HloInstruction* conv_fusion =
-      CreateGpuConvFusion(conv, fusion_outputs, device_info);
+      CreateGpuConvFusion(conv, fusion_outputs, device_info, fuse_epilogue);
   if (conv_fusion == nullptr) {
-    return false;
+    return nullptr;
   }
 
   GpuBackendConfig gpu_backend_config;
@@ -311,7 +370,13 @@ absl::StatusOr<bool> RunOnInstruction(
   *fusion_config->mutable_cudnn_fusion_config()->mutable_precision_config() =
       conv_instr->precision_config();
   ABSL_RETURN_IF_ERROR(conv_fusion->set_backend_config(gpu_backend_config));
+  return conv_fusion;
+}
 
+// Makes `conv_fusion` take the place of the instructions it computes.
+absl::Status ReplaceWithConvFusion(
+    HloInstruction* conv, HloInstruction* conv_fusion,
+    const std::vector<HloInstruction*>& fusion_outputs) {
   VLOG(1) << "Replacing convolution " << conv->ToString() << " with "
           << conv_fusion->ToString();
   if (fusion_outputs.size() == 1) {
@@ -326,11 +391,68 @@ absl::StatusOr<bool> RunOnInstruction(
               HloInstruction::CreateGetTupleElement(conv_fusion, idx))));
     }
   }
+  return absl::OkStatus();
+}
+
+absl::StatusOr<bool> RunOnInstruction(HloInstruction* conv,
+                                      const se::DeviceDescription& device_info,
+                                      ConvFusionRewriter::Delegate* delegate) {
+  if (DynCast<HloConvolutionInstruction>(conv)->convolution_kind() ==
+      CONVOLUTION_KIND_UNSET) {
+    return false;
+  }
+
+  if (delegate == nullptr) {
+    std::vector<HloInstruction*> fusion_outputs;
+    ABSL_ASSIGN_OR_RETURN(
+        HloInstruction * conv_fusion,
+        CreateConfiguredConvFusion(conv, fusion_outputs, device_info,
+                                   /*fuse_epilogue=*/true));
+    if (conv_fusion == nullptr) {
+      return false;
+    }
+    ABSL_RETURN_IF_ERROR(
+        ReplaceWithConvFusion(conv, conv_fusion, fusion_outputs));
+    return true;
+  }
+
+  // Offer the delegate the fusion with the epilogue, then the convolution
+  // alone.
+  for (const bool fuse_epilogue : {true, false}) {
+    std::vector<HloInstruction*> fusion_outputs;
+    ABSL_ASSIGN_OR_RETURN(
+        HloInstruction * conv_fusion,
+        CreateConfiguredConvFusion(conv, fusion_outputs, device_info,
+                                   fuse_epilogue));
+    if (conv_fusion == nullptr) {
+      return false;
+    }
+    const bool has_epilogue =
+        fusion_outputs.size() != 1 || fusion_outputs[0] != conv;
+    ABSL_ASSIGN_OR_RETURN(const bool accepted,
+                          delegate->AcceptFusion(conv_fusion));
+    if (accepted) {
+      ABSL_RETURN_IF_ERROR(
+          ReplaceWithConvFusion(conv, conv_fusion, fusion_outputs));
+      return true;
+    }
+    // Nothing uses the fusion yet: take it out again.
+    HloComputation* fused_computation =
+        conv_fusion->fused_instructions_computation();
+    ABSL_RETURN_IF_ERROR(conv->parent()->RemoveInstruction(conv_fusion));
+    ABSL_RETURN_IF_ERROR(
+        conv->GetModule()->RemoveEmbeddedComputation(fused_computation));
+    if (!has_epilogue) {
+      break;
+    }
+  }
+  ABSL_RETURN_IF_ERROR(delegate->ReplaceUnfusedConvolution(conv));
   return true;
 }
 
-absl::StatusOr<bool> RunOnComputation(
-    HloComputation* computation, const se::DeviceDescription& device_info) {
+absl::StatusOr<bool> RunOnComputation(HloComputation* computation,
+                                      const se::DeviceDescription& device_info,
+                                      ConvFusionRewriter::Delegate* delegate) {
   std::vector<HloInstruction*> convs;
   for (auto* hlo : computation->instructions()) {
     if (HloPredicateIsOp<HloOpcode::kConvolution>(hlo)) {
@@ -340,7 +462,8 @@ absl::StatusOr<bool> RunOnComputation(
 
   bool changed = false;
   for (HloInstruction* conv : convs) {
-    ABSL_ASSIGN_OR_RETURN(bool result, RunOnInstruction(conv, device_info));
+    ABSL_ASSIGN_OR_RETURN(bool result,
+                          RunOnInstruction(conv, device_info, delegate));
     changed |= result;
   }
   return changed;
@@ -355,8 +478,8 @@ absl::StatusOr<bool> ConvFusionRewriter::RunImpl(
   bool changed = false;
   for (HloComputation* computation :
        module->MakeNonfusionComputations(execution_threads)) {
-    ABSL_ASSIGN_OR_RETURN(bool result,
-                          RunOnComputation(computation, device_info_));
+    ABSL_ASSIGN_OR_RETURN(
+        bool result, RunOnComputation(computation, device_info_, delegate_));
     changed |= result;
   }
   XLA_VLOG_LINES(2, "ConvFusionRewriter::Run(), after:\n" + module->ToString());

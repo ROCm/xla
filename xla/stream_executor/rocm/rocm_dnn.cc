@@ -52,6 +52,9 @@ limitations under the License.
 #include "xla/stream_executor/event_based_timer.h"
 #include "xla/stream_executor/platform/initialize.h"
 #include "xla/stream_executor/plugin_registry.h"
+#include "xla/stream_executor/rocm/rocm_dnn_hipdnn.h"
+#include "xla/stream_executor/rocm/rocm_hipdnn.h"
+#include "xla/stream_executor/rocm/rocm_hipdnn_norm.h"
 #include "xla/stream_executor/rocm/rocm_platform_id.h"
 #include "xla/stream_executor/scratch_allocator.h"
 #include "xla/stream_executor/stream.h"
@@ -466,6 +469,54 @@ absl::Status MIOpenSupport::Init() {
 absl::StatusOr<stream_executor::dnn::VersionInfo> MIOpenSupport::GetVersion() {
   // ROCM TODO: retrieve MIOpen version with its API
   return stream_executor::dnn::VersionInfo(1, 3, 0);
+}
+
+absl::StatusOr<HipDnn*> MIOpenSupport::GetHipDnn() const {
+  absl::MutexLock lock(&hipdnn_mu_);
+  if (!hipdnn_created_) {
+    hipdnn_created_ = true;
+    absl::StatusOr<std::unique_ptr<HipDnn>> hipdnn = CreateHipDnn(parent_);
+    if (hipdnn.ok()) {
+      hipdnn_ = std::move(hipdnn).value();
+    } else {
+      hipdnn_status_ = hipdnn.status();
+    }
+  }
+  if (hipdnn_ == nullptr) {
+    return hipdnn_status_;
+  }
+  return hipdnn_.get();
+}
+
+absl::StatusOr<std::unique_ptr<dnn::DnnGraph>> MIOpenSupport::DeserializeGraph(
+    Stream& stream, absl::string_view serialized_data,
+    const std::optional<dnn::DnnGraphTargetDevice>& /*target_device*/) const {
+  ABSL_ASSIGN_OR_RETURN(HipDnn * hipdnn, GetHipDnn());
+  return hipdnn->Load(stream, serialized_data);
+}
+
+absl::StatusOr<std::unique_ptr<const dnn::NormRunner>>
+MIOpenSupport::NormRunnerFromDesc(
+    Stream* /*stream*/, const dnn::AlgorithmDesc& algorithm_desc,
+    dnn::NormKind kind, double epsilon,
+    const dnn::TensorDescriptor& x_descriptor,
+    const dnn::TensorDescriptor& scale_descriptor,
+    const dnn::TensorDescriptor& y_or_dx_descriptor,
+    std::optional<dnn::TensorDescriptor> bias_descriptor,
+    std::optional<dnn::TensorDescriptor> dy_descriptor,
+    std::optional<dnn::TensorDescriptor> expectation_descriptor,
+    std::optional<dnn::TensorDescriptor> norm_factor_descriptor,
+    std::optional<dnn::TensorDescriptor> dscale_descriptor,
+    std::optional<dnn::TensorDescriptor> dbias_descriptor) {
+  ABSL_ASSIGN_OR_RETURN(HipDnn * hipdnn, GetHipDnn());
+  ABSL_ASSIGN_OR_RETURN(
+      const HipDnnGraphSpec spec,
+      HipDnnLayerNormGraphSpec(
+          kind, epsilon, x_descriptor, scale_descriptor, y_or_dx_descriptor,
+          bias_descriptor, dy_descriptor, expectation_descriptor,
+          norm_factor_descriptor, dscale_descriptor, dbias_descriptor));
+  return hipdnn->NormRunner(spec, algorithm_desc.algo_id(),
+                            algorithm_desc.workspace_size().value_or(0));
 }
 
 template <typename T>
@@ -4265,6 +4316,25 @@ bool UseNhwcLayoutForRocm() {
     return is_enabled;
   }();
   return is_enabled;
+}
+
+absl::StatusOr<HipDnn*> GetHipDnn(StreamExecutor* executor) {
+  if (executor == nullptr) {
+    return absl::InvalidArgumentError("hipDNN needs a StreamExecutor.");
+  }
+  if (executor->GetPlatform()->id() != rocm::kROCmPlatformId) {
+    return absl::FailedPreconditionError(
+        "hipDNN is only available on ROCm devices.");
+  }
+  dnn::DnnSupport* dnn = executor->AsDnn();
+  if (dnn == nullptr) {
+    return absl::FailedPreconditionError(
+        "The ROCm DNN support could not be initialized, so hipDNN is not "
+        "available.");
+  }
+  // MIOpenSupport is the only DNN support registered for the ROCm platform
+  // (see initialize_miopen() below).
+  return static_cast<MIOpenSupport*>(dnn)->GetHipDnn();
 }
 
 }  // namespace gpu

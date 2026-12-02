@@ -23,10 +23,14 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
+#include "absl/base/thread_annotations.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "rocm/include/miopen/miopen.h"
 #include "xla/stream_executor/device_address.h"
@@ -34,7 +38,9 @@ limitations under the License.
 #include "xla/stream_executor/dnn.h"
 #include "xla/stream_executor/engine_options.h"
 #include "xla/stream_executor/plugin_registry.h"
+#include "xla/stream_executor/rocm/rocm_hipdnn.h"
 #include "xla/stream_executor/scratch_allocator.h"
+#include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/protobuf/dnn.pb.h"
 
@@ -463,6 +469,36 @@ class MIOpenSupport : public dnn::DnnSupport {
 
   StreamExecutor* GetParentExecutor() { return parent_; }
 
+  // The hipDNN Graph API backend of this executor. It is created on first
+  // use, and hipDNN itself is only loaded once the backend is used, so
+  // nothing here costs anything unless --xla_gpu_enable_hipdnn is set. Fails
+  // if XLA was built without hipDNN support.
+  absl::StatusOr<HipDnn*> GetHipDnn() const;
+
+  // Rebuilds a hipDNN graph that HipDnn::Compile() serialized, for CuDnnThunk.
+  // `target_device` only exists for cuDNN's deviceless compilation and is
+  // ignored: the plan is always rebuilt for `stream`'s device.
+  absl::StatusOr<std::unique_ptr<dnn::DnnGraph>> DeserializeGraph(
+      Stream& stream, absl::string_view serialized_data,
+      const std::optional<dnn::DnnGraphTargetDevice>& target_device)
+      const override;
+
+  // Creates the runner of a layer norm Custom Call, for NormThunk. The layer
+  // norm runs through hipDNN, with the engine and the scratch space the
+  // compiler recorded in `algorithm_desc` when it asked hipDNN for a plan.
+  absl::StatusOr<std::unique_ptr<const dnn::NormRunner>> NormRunnerFromDesc(
+      Stream* stream, const dnn::AlgorithmDesc& algorithm_desc,
+      dnn::NormKind kind, double epsilon,
+      const dnn::TensorDescriptor& x_descriptor,
+      const dnn::TensorDescriptor& scale_descriptor,
+      const dnn::TensorDescriptor& y_or_dx_descriptor,
+      std::optional<dnn::TensorDescriptor> bias_descriptor,
+      std::optional<dnn::TensorDescriptor> dy_descriptor,
+      std::optional<dnn::TensorDescriptor> expectation_descriptor,
+      std::optional<dnn::TensorDescriptor> norm_factor_descriptor,
+      std::optional<dnn::TensorDescriptor> dscale_descriptor,
+      std::optional<dnn::TensorDescriptor> dbias_descriptor) override;
+
   absl::Status DoCtcLoss(Stream* stream, dnn::DataType element_type,
                          const dnn::RnnStateTensorDescriptor& probs_desc,
                          const DeviceAddressBase probs_data,
@@ -480,6 +516,13 @@ class MIOpenSupport : public dnn::DnnSupport {
 
   // Provide access to the MIOpen handle.
   std::unique_ptr<class MIOpenAccess> miopen_;
+
+  // Created by the first call of GetHipDnn(); a failure to create it is
+  // remembered.
+  mutable absl::Mutex hipdnn_mu_;
+  mutable bool hipdnn_created_ ABSL_GUARDED_BY(hipdnn_mu_) = false;
+  mutable absl::Status hipdnn_status_ ABSL_GUARDED_BY(hipdnn_mu_);
+  mutable std::unique_ptr<HipDnn> hipdnn_ ABSL_GUARDED_BY(hipdnn_mu_);
 
   template <class T, class U>
   absl::Status DoBatchNormalizationForwardImpl(

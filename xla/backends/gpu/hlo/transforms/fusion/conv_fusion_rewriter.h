@@ -17,6 +17,7 @@ limitations under the License.
 #define XLA_BACKENDS_GPU_HLO_TRANSFORMS_FUSION_CONV_FUSION_REWRITER_H_
 
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -45,11 +46,37 @@ namespace gpu {
 // When a compatible subgraph is found, it is replaced with an HloFusion
 // instruction. The instruction can be emitted by cuDNN and exectuted using
 // cuDNN's graph API.
+//
+// On ROCm the fusions are run by hipDNN, whose convolution engines fuse a
+// narrower epilogue: an optional bias followed by a rectifier (see
+// MatchHipDnnConvEpilogue). Everything else about the fusions is the same.
 
 class ConvFusionRewriter : public HloModulePass {
  public:
-  explicit ConvFusionRewriter(const se::DeviceDescription& device_info)
-      : device_info_(device_info) {}
+  // Lets a backend check the fusions against the DNN library of the device
+  // before they replace anything, and decide what happens to the convolutions
+  // the library does not take.
+  class Delegate {
+   public:
+    virtual ~Delegate() = default;
+
+    // Called with a fusion that is ready to replace a convolution and, if the
+    // fusion has more than the convolution in it, its epilogue. Returns
+    // whether the library runs it. May change the backend config of the
+    // fusion, e.g. to record the execution plan it found. A fusion with an
+    // epilogue that is turned down is retried with the convolution alone.
+    virtual absl::StatusOr<bool> AcceptFusion(HloInstruction* fusion) = 0;
+
+    // Called with a convolution none of whose fusions was accepted. Replaces
+    // it with what runs it instead.
+    virtual absl::Status ReplaceUnfusedConvolution(HloInstruction* conv) = 0;
+  };
+
+  // `delegate`, if not null, must outlive the pass. Without one every fusion
+  // is kept.
+  explicit ConvFusionRewriter(const se::DeviceDescription& device_info,
+                              Delegate* delegate = nullptr)
+      : device_info_(device_info), delegate_(delegate) {}
 
   absl::string_view name() const override { return "conv-fusion-rewriter"; }
 
@@ -60,6 +87,7 @@ class ConvFusionRewriter : public HloModulePass {
 
  private:
   const se::DeviceDescription& device_info_;
+  Delegate* delegate_;
 };
 
 }  // namespace gpu

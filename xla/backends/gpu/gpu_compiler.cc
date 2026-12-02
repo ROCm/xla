@@ -1817,7 +1817,7 @@ absl::Status GpuCompiler::OptimizeHloModule(
   AlgebraicSimplifierOptions layout_insensitive_algsimp_opts =
       GetAlgebraicSimplifierOptions(AlgebraicSimplifierMode::kLayoutInsensitive,
                                     hlo_module->config().debug_options(),
-                                    gpu_version.IsCuda());
+                                    gpu_version);
 
   const HloHostDeviceTypeCallWrapper::Options host_device_type_options{
       /*set_backend_config_fn=*/SetHostDeviceType,
@@ -1871,7 +1871,7 @@ absl::Status GpuCompiler::OptimizeHloModule(
       hlo_module,
       GetAlgebraicSimplifierOptions(
           AlgebraicSimplifierMode::kLayoutNormalization,
-          hlo_module->config().debug_options(), gpu_version.IsCuda()),
+          hlo_module->config().debug_options(), gpu_version),
       gpu_version, compilation_stats));
 
   // Run target-specific HLO optimization passes after layout assignment.
@@ -1895,7 +1895,7 @@ absl::Status GpuCompiler::OptimizeHloModule(
       hlo_module,
       GetAlgebraicSimplifierOptions(
           AlgebraicSimplifierMode::kPostFusionSimplification,
-          hlo_module->config().debug_options(), gpu_version.IsCuda()),
+          hlo_module->config().debug_options(), gpu_version),
       gpu_version, gpu_topology.gpu_target_config(), compilation_stats));
 
   ABSL_RETURN_IF_ERROR(RunPostFusionVerificationPasses(
@@ -2053,7 +2053,7 @@ absl::Status GpuCompiler::OptimizeHloPostLayoutAssignment(
   const AlgebraicSimplifierOptions simplifier_options =
       GetAlgebraicSimplifierOptions(
           AlgebraicSimplifierMode::kPostLayoutAssignment,
-          hlo_module->config().debug_options(), gpu_version.IsCuda());
+          hlo_module->config().debug_options(), gpu_version);
   // Lambdas and related constants:
   const GpuFloatSupport bf16_support(gpu_version, BF16);
   const GpuFloatSupport f8e5m2_support(gpu_version, F8E5M2, F16);
@@ -2291,7 +2291,7 @@ absl::Status GpuCompiler::OptimizeHloPostLayoutAssignment(
             "remove-no-op-reduce-precision-algebraic-simplifier");
     AlgebraicSimplifierOptions options = GetAlgebraicSimplifierOptions(
         AlgebraicSimplifierMode::kAfterSimplifyFPConversions, debug_options,
-        gpu_version.IsCuda());
+        gpu_version);
     remove_no_op_reduce_precision_pipeline
         .AddPass<HloPassFix<GpuAlgebraicSimplifier>>(options, gpu_version);
   }

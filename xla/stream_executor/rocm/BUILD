@@ -21,6 +21,7 @@ load(
 )
 load(
     "@local_config_rocm//rocm:build_defs.bzl",
+    "if_hipdnn",
     "rocm_version_number",
 )
 load("//xla:xla.default.bzl", "xla_cc_test")
@@ -34,6 +35,7 @@ load(
     "//xla/tsl:tsl.bzl",
     "internal_visibility",
 )
+load("//xla/tsl/platform:build_config.bzl", "tf_proto_library")
 load("//xla/tsl/platform:build_config_root.bzl", "if_static")
 load("//xla/tsl/platform:rules_cc.bzl", "cc_library")
 
@@ -658,7 +660,10 @@ cc_library(
 cc_library(
     name = "miopen_plugin",
     srcs = ["rocm_dnn.cc"],
-    hdrs = ["rocm_dnn.h"],
+    hdrs = [
+        "rocm_dnn.h",
+        "rocm_dnn_hipdnn.h",
+    ],
     copts = [
         # STREAM_EXECUTOR_CUDNN_WRAP would fail on Clang with the default
         # setting of template depth 256
@@ -672,6 +677,8 @@ cc_library(
     deps = [
         ":miopen_if_static",  # build_cleaner: keep
         ":rocm_executor",
+        ":rocm_hipdnn",
+        ":rocm_hipdnn_norm",
         ":rocm_platform_id",
         "//xla/stream_executor:activate_context",
         "//xla/stream_executor:device_address",
@@ -707,6 +714,179 @@ cc_library(
         "@tsl//tsl/platform:hash",
     ],
     alwayslink = True,
+)
+
+# The hipDNN Graph API backend (see rocm_hipdnn.h). hipDNN is an optional part
+# of the ROCm toolkit, so, following docs/avoiding_ifdefs.md, the code that
+# needs its headers lives in :rocm_hipdnn_impl and everything else gets
+# :rocm_hipdnn_stub; consumers depend on :rocm_hipdnn only.
+tf_proto_library(
+    name = "hipdnn_graph_spec_proto",
+    srcs = ["hipdnn_graph_spec.proto"],
+    make_default_target_header_only = True,
+    visibility = ["//visibility:public"],
+    deps = ["//xla/tsl/protobuf:dnn_proto"],
+)
+
+# The description of a layer norm as a hipDNN graph, shared by the compiler
+# (which asks whether hipDNN runs a layer norm) and the DNN support (which runs
+# it). Needs no hipDNN.
+cc_library(
+    name = "rocm_hipdnn_norm",
+    srcs = ["rocm_hipdnn_norm.cc"],
+    hdrs = ["rocm_hipdnn_norm.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        "//xla/stream_executor:dnn",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+xla_cc_test(
+    name = "rocm_hipdnn_norm_test",
+    srcs = ["rocm_hipdnn_norm_test.cc"],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        ":rocm_hipdnn_norm",
+        "//xla/stream_executor:dnn",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "//xla/tsl/util/proto:proto_matchers",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_library(
+    name = "rocm_hipdnn_impl",
+    srcs = [
+        "rocm_hipdnn.cc",
+        "rocm_hipdnn.h",
+    ],
+    copts = [
+        # The header-only hipDNN frontend throws and catches internally.
+        "-fexceptions",
+    ],
+    local_defines = [
+        # Resolve libhipdnn_backend.so with dlopen() on first use instead of
+        # linking against it, so that it is only needed when hipDNN is used.
+        "HIPDNN_FRONTEND_RUNTIME_LOAD_BACKEND",
+        # Graph::sdpa() and the attention attributes are compiled out of the
+        # frontend headers without this.
+        "HIPDNN_ENABLE_SDPA",
+    ],
+    tags = [
+        "gpu",
+        "manual",
+        "rocm-only",
+    ],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        "//xla/stream_executor:activate_context",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/tsl/lib/strings:proto_serialization",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/types:span",
+        "@local_config_rocm//rocm:hipdnn_runtime",
+        "@local_config_rocm//rocm:rocm_headers",
+    ],
+)
+
+cc_library(
+    name = "rocm_hipdnn_stub",
+    srcs = [
+        "rocm_hipdnn.h",
+        "rocm_hipdnn_stub.cc",
+    ],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_library(
+    name = "rocm_hipdnn",
+    hdrs = ["rocm_hipdnn.h"],
+    visibility = ["//visibility:public"],
+    deps = if_hipdnn(
+        [":rocm_hipdnn_impl"],
+        [":rocm_hipdnn_stub"],
+    ) + [
+        ":hipdnn_graph_spec_proto_cc",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+xla_test(
+    name = "rocm_hipdnn_test",
+    srcs = ["rocm_hipdnn_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    tags = ["rocm-only"],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        ":miopen_plugin",  # buildcleaner: keep
+        ":rocm_hipdnn",
+        ":rocm_platform",  # buildcleaner: keep
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_address_handle",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_main",  # buildcleaner: keep
+    ],
+)
+
+xla_test(
+    name = "rocm_hipdnn_first_use_test",
+    srcs = ["rocm_hipdnn_first_use_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    tags = ["rocm-only"],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        ":miopen_plugin",  # buildcleaner: keep
+        ":rocm_hipdnn",
+        ":rocm_platform",  # buildcleaner: keep
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/tsl/util/proto:parse_text_proto",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_googletest//:gtest_main",  # buildcleaner: keep
+    ],
 )
 
 cc_library(

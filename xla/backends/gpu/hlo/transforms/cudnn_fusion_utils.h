@@ -23,10 +23,12 @@ limitations under the License.
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/functional/function_ref.h"
+#include "absl/status/statusor.h"
 #include "xla/hlo/analysis/hlo_reachability.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
 namespace xla {
@@ -40,6 +42,15 @@ struct CudnnTensorLayout {
   // [start, limit) ranges of every dimension. Only set if the tensor is sliced.
   std::optional<std::vector<std::pair<int64_t, int64_t>>> slices;
 };
+
+// Whether convolutions that have a convolution kind (see ConvKindAssignment)
+// are lowered through DNN-library graph fusions on the given device: with
+// --xla_gpu_experimental_enable_conv_fusion, and on ROCm also with
+// --xla_gpu_enable_hipdnn, which sends them to hipDNN. The backends decide
+// which convolutions get a kind; this only tells the vendor-neutral passes
+// whether they have to handle such convolutions.
+bool IsDnnConvFusionEnabled(const DebugOptions& debug_options,
+                            const se::GpuComputeCapability& gpu_version);
 
 // Returns whether cuDNN supports convert between src_type and dst_type
 // on the given GPU device / compute capability.
@@ -103,6 +114,13 @@ bool GrowFusionDFS(HloInstruction* hlo, HloReachabilityMap* reachability,
                    const se::DeviceDescription& device_info, bool is_nchw,
                    absl::FunctionRef<bool(const std::vector<HloInstruction*>&)>
                        is_outputs_valid);
+
+// Gives `fusion`, a DNN-library graph fusion, a workspace of `workspace_size`
+// bytes: the fused computation's root becomes a tuple whose last element is a
+// workspace allocation custom call. Returns the fusion that replaces
+// `fusion`.
+absl::StatusOr<HloInstruction*> AddWorkspace(HloInstruction& fusion,
+                                             int64_t workspace_size);
 
 }  // namespace gpu
 }  // namespace xla

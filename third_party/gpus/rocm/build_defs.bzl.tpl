@@ -21,6 +21,8 @@ def rocm_info():
       rocm_root: ROCm toolkit directory, relative to the `rocm` directory of
         this repository.
       rocm_version: The composite ROCm version number, e.g. 70200 for 7.2.0.
+      hipdnn_version: The composite hipDNN frontend version number, e.g. 600
+        for 0.6.0, or 0 if the ROCm toolkit does not ship hipDNN.
       rocm_toolkit_path: Absolute path of the ROCm toolkit on the host.
       rocm_lib_paths: Colon-separated host library directories to add to the
         rpath when building against multiple ROCm installations. Empty unless
@@ -34,6 +36,7 @@ def rocm_info():
     return struct(
         rocm_root = _ROCM_ROOT,
         rocm_version = %{rocm_version_number},
+        hipdnn_version = %{hipdnn_version_number},
         rocm_toolkit_path = "%{rocm_toolkit_path}",
         rocm_lib_paths = "%{rocm_lib_paths}",
         rocm_rbe_docker_image = "%{rocm_rbe_docker_image}",
@@ -96,6 +99,21 @@ def is_rocm_configured():
     Returns True if ROCm is configured. False otherwise.
     """
     return %{rocm_is_configured}
+
+# The oldest hipDNN frontend whose Graph API XLA's ROCm backend is written
+# against (engine ids, numerical notes, runtime-loaded backend).
+_MIN_HIPDNN_VERSION = 600
+
+def if_hipdnn(if_true, if_false = []):
+    """Tests if the configured ROCm toolkit ships a usable hipDNN frontend.
+
+    Evaluates to if_true only if ROCm was enabled during the configure process
+    and its toolkit provides hipDNN frontend headers of at least version
+    0.6.0. hipDNN is optional: without it, targets should fall back to a stub.
+    """
+    if %{rocm_is_configured} and %{hipdnn_version_number} >= _MIN_HIPDNN_VERSION:
+        return if_true
+    return if_false
 
 def if_rocm_hipblaslt(x):
     """ 

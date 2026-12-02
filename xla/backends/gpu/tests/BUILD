@@ -1072,6 +1072,7 @@ xla_test(
     ],
     shard_count = 2,
     deps = [
+        ":hipdnn_test_util",
         ":hlo_pjrt_gpu_test_base",
         "//xla:array4d",
         "//xla:error_spec",
@@ -1082,12 +1083,17 @@ xla_test(
         "//xla:xla_data_proto_cc",
         "//xla:xla_proto_cc",
         "//xla/hlo/testlib:test_helpers",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/service:hlo_module_config",
         "//xla/stream_executor:semantic_version",
         "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/rocm:rocm_hipdnn",
         "//xla/tests:hlo_pjrt_interpreter_reference_mixin",
         "//xla/tsl/lib/core:status_test_util",
         "//xla/tsl/platform:statusor",
         "//xla/tsl/platform:test",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest_main",
@@ -2118,5 +2124,75 @@ xla_test(
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/time",
         "@com_google_googletest//:gtest",
+    ],
+)
+
+# Convolution fusions shared by the tests of the DNN graph libraries.
+cc_library(
+    name = "conv_fusion_test_cases",
+    testonly = True,
+    hdrs = ["conv_fusion_test_cases.h"],
+    deps = ["@com_google_absl//absl/strings:string_view"],
+)
+
+# What GPU tests need to tell whether hipDNN did the work on a ROCm device.
+# The ROCm half needs the ROCm DNN plugin; everything else gets a stub.
+cc_library(
+    name = "hipdnn_test_util",
+    testonly = True,
+    srcs = ["hipdnn_test_util.cc"] + if_rocm_is_configured(
+        ["hipdnn_test_util_rocm.cc"],
+        ["hipdnn_test_util_stub.cc"],
+    ),
+    hdrs = ["hipdnn_test_util.h"],
+    deps = [
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor/rocm:rocm_hipdnn",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+    ] + if_rocm_is_configured([
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/rocm:miopen_plugin",
+        "//xla/stream_executor/rocm:rocm_platform_id",
+    ]),
+)
+
+xla_test(
+    name = "hipdnn_convolution_test",
+    srcs = ["hipdnn_convolution_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    shard_count = 4,
+    tags = ["rocm-only"],
+    deps = [
+        ":conv_fusion_test_cases",
+        ":hipdnn_test_util",
+        ":hlo_pjrt_gpu_test_base",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/gpu/hlo/transforms:hipdnn_fusion_utils",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:hlo_module_config",
+        "//xla/service:hlo_runner_interface",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/service/gpu:cudnn_support_utils",
+        "//xla/stream_executor/rocm:hipdnn_graph_spec_proto_cc",
+        "//xla/stream_executor/rocm:rocm_hipdnn",
+        "//xla/tests:hlo_interpreter_reference_mixin",
+        "//xla/tests:test_utils",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
     ],
 )

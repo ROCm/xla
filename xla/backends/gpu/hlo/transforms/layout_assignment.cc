@@ -35,6 +35,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/types/span.h"
+#include "xla/backends/gpu/hlo/transforms/cudnn_fusion_utils.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -613,7 +614,7 @@ absl::Status GpuLayoutAssignment::AddBackendConstraints(
 
     const DebugOptions& debug_options =
         instruction->GetModule()->config().debug_options();
-    if (debug_options.xla_gpu_experimental_enable_conv_fusion() &&
+    if (IsDnnConvFusionEnabled(debug_options, gpu_version_) &&
         HloPredicateIsOp<HloOpcode::kConvolution>(instruction)) {
       ABSL_RETURN_IF_ERROR(AddBackendConstraintsToConvolution(
           Cast<HloConvolutionInstruction>(instruction), constraints));

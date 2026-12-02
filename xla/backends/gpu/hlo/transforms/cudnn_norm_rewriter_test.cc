@@ -18,14 +18,23 @@ limitations under the License.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <optional>
 #include <string>
 
 #include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_norm_planner.h"
+#include "xla/backends/gpu/tests/hipdnn_test_util.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/error_spec.h"
+#include "xla/hlo/ir/hlo_computation.h"
+#include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_module.h"
+#include "xla/service/gpu/cublas_cudnn.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/rocm/rocm_hipdnn.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
 #include "xla/xla.pb.h"
@@ -33,6 +42,9 @@ limitations under the License.
 namespace xla::gpu {
 namespace {
 
+// The layer norm Custom Calls are run by the DNN library of the device: cuDNN
+// on CUDA, hipDNN on ROCm (--xla_gpu_enable_hipdnn). The rewrites and the
+// Custom Calls are the same for both, and so are the tests.
 class CudnnNormRewriterTest
     : public HloInterpreterReferenceMixin<HloPjRtGpuTestBase> {
  public:
@@ -43,11 +55,25 @@ class CudnnNormRewriterTest
   DebugOptions GetDebugOptionsForTest() const override {
     DebugOptions debug_options = HloPjRtGpuTestBase::GetDebugOptionsForTest();
     debug_options.set_xla_gpu_enable_cudnn_layer_norm(true);
+    // Has no effect on CUDA.
+    debug_options.set_xla_gpu_enable_hipdnn(true);
     return debug_options;
   }
 
  protected:
+  bool IsRocm() const {
+    return device_description().gpu_compute_capability().IsRocm();
+  }
+
   void SetUp() override {
+    if (IsRocm()) {
+      hipdnn_ = HipDnnForTest(stream_executor_platform_id());
+      if (const std::optional<std::string> reason =
+              HipDnnUnavailableReason(hipdnn_, "hip_kernel_provider")) {
+        GTEST_SKIP() << *reason;
+      }
+      return;
+    }
     if (device_description().runtime_version() <
         stream_executor::SemanticVersion(12, 0, 0)) {
       GTEST_SKIP() << "Layer norm kernels require CUDA 12.";
@@ -60,10 +86,45 @@ class CudnnNormRewriterTest
           << "Layer norm kernels require Ampere or Hopper architectures.";
     }
   }
+  // The rewriter of the device the test runs on.
+  CudnnNormRewriter MakeRewriter() {
+    if (IsRocm()) {
+      return CudnnNormRewriter(
+          HipDnnNormPlanner(hipdnn_, /*require_determinism=*/false));
+    }
+    return CudnnNormRewriter(GetCudaComputeCapability());
+  }
+
   void TestNorm(std::string hlo_text, std::string optimized_hlo) {
+    const se::gpu::HipDnnStats before =
+        hipdnn_ != nullptr ? hipdnn_->stats() : se::gpu::HipDnnStats();
     EXPECT_TRUE(RunAndCompare(hlo_text, ErrorSpec{1e-3, 1e-3}));
+    if (hipdnn_ != nullptr) {
+      // A result that matches the reference does not say which library
+      // computed it. On ROCm, hipDNN must have run a layer norm exactly when
+      // the optimized module has a layer norm Custom Call; whether it should
+      // have one is what `optimized_hlo` checks below.
+      const se::gpu::HipDnnStats after = hipdnn_->stats();
+      ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized_module,
+                           GetOptimizedModule(hlo_text));
+      bool has_norm_custom_call = false;
+      for (const HloComputation* computation :
+           optimized_module->computations()) {
+        for (const HloInstruction* hlo : computation->instructions()) {
+          has_norm_custom_call |= IsCustomCallToDnnNorm(*hlo);
+        }
+      }
+      if (has_norm_custom_call) {
+        EXPECT_GT(after.executions, before.executions);
+      } else {
+        EXPECT_EQ(after.executions, before.executions);
+      }
+    }
     MatchOptimizedHlo(hlo_text, optimized_hlo);
   }
+
+  // The hipDNN of the test device on ROCm, null otherwise.
+  se::gpu::HipDnn* hipdnn_ = nullptr;
 };
 
 // The following tests evaluate LayerNormXDY configurations, with X the rank of
@@ -688,9 +749,8 @@ TEST_F(CudnnNormRewriterTest, LayerNorm2D1ReduceOperandRankMismatch) {
     })";
 
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
-  EXPECT_THAT(
-      RunHloPass(CudnnNormRewriter(GetCudaComputeCapability()), module.get()),
-      absl_testing::IsOkAndHolds(false));
+  EXPECT_THAT(RunHloPass(MakeRewriter(), module.get()),
+              absl_testing::IsOkAndHolds(false));
 }
 
 // The reductions are applied to a reshape of the input that moves the
@@ -739,9 +799,8 @@ TEST_F(CudnnNormRewriterTest,
     })";
 
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
-  EXPECT_THAT(
-      RunHloPass(CudnnNormRewriter(GetCudaComputeCapability()), module.get()),
-      absl_testing::IsOkAndHolds(false));
+  EXPECT_THAT(RunHloPass(MakeRewriter(), module.get()),
+              absl_testing::IsOkAndHolds(false));
 }
 
 // The reductions are applied to a reshape of the input with an additional
@@ -789,9 +848,8 @@ TEST_F(CudnnNormRewriterTest, LayerNorm2D1ReduceOperandDegenerateDimension) {
     })";
 
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_text));
-  EXPECT_THAT(
-      RunHloPass(CudnnNormRewriter(GetCudaComputeCapability()), module.get()),
-      absl_testing::IsOkAndHolds(true));
+  EXPECT_THAT(RunHloPass(MakeRewriter(), module.get()),
+              absl_testing::IsOkAndHolds(true));
 }
 
 TEST_F(CudnnNormRewriterTest, LayerNormTrain2D1) {

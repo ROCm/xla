@@ -225,8 +225,7 @@ absl::Status NVPTXCompiler::OptimizeHloConvolutionCanonicalization(
 
   AlgebraicSimplifierOptions algsimp_options = GetAlgebraicSimplifierOptions(
       AlgebraicSimplifierMode::kGpuConvoluationCanonicalization,
-      hlo_module->config().debug_options(),
-      /*is_cuda_platform=*/true);
+      hlo_module->config().debug_options(), gpu_version);
   pipeline.AddPass<HloPassFix<GpuAlgebraicSimplifier>>(algsimp_options,
                                                        gpu_version);
 

@@ -41,6 +41,17 @@ std::optional<ConvolutionMatch> MatchBackwardInput(HloInstruction* conv);
 HloInstruction* ConvertBatchGroupedToFeatureGroupedConvolution(
     HloInstruction* conv);
 
+// The dimension numbers of the backward-input / backward-filter convolution
+// custom call that implements a convolution whose HLO form, a forward
+// convolution, has dimension numbers `conv_dnums`. A backward-input call
+// numbers its result as the input and its first operand as the output; a
+// backward-filter call numbers its result as the kernel and its second operand
+// as the output.
+ConvolutionDimensionNumbers BackwardInputCustomCallDimNumbers(
+    const ConvolutionDimensionNumbers& conv_dnums);
+ConvolutionDimensionNumbers BackwardFilterCustomCallDimNumbers(
+    const ConvolutionDimensionNumbers& conv_dnums);
+
 std::optional<Window> RestoreWindowFromBackwardFilter(
     const HloConvolutionInstruction* conv);
 std::optional<Window> RestoreWindowFromBackwardInput(

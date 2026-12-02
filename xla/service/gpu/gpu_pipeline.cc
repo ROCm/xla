@@ -160,7 +160,8 @@ void AppendShardingRemovalPasses(HloPipelineEditor pipeline,
 
 AlgebraicSimplifierOptions GetAlgebraicSimplifierOptions(
     AlgebraicSimplifierMode mode, const DebugOptions& debug_options,
-    bool is_cuda_platform) {
+    const se::GpuComputeCapability& gpu_version) {
+  const bool is_cuda_platform = gpu_version.IsCuda();
   AlgebraicSimplifierOptions opts;
 
   opts.set_enable_dot_strength_reduction(false);
@@ -178,6 +179,15 @@ AlgebraicSimplifierOptions GetAlgebraicSimplifierOptions(
       debug_options.xla_gpu_experimental_enable_conv_fusion()) {
     opts.set_enable_folding_pad_into_convolution(false);
     opts.set_enable_conv_operand_swap(false);
+  }
+  // On ROCm, --xla_gpu_enable_hipdnn gives convolutions a kind during the
+  // convolution canonicalization. From then on a convolution has to keep the
+  // window its kind was matched with, and the pads ConvPaddingLegalization
+  // adds must stay outside of it. Before that, folding pads is as useful as
+  // without the flag. Operands are never swapped on ROCm.
+  if (gpu_version.IsRocm() && debug_options.xla_gpu_enable_hipdnn() &&
+      mode != AlgebraicSimplifierMode::kLayoutInsensitive) {
+    opts.set_enable_folding_pad_into_convolution(false);
   }
 
   switch (mode) {
@@ -231,7 +241,7 @@ absl::StatusOr<HloPipelineProto> GetDefaultCompilationPipeline(
   const AlgebraicSimplifierOptions layout_insensitive_algsimp_opts =
       GetAlgebraicSimplifierOptions(
           AlgebraicSimplifierMode::kLayoutInsensitive, config.debug_options(),
-          device_description.gpu_compute_capability().IsCuda());
+          device_description.gpu_compute_capability());
   HloPipelineProto proto;
   HloPipelineEditor root(proto);
   root.AppendSequence("annotate-host-compute")

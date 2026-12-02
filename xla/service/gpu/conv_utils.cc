@@ -180,14 +180,7 @@ std::optional<ConvolutionMatch> MatchBackwardFilter(HloInstruction* conv) {
   // Step 2: match paddings and dimension numbers of the forward convolution.
   const ConvolutionDimensionNumbers& conv_dnums =
       conv->convolution_dimension_numbers();
-  auto input_batch_dim = conv_dnums.input_batch_dimension();
-  auto input_feature_dim = conv_dnums.input_feature_dimension();
-  auto input_spatial_dims = conv_dnums.input_spatial_dimensions();
-  auto kernel_input_feature_dim = conv_dnums.kernel_input_feature_dimension();
-  auto kernel_output_feature_dim = conv_dnums.kernel_output_feature_dimension();
   auto kernel_spatial_dims = conv_dnums.kernel_spatial_dimensions();
-  auto output_batch_dim = conv_dnums.output_batch_dimension();
-  auto output_feature_dim = conv_dnums.output_feature_dimension();
   auto output_spatial_dims = conv_dnums.output_spatial_dimensions();
   for (const WindowDimension& window_dim : conv->window().dimensions()) {
     if (window_dim.stride() != 1) {
@@ -253,33 +246,9 @@ std::optional<ConvolutionMatch> MatchBackwardFilter(HloInstruction* conv) {
     return std::nullopt;
   }
 
-  // Restore the dimension numbers of the backward convolution from the forward
-  // convolution. The two activation dimensions are reversed (batch and
-  // feature).
-  ConvolutionDimensionNumbers backward_conv_dnums;
-  backward_conv_dnums.set_input_batch_dimension(input_feature_dim);
-  backward_conv_dnums.set_input_feature_dimension(input_batch_dim);
-  for (int i = 0; i < input_spatial_dims.size(); ++i) {
-    backward_conv_dnums.add_input_spatial_dimensions(input_spatial_dims[i]);
-  }
-  backward_conv_dnums.set_output_batch_dimension(kernel_input_feature_dim);
-  backward_conv_dnums.set_output_feature_dimension(kernel_output_feature_dim);
-  for (int i = 0; i < kernel_spatial_dims.size(); ++i) {
-    backward_conv_dnums.add_output_spatial_dimensions(kernel_spatial_dims[i]);
-  }
-  // The dimension numbering of the output of the forward convolution (before
-  // transposition) is the same as that of the activations (according to the
-  // semantics of kConvolution). The batch dimension of the activations should
-  // be treated as the input feature dimension, and the feature dimension should
-  // be treated as the output feature.
-  backward_conv_dnums.set_kernel_input_feature_dimension(output_batch_dim);
-  backward_conv_dnums.set_kernel_output_feature_dimension(output_feature_dim);
-  for (int i = 0; i < output_spatial_dims.size(); ++i) {
-    backward_conv_dnums.add_kernel_spatial_dimensions(output_spatial_dims[i]);
-  }
-
   HloInstruction* lhs = conv->mutable_operand(0);
-  return ConvolutionMatch{*backward_conv_window, backward_conv_dnums, lhs};
+  return ConvolutionMatch{*backward_conv_window,
+                          BackwardFilterCustomCallDimNumbers(conv_dnums), lhs};
 }
 
 // Try to match a backward input pattern that contains "conv".
@@ -379,7 +348,6 @@ std::optional<ConvolutionMatch> MatchBackwardInput(HloInstruction* conv) {
     }
   }
 
-  const auto& input_spatial_dims = dnums.input_spatial_dimensions();
   std::optional<Window> new_window =
       RestoreWindowFromBackwardInput(Cast<HloConvolutionInstruction>(conv));
   if (!new_window.has_value()) {
@@ -389,21 +357,7 @@ std::optional<ConvolutionMatch> MatchBackwardInput(HloInstruction* conv) {
   // OK, it's a match! Switch the input feature dimension with the output
   // feature dimension. Also switch the output with the input. This is the way
   // cuDNN expects it to be.
-  auto conv_dnums = conv->convolution_dimension_numbers();
-  dnums.set_kernel_input_feature_dimension(
-      conv_dnums.kernel_output_feature_dimension());
-  dnums.set_kernel_output_feature_dimension(
-      conv_dnums.kernel_input_feature_dimension());
-  for (int i = 0; i < input_spatial_dims.size(); ++i) {
-    dnums.set_input_spatial_dimensions(i,
-                                       conv_dnums.output_spatial_dimensions(i));
-    dnums.set_output_spatial_dimensions(i,
-                                        conv_dnums.input_spatial_dimensions(i));
-  }
-  dnums.set_input_feature_dimension(conv_dnums.output_feature_dimension());
-  dnums.set_input_batch_dimension(conv_dnums.output_batch_dimension());
-  dnums.set_output_feature_dimension(conv_dnums.input_feature_dimension());
-  dnums.set_output_batch_dimension(conv_dnums.input_batch_dimension());
+  dnums = BackwardInputCustomCallDimNumbers(dnums);
 
   // If we matched against a constant, we need to add a reverse op that can be
   // subsumed by the cuDNN call. algebraic-simplifier will later remove any
@@ -548,6 +502,59 @@ HloInstruction* ConvertBatchGroupedToFeatureGroupedConvolution(
   new_conv->set_batch_group_count(1);
   new_conv->set_convolution_dimension_numbers(dim_numbers);
   return computation->AddInstruction(std::move(new_conv));
+}
+
+ConvolutionDimensionNumbers BackwardInputCustomCallDimNumbers(
+    const ConvolutionDimensionNumbers& conv_dnums) {
+  ConvolutionDimensionNumbers dnums = conv_dnums;
+  dnums.set_kernel_input_feature_dimension(
+      conv_dnums.kernel_output_feature_dimension());
+  dnums.set_kernel_output_feature_dimension(
+      conv_dnums.kernel_input_feature_dimension());
+  for (int i = 0; i < conv_dnums.input_spatial_dimensions_size(); ++i) {
+    dnums.set_input_spatial_dimensions(i,
+                                       conv_dnums.output_spatial_dimensions(i));
+    dnums.set_output_spatial_dimensions(i,
+                                        conv_dnums.input_spatial_dimensions(i));
+  }
+  dnums.set_input_feature_dimension(conv_dnums.output_feature_dimension());
+  dnums.set_input_batch_dimension(conv_dnums.output_batch_dimension());
+  dnums.set_output_feature_dimension(conv_dnums.input_feature_dimension());
+  dnums.set_output_batch_dimension(conv_dnums.input_batch_dimension());
+  return dnums;
+}
+
+ConvolutionDimensionNumbers BackwardFilterCustomCallDimNumbers(
+    const ConvolutionDimensionNumbers& conv_dnums) {
+  // The two activation dimensions are reversed (batch and feature).
+  ConvolutionDimensionNumbers backward_conv_dnums;
+  backward_conv_dnums.set_input_batch_dimension(
+      conv_dnums.input_feature_dimension());
+  backward_conv_dnums.set_input_feature_dimension(
+      conv_dnums.input_batch_dimension());
+  for (int64_t dim : conv_dnums.input_spatial_dimensions()) {
+    backward_conv_dnums.add_input_spatial_dimensions(dim);
+  }
+  backward_conv_dnums.set_output_batch_dimension(
+      conv_dnums.kernel_input_feature_dimension());
+  backward_conv_dnums.set_output_feature_dimension(
+      conv_dnums.kernel_output_feature_dimension());
+  for (int64_t dim : conv_dnums.kernel_spatial_dimensions()) {
+    backward_conv_dnums.add_output_spatial_dimensions(dim);
+  }
+  // The dimension numbering of the output of the forward convolution (before
+  // transposition) is the same as that of the activations (according to the
+  // semantics of kConvolution). The batch dimension of the activations should
+  // be treated as the input feature dimension, and the feature dimension should
+  // be treated as the output feature.
+  backward_conv_dnums.set_kernel_input_feature_dimension(
+      conv_dnums.output_batch_dimension());
+  backward_conv_dnums.set_kernel_output_feature_dimension(
+      conv_dnums.output_feature_dimension());
+  for (int64_t dim : conv_dnums.output_spatial_dimensions()) {
+    backward_conv_dnums.add_kernel_spatial_dimensions(dim);
+  }
+  return backward_conv_dnums;
 }
 
 std::optional<Window> RestoreWindowFromBackwardFilter(
