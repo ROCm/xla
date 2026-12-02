@@ -208,9 +208,9 @@ Inference is dumped at 1, 2, 4 and 8 GPUs, one subdirectory per device count:
 (`xla.sdy.*`). Because the `before_optimizations` HLO is captured *before* the
 partitioner runs, the cross-device collectives (all-gather / reduce-scatter) are
 inserted by XLA at replay time inside `multihost_hlo_runner` — which is why
-replaying them requires `--num_partitions=N --use_shardy_partitioner` (see
-[Usage](#usage)); the checked-in module holds the shardings and `num_partitions=N`
-that drive that partitioning.
+replaying them requires `--num_partitions=N --use_spmd_partitioning
+--use_shardy_partitioner` (see [Usage](#usage)); the checked-in module holds the
+shardings and `num_partitions=N` that drive that partitioning.
 
 Sharding strategy by model family:
 
@@ -256,7 +256,7 @@ added automatically:
 ```bash
 ./multihost_hlo_runner \
   --device_type=gpu \
-  --num_partitions=8 --use_shardy_partitioner \
+  --num_partitions=8 --use_spmd_partitioning --use_shardy_partitioner \
   --hlo_argument_mode=uninitialized \
   --profile_execution=true \
   --append_profile_to_csv_file=results/llama3_8b_inference_8gpu \
@@ -270,10 +270,14 @@ added automatically:
 count from `--num_partitions` (default 1), **not** from the module. So for any
 module with `num_partitions=N > 1` — the `inference/<N>gpu/` leaves and the
 8-GPU MaxText LLM `training/` modules — you must pass `--num_partitions=N
---use_shardy_partitioner` (and have N GPUs visible). These modules were lowered by
-JAX with **Shardy**, so they contain `xla.sdy.*` custom calls: use
-`--use_shardy_partitioner`, **not** `--use_spmd_partitioning` (the GSPMD path
-`RET_CHECK`s on the `xla.sdy.*` calls). Omit the partition flags for the
+--use_spmd_partitioning --use_shardy_partitioner` (and have N GPUs visible). The
+runner partitions a module only with `--use_spmd_partitioning`;
+`--use_shardy_partitioner` makes it partition with **Shardy**, which these modules
+need because JAX lowered them with Shardy: they contain `xla.sdy.*` custom calls,
+on which the GSPMD path (`--use_spmd_partitioning` alone) `RET_CHECK`s.
+`--use_shardy_partitioner` alone partitions nothing: the GPU client then compiles
+the whole module for every device, so each device holds the full arrays and runs
+the full computation, without collectives. Omit the partition flags for the
 single-device (`1gpu`, and the 1-GPU `training/`) modules.
 
 `--hlo_argument_mode=uninitialized` is recommended for every run: it feeds
@@ -321,7 +325,7 @@ selection and per-leaf CSV naming — behind three arguments:
 ```
 
 For each leaf the script reads `num_partitions=N` from the first module and, when
-`N>1`, adds `--num_partitions=N --use_shardy_partitioner` and sets
+`N>1`, adds `--num_partitions=N --use_spmd_partitioning --use_shardy_partitioner` and sets
 `HIP_VISIBLE_DEVICES`/`CUDA_VISIBLE_DEVICES=0..N-1` (N GPUs must be visible). It
 always passes `--hlo_argument_mode=uninitialized`, **disables HIP command buffers**
 (see below), prints a summary of profiled / skipped / failed leaves, and exits
@@ -698,7 +702,7 @@ for leaf in hlo_eval_tools/*/*/training hlo_eval_tools/*/*/inference/*gpu; do
   [ -e "${files[0]}" ] || continue
   n=$(grep -oE 'num_partitions=[0-9]+' "${files[0]}" | head -1 | cut -d= -f2)
   n=${n:-1}
-  spmd=""; [ "$n" -gt 1 ] && spmd="--num_partitions=$n --use_shardy_partitioner"
+  spmd=""; [ "$n" -gt 1 ] && spmd="--num_partitions=$n --use_spmd_partitioning --use_shardy_partitioner"
   csv="results/$(echo "${leaf#hlo_eval_tools/}" | tr '/' '_')"
   ./multihost_hlo_runner \
     --device_type=gpu $spmd --hlo_argument_mode=uninitialized \
@@ -730,21 +734,22 @@ matches them by position, so after a run that fails partway its row no longer
 fits the header; the script then fails the leaf. Move such a CSV aside before
 appending further runs to it.
 
-Example — real output from profiling `llama3_8b` 8-GPU inference on gfx950 with
-the built `hlo_runner_main`
+Example — real output from profiling `llama3_8b` 8-GPU inference on MI350X with
+`hlo_runner_main` built at `rocm-jaxlib-v0.10.2`, partitioned
 (`results/large_language_models_llama3_8b_inference_8gpu.csv`):
 
 ```
 Datetime,module_0035.jit__prefill_jit.before_optimizations.txt,module_0090.jit__generate_jit.before_optimizations.txt
-2026-07-08 19:57:37, 222.6ms, 463.4ms
+2026-12-02 18:17:49, 16.05ms, 13.77ms
 ```
 
 Each subsequent run appends another dated row with the same columns, so
 re-profiling on a new ROCm / XLA build lets you diff the per-module timings over
-time. As another real data point, the same `imagenette` (ResNet-18) inference
-module measured **72.89ms on 1 GPU** vs **94.98ms on 2 GPUs** — for a model this
-small the increase at higher device counts is FSDP all-gather / communication
-overhead, which is exactly what this per-module timing is meant to surface.
+time. As another real data point from the same build, the `imagenette`
+(ResNet-18) inference module measured **2.154ms on 1 GPU** and **3.949ms on 2
+GPUs**: for a model this small the FSDP all-gathers of the 2-GPU module cost more
+than they save. Without partitioning the 2-GPU module measured 2.161ms, the
+1-GPU time, because each device then runs the whole module.
 
 Because each row is timestamped and appended to the same file, the CSV can be
 loaded directly into pandas/Excel and pivoted by date (or annotated with the
@@ -827,29 +832,57 @@ The currently checked-in results were produced on:
 - **Docker image:** `ghcr.io/rocm/jax-ubu22.rocm7.2.4`
 - **Runner flags:** `--hlo_argument_mode=uninitialized --num_repeats=2`, HIP command buffers disabled
 
-105 of 117 leaves are present; the 12 missing are the deterministic failures below
-(`mixtral_8x7b` has no `results/` folder for this reason).
+105 of the 117 leaves of that run are present; the 12 missing are the failures
+below.
+
+Those runs passed `--num_partitions=N --use_shardy_partitioner` without
+`--use_spmd_partitioning`, so the multi-GPU results (`inference_2gpu.csv`,
+`inference_4gpu.csv`, `inference_8gpu.csv`) are of unpartitioned runs, in which each
+device ran the whole module (see [Usage](#usage)), and need to be measured again.
+On this build, `llama3_8b` 8-GPU inference (prefill / generate) measures
+28.96 / 34.85 ms unpartitioned, against the checked-in 25.77 / 31.87 ms, and
+16.05 / 13.77 ms partitioned.
+
+The `training.csv` files of the MaxText LLMs were measured on the
+same build, partitioned (`--num_partitions=8 --use_spmd_partitioning
+--use_shardy_partitioner`, `--num_repeats=5`), on MI350X on 2026-12-02; time per
+step:
+
+| Model | BF16 |
+| --- | ---: |
+| `llama3_8b` | 2173 ms |
+| `qwen3_14b` | 3813 ms |
+| `mixtral_8x7b` | 8582 ms |
+| `deepseek2_16b` | 3710 ms |
+| `gemma3_4b` | 1076 ms |
+| `gp3_oss_20b` | 5811 ms |
 
 ## Known build limitations (ROCm 7.2.4 / rocm-jaxlib-v0.10.2)
 
-On the validated build, **105 of 117** non-empty leaves profile successfully. The
-remaining 12 fail for reasons intrinsic to this ROCm/XLA build (not the tool), and
-are **deterministic** — retrying (even in isolation) does not help:
+On the validated build, **105 of 117** non-empty leaves profiled successfully with
+the multi-GPU modules unpartitioned. The 12 failures:
 
 - **`mixtral_8x7b`** (inference 1/2/4/8gpu + training) — `RESOURCE_EXHAUSTED`: the
   `jit__prefill_jit` op needs a single **173.9 GiB** allocation, which does not fit
-  a device even when sharded.
+  a device.
 - **8-GPU LLM `training`** (`deepseek2_16b`, `gemma3_4b`, `gp3_oss_20b`,
   `llama3_8b`, `qwen3_14b`) — `SIGSEGV` at execution.
 - **`alphafold3` inference 2gpu / 8gpu** — `SIGSEGV` in
   `xla::gpu::CustomKernelThunk` (a custom GPU kernel inside the evoformer
   while-loops).
 
+Partitioned, all six 8-GPU MaxText training modules run on
+this build. The first run of the BF16 `mixtral_8x7b` module hung in RCCL clique
+initialization (all eight threads had joined; no progress for 22 minutes) and a
+second run passed. The flags do not touch the `mixtral_8x7b` 1-GPU
+inference leaf; the multi-GPU `mixtral_8x7b` and `alphafold3` inference leaves have
+not been rerun partitioned.
+
 Two distinct backend bugs were found. The first — HIP command buffers crashing in
 `libamdhip64` (`RocmCommandBuffer::LaunchGraph`) — is worked around by the default
-`CMD_BUFFER=off` and recovered ~40 models. The remaining crashes above are a
-**second, per-kernel** issue that needs an upstream ROCm/XLA fix rather than a
-runner flag.
+`CMD_BUFFER=off` and recovered ~40 models. The second, the per-kernel `alphafold3`
+crash, was seen in unpartitioned runs; whether it persists partitioned has not been
+checked.
 
 ### Command buffers: which models require them OFF
 
