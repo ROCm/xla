@@ -15,9 +15,6 @@ limitations under the License.
 
 #include "xla/backends/profiler/gpu/rocm_tracer.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -27,6 +24,8 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
@@ -45,7 +44,6 @@ limitations under the License.
 #include "rocm/include/rocprofiler-sdk/context.h"
 #include "rocm/include/rocprofiler-sdk/fwd.h"
 #include "rocm/include/rocprofiler-sdk/marker.h"
-#include "tsl/profiler/protobuf/xplane.pb.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
 #include "xla/tsl/platform/env_time.h"
@@ -53,6 +51,7 @@ limitations under the License.
 #include "xla/tsl/profiler/utils/xplane_schema.h"
 #include "xla/tsl/profiler/utils/xplane_utils.h"
 #include "xla/tsl/profiler/utils/xplane_visitor.h"
+#include "tsl/profiler/protobuf/xplane.pb.h"
 
 namespace xla {
 namespace profiler {
@@ -201,10 +200,10 @@ TEST(RocmTracerTest, DevicePlaneCoreCountMatchesHip) {
       continue;
     }
     int hip_core_count = 0;
-    ASSERT_EQ(hipDeviceGetAttribute(&hip_core_count,
-                                    hipDeviceAttributeMultiprocessorCount,
-                                    hip_device),
-              hipSuccess);
+    ASSERT_EQ(
+        hipDeviceGetAttribute(
+            &hip_core_count, hipDeviceAttributeMultiprocessorCount, hip_device),
+        hipSuccess);
     EXPECT_EQ(stat->IntOrUintValue(), static_cast<uint64_t>(hip_core_count))
         << "plane " << id << " (" << bus_id << ", HIP device " << hip_device
         << ", agent cu_count " << agent.cu_count << ")";
