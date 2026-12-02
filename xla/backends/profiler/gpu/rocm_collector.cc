@@ -18,7 +18,9 @@ limitations under the License.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -29,6 +31,7 @@ limitations under the License.
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -74,6 +77,33 @@ static void NormalizeTimeStamps(XPlaneBuilder* plane,
   plane->ForEachLine([&](tsl::profiler::XLineBuilder line) {
     line.SetTimestampNs(start_walltime_ns);
   });
+}
+
+// The ordinal of the HIP device at `agent`'s PCI address, or nullopt if HIP
+// does not see it (e.g. masked by HIP_VISIBLE_DEVICES). Scans visible devices
+// rather than calling hipDeviceGetByPCIBusId, so a masked device does not leave
+// an error for the application's next hipGetLastError. (hipGetDeviceCount
+// still records hipErrorNoDevice when HIP sees no device at all.) If several
+// devices share a PCI address, the first is used, so their core counts are
+// assumed equal.
+std::optional<int> HipDeviceOfAgent(const rocprofiler_agent_v0_t& agent) {
+  int count = 0;
+  if (hipGetDeviceCount(&count) != hipSuccess) {
+    return std::nullopt;
+  }
+  for (int k = 0; k < count; ++k) {
+    char bus_id[64];
+    unsigned int dom, bus, dev, fn;
+    if (hipDeviceGetPCIBusId(bus_id, sizeof(bus_id), k) != hipSuccess ||
+        std::sscanf(bus_id, "%x:%x:%x.%x", &dom, &bus, &dev, &fn) != 4) {
+      continue;
+    }
+    if (agent.domain == dom &&
+        agent.location_id == (bus << 8 | dev << 3 | fn)) {
+      return k;
+    }
+  }
+  return std::nullopt;
 }
 
 std::string GetDeviceXLineName(
@@ -477,7 +507,31 @@ void PerDeviceCollector::GetDeviceCapabilities(
         clock_rate_in_khz);
   }
 
-  auto core_count = agent.cu_count;
+  // Report cores in the units the compiler uses (DeviceDescription::core_count
+  // is HIP's multiProcessorCount), as the CUDA collector does. They differ from
+  // agent.cu_count, the physical CU count, on gfx10+ in WGP mode (the default
+  // there): HIP then counts WGPs, which is half the CUs.
+  // This is the only HIP query here; the rest of the stats come from `agent`.
+  uint32_t core_count = 0;
+  if (std::optional<int> hip_device = HipDeviceOfAgent(agent)) {
+    int hip_core_count = 0;
+    if (hipDeviceGetAttribute(&hip_core_count,
+                              hipDeviceAttributeMultiprocessorCount,
+                              *hip_device) == hipSuccess &&
+        hip_core_count > 0) {
+      core_count = hip_core_count;
+    }
+  }
+  if (core_count == 0) {
+    // Without a HIP count there are no compiler units to report; this plane's
+    // core count may be in different units from the others.
+    core_count = agent.cu_count;
+    VLOG(1) << "No HIP core count for GPU "
+            << absl::StrFormat(
+                   "%04x:%02x:%02x.%x", agent.domain, agent.location_id >> 8,
+                   (agent.location_id >> 3) & 0x1f, agent.location_id & 0x7)
+            << "; reporting its CU count " << agent.cu_count;
+  }
   if (core_count) {
     device_plane->AddStatValue(*device_plane->GetOrCreateStatMetadata(
                                    GetStatTypeStr(StatType::kDevCapCoreCount)),
