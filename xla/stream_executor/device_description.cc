@@ -123,6 +123,8 @@ absl::StatusOr<DeviceDescription> DeviceDescription::FromProto(
         OneAPIComputeCapability(proto.oneapi_compute_capability());
   }
   device_description.core_count_ = proto.core_count();
+  device_description.num_accelerator_complex_dies_ =
+      proto.num_accelerator_complex_dies();
   device_description.fpus_per_core_ = proto.fpus_per_core();
 
   if (proto.has_scalar_unit_description()) {
@@ -209,6 +211,7 @@ GpuDeviceInfoProto DeviceDescription::ToProto() const {
   proto.set_shared_memory_per_core(shared_memory_per_core_);
   proto.set_threads_per_core_limit(threads_per_core_limit_);
   proto.set_core_count(core_count_);
+  proto.set_num_accelerator_complex_dies(num_accelerator_complex_dies_);
   proto.set_fpus_per_core(fpus_per_core_);
   proto.set_block_dim_limit_x(block_dim_limit().x);
   proto.set_block_dim_limit_y(block_dim_limit().y);

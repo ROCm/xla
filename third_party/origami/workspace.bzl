@@ -25,9 +25,10 @@ that subtree out of the full rocm-libraries tarball.
 
 load("//third_party:repo.bzl", "tf_http_archive", "tf_mirror_urls")
 
-# Bump deliberately: the cost model's predictions change with it.
-ORIGAMI_COMMIT = "0d9c1802af3f78cc348ed0e34c1dfabcd5b427a0"
-ORIGAMI_SHA256 = "83c5db79b912aee3a5519a69a71cf958c5a52b0837cfeafcbc13b5890cb80231"
+# release/therock-10.2 head. Track a release branch, not develop: the cost
+# model's predictions change with the pin, and develop also drifts its API.
+ORIGAMI_COMMIT = "8faffed0f978198ccf6fcfbd57e8db6afc83f35f"
+ORIGAMI_SHA256 = "dbae130d73f57826f7a5d78092b253cfcf2f7e5b542e90f2cf59f101947dcb7b"
 
 def repo():
     tf_http_archive(

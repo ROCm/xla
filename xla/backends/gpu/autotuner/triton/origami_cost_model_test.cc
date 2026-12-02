@@ -20,7 +20,9 @@ limitations under the License.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
+#include "absl/time/time.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
@@ -28,6 +30,7 @@ limitations under the License.
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/tsl/platform/statusor.h"
+#include "xla/tsl/platform/env.h"
 
 namespace xla::gpu {
 namespace {
@@ -43,6 +46,7 @@ se::DeviceDescription MI300X() {
   d.set_shared_memory_per_core(65536);
   d.set_registers_per_core_limit(65536 * 4);
   d.set_l2_cache_size(4 * 1024 * 1024);
+  d.set_num_accelerator_complex_dies(8);
   d.set_clock_rate_ghz(2.1);
   return d;
 }
@@ -90,6 +94,15 @@ ENTRY e {
       lhs_contracting_dims={1}, rhs_contracting_dims={0}
 })";
 
+constexpr absl::string_view kF32Gemm = R"(
+HloModule m
+ENTRY e {
+  a = f32[1024,1024]{1,0} parameter(0)
+  b = f32[1024,1024]{1,0} parameter(1)
+  ROOT d = f32[1024,1024]{1,0} dot(a, b),
+      lhs_contracting_dims={1}, rhs_contracting_dims={0}
+})";
+
 TEST_F(OrigamiDotCostModelTest, CreateSucceedsWithoutGpu) {
   TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
   EXPECT_NE(model, nullptr);
@@ -125,6 +138,28 @@ TEST_F(OrigamiDotCostModelTest, EstimatesAreFiniteAndOrdered) {
   }
 }
 
+TEST_F(OrigamiDotCostModelTest, IgnoresOrigamiEnvironmentVariables) {
+  // Origami reads these on first use; cache keys do not cover them.
+  std::vector<TritonGemmConfig> configs = {Config(128, 128, 64, 2, 4),
+                                           Config(64, 64, 32, 2, 4),
+                                           Config(32, 32, 32, 2, 4)};
+  TF_ASSERT_OK_AND_ASSIGN(auto clean, OrigamiDotCostModel::Create(MI300X()));
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto before, clean->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+
+  tsl::setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.5", /*overwrite=*/1);
+  tsl::setenv("ANALYTICAL_GEMM_PICK", "128x128x64", /*overwrite=*/1);
+  absl::Cleanup restore = [] {
+    tsl::unsetenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE");
+    tsl::unsetenv("ANALYTICAL_GEMM_PICK");
+  };
+
+  TF_ASSERT_OK_AND_ASSIGN(auto dirty, OrigamiDotCostModel::Create(MI300X()));
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto after, dirty->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  EXPECT_EQ(before, after);
+}
+
 TEST_F(OrigamiDotCostModelTest, NumWarpsReachesOrigamiThroughWaveGroup) {
   // Origami prices each wave's share of the macrotile as mt / wave_group, so
   // num_warps must change the estimate once it is mapped onto one.
@@ -135,7 +170,11 @@ TEST_F(OrigamiDotCostModelTest, NumWarpsReachesOrigamiThroughWaveGroup) {
   TF_ASSERT_OK_AND_ASSIGN(
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
   ASSERT_EQ(estimates.size(), 2);
-  EXPECT_NE(estimates.at(configs[0]), estimates.at(configs[1]));
+  // Well clear of the 1ns rank offset, which separates any two distinct
+  // inputs whether or not the model told them apart.
+  EXPECT_GT(absl::AbsDuration(estimates.at(configs[0]) -
+                              estimates.at(configs[1])),
+            absl::Nanoseconds(10));
 }
 
 TEST_F(OrigamiDotCostModelTest, ExcessWarpsDoNotLookFaster) {
@@ -150,6 +189,30 @@ TEST_F(OrigamiDotCostModelTest, ExcessWarpsDoNotLookFaster) {
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
   ASSERT_EQ(estimates.size(), 2);
   EXPECT_EQ(estimates.at(configs[0]), estimates.at(configs[1]));
+}
+
+TEST_F(OrigamiDotCostModelTest, WavesPerEuBoundsOccupancy) {
+  // waves_per_eu only lowers occupancy, which only raises compute latency.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  TritonGemmConfig free = Config(64, 64, 32, /*stages=*/2, /*warps=*/4);
+  TritonGemmConfig pinned = free;
+  pinned.waves_per_eu = 1;
+  std::vector<TritonGemmConfig> configs = {free, pinned};
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 2);
+  EXPECT_GE(estimates.at(pinned), estimates.at(free));
+}
+
+TEST_F(OrigamiDotCostModelTest, LargeAccumulatorLimitsOccupancy) {
+  // 256x256 over 8 warps is 128 VGPRs per lane: register-bound, not LDS.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI350X()));
+  std::vector<TritonGemmConfig> configs = {
+      Config(256, 256, 32, /*stages=*/2, /*warps=*/8),
+      Config(64, 64, 32, /*stages=*/2, /*warps=*/8)};
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  EXPECT_THAT(estimates, Not(IsEmpty()));
 }
 
 TEST_F(OrigamiDotCostModelTest, NumStagesReachesOrigamiThroughOccupancy) {
@@ -177,15 +240,28 @@ TEST_F(OrigamiDotCostModelTest, PricesTilesNarrowerThanTheMfmaInstruction) {
 
 TEST_F(OrigamiDotCostModelTest, DropsConfigsExceedingTritonSharedMemory) {
   TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
-  std::vector<TritonGemmConfig> configs = {Config(256, 256, 256, /*stages=*/4)};
+  std::vector<TritonGemmConfig> configs = {Config(256, 256, 256, /*stages=*/4),
+                                           Config(64, 64, 32, /*stages=*/2)};
   TF_ASSERT_OK_AND_ASSIGN(
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
-  EXPECT_THAT(estimates, IsEmpty());
+  EXPECT_EQ(estimates.size(), 1);
+  EXPECT_FALSE(estimates.contains(configs[0]));
+}
+
+TEST_F(OrigamiDotCostModelTest, PricesF32Gemm) {
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  std::vector<TritonGemmConfig> configs = {Config(128, 128, 32, 2, 4),
+                                           Config(64, 64, 32, 2, 4)};
+  TF_ASSERT_OK_AND_ASSIGN(auto estimates,
+                          model->EstimateRunTimes(ParseDot(kF32Gemm), configs));
+  EXPECT_EQ(estimates.size(), 2);
 }
 
 TEST_F(OrigamiDotCostModelTest, Gfx950AcceptsLargerTilesThanGfx942) {
   // 98KB under gfx942's model, 148KB under gfx950's padded async-copy layout.
-  std::vector<TritonGemmConfig> configs = {Config(256, 128, 64, /*stages=*/3)};
+  // The small config keeps the result non-empty on both.
+  std::vector<TritonGemmConfig> configs = {Config(256, 128, 64, /*stages=*/3),
+                                           Config(64, 64, 32, /*stages=*/2)};
   const HloDotInstruction* dot = ParseDot(kBf16Gemm);
 
   TF_ASSERT_OK_AND_ASSIGN(auto mi300, OrigamiDotCostModel::Create(MI300X()));
@@ -193,8 +269,8 @@ TEST_F(OrigamiDotCostModelTest, Gfx950AcceptsLargerTilesThanGfx942) {
   TF_ASSERT_OK_AND_ASSIGN(auto on_300, mi300->EstimateRunTimes(dot, configs));
   TF_ASSERT_OK_AND_ASSIGN(auto on_350, mi350->EstimateRunTimes(dot, configs));
 
-  EXPECT_THAT(on_300, IsEmpty());
-  EXPECT_THAT(on_350, Not(IsEmpty()));
+  EXPECT_FALSE(on_300.contains(configs[0]));
+  EXPECT_TRUE(on_350.contains(configs[0]));
 }
 
 TEST_F(OrigamiDotCostModelTest, IsSupportedAcceptsPlainGemm) {

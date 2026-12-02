@@ -43,12 +43,9 @@ class OrigamiDotCostModel {
   OrigamiDotCostModel(const OrigamiDotCostModel&) = delete;
   OrigamiDotCostModel& operator=(const OrigamiDotCostModel&) = delete;
 
-  // Configs Origami cannot price are absent from the map, not infinite.
-  //
-  // Triton's num_warps and num_stages are not forwarded, so configs sharing a
-  // tile shape, MFMA size and occupancy get the same latency. Origami's own
-  // ranking breaks those ties, encoded as a nanosecond-scale offset so that
-  // ordering by duration reproduces it.
+  // Fails when Origami can price nothing; individually unpriceable configs
+  // are absent from the map rather than infinite. Durations are emitted
+  // non-decreasing in Origami's ranking, so sorting by them reproduces it.
   absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
   EstimateRunTimes(const HloDotInstruction* dot,
                    absl::Span<const TritonGemmConfig> configs) const;

@@ -284,6 +284,12 @@ class DeviceDescription {
   // or an AMD Compute Unit.
   int core_count() const { return core_count_; }
 
+  // AMD only: accelerator complex dies (XCDs) this device or partition
+  // spans. Each owns an L2. Zero when the platform does not report it.
+  int num_accelerator_complex_dies() const {
+    return num_accelerator_complex_dies_;
+  }
+
   // Number of floating point operations one core (SM, compute unit) can execute
   // in parallel. Corresponds to the number of "CUDA cores" for NVIDIA devices.
   int fpus_per_core() const { return fpus_per_core_; }
@@ -593,6 +599,9 @@ class DeviceDescription {
 
   void set_numa_node(int value) { numa_node_ = value; }
   void set_core_count(int value) { core_count_ = value; }
+  void set_num_accelerator_complex_dies(int value) {
+    num_accelerator_complex_dies_ = value;
+  }
   void set_fpus_per_core(int value) { fpus_per_core_ = value; }
   void set_ecc_enabled(bool value) { ecc_enabled_ = value; }
   void set_collective_memory_granularity(uint64_t value) {
@@ -677,6 +686,7 @@ class DeviceDescription {
 
   int numa_node_ = kUninitialized<int>;
   int core_count_ = kUninitialized<int>;
+  int num_accelerator_complex_dies_ = 0;
   int fpus_per_core_ = kUninitialized<int>;
   bool ecc_enabled_ = false;
 

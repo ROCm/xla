@@ -1910,11 +1910,10 @@ message DebugOptions {
   // autotuning where possible.
   optional bool xla_gpu_experimental_cost_model_gemm_tiling_default = 531;
 
-  // ROCm only. If true, ranks Triton GEMM configs with AMD's Origami analytic
-  // model instead of the NVIDIA-calibrated gpu_dot_fusion_cost_model. Selects
-  // all configs belonging to the best-estimated configurations; the count is
-  // the "top_configs" key of
-  // xla_gpu_experimental_cost_model_gemm_tiling_options.
+  // ROCm only. If true, estimates Triton GEMM configs with AMD's Origami
+  // analytic model instead of the NVIDIA-calibrated gpu_dot_fusion_cost_model.
+  // Selection is unchanged: the "top", "mixin" and "filter" keys of
+  // xla_gpu_experimental_cost_model_gemm_tiling_options still apply.
   optional bool xla_gpu_experimental_use_origami_cost_model = 584;
 
   // Enables SPMD partitioner to opportunistically materialize

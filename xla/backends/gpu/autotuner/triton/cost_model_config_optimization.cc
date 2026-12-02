@@ -15,8 +15,6 @@ limitations under the License.
 
 #include "xla/backends/gpu/autotuner/triton/cost_model_config_optimization.h"
 
-#include "xla/backends/gpu/autotuner/triton/origami_cost_model.h"
-
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -39,6 +37,7 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "mlir/IR/MLIRContext.h"
+#include "xla/backends/gpu/autotuner/triton/origami_cost_model.h"
 #include "xla/backends/gpu/transforms/convert_triton_gemm_config.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/codegen/xtile/xtile_config.pb.h"
@@ -113,14 +112,16 @@ absl::StatusOr<OrderedEstimatesAndConfigs> EstimateConfigs(
   if (context.origami != nullptr) {
     absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
         estimates = context.origami->EstimateRunTimes(context.dot, configs);
-    if (estimates.ok()) {
+    // Empty from a non-empty input is a failure: `top` disables the default
+    // floor, so returning it would leave the autotuner nothing.
+    if (estimates.ok() && (!estimates->empty() || configs.empty())) {
       OrderedEstimatesAndConfigs ordered;
       for (const auto& [config, duration] : *estimates) {
         ordered.insert({duration, config});
       }
       return ordered;
     }
-    LOG(WARNING) << "Origami estimation failed, falling back: "
+    LOG(WARNING) << "Origami estimated no config, falling back: "
                  << estimates.status();
   }
 
@@ -386,10 +387,6 @@ std::vector<TritonGemmConfig> FillConfigListFromEstimates(
 
 }  // namespace cost_model_config_optimization_detail
 
-
-namespace {
-
-}  // namespace
 
 absl::StatusOr<std::vector<TritonGemmConfig>> OptimizeConfigsWithCostModel(
     const HloDotInstruction* dot,
