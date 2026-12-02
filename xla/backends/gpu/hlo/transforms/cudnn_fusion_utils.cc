@@ -22,6 +22,8 @@ limitations under the License.
 #include "absl/container/flat_hash_map.h"
 #include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "xla/hlo/analysis/hlo_reachability.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -30,13 +32,21 @@ limitations under the License.
 #include "xla/literal.h"
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
+#include "xla/service/gpu/cudnn_support_utils.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
 namespace xla {
 namespace gpu {
+
+bool IsDnnConvFusionEnabled(const DebugOptions& debug_options,
+                            const se::GpuComputeCapability& gpu_version) {
+  return debug_options.xla_gpu_experimental_enable_conv_fusion() ||
+         (gpu_version.IsRocm() && debug_options.xla_gpu_enable_hipdnn());
+}
 
 bool IsCuDnnConvertSupported(PrimitiveType src_type, PrimitiveType dst_type,
                              const se::DeviceDescription& device_info) {
@@ -339,6 +349,47 @@ bool GrowFusionDFS(HloInstruction* hlo, HloReachabilityMap* reachability,
     state.fusible_users.push_back(hlo);
   }
   return fusible_cache[hlo] = is_valid;
+}
+
+absl::StatusOr<HloInstruction*> AddWorkspace(HloInstruction& fusion,
+                                             const int64_t workspace_size) {
+  HloComputation* computation = fusion.fused_instructions_computation();
+  HloInstruction* custom_call =
+      computation->AddInstruction(HloInstruction::CreateCustomCall(
+          ShapeUtil::MakeShape(S8, {workspace_size}), {},
+          kWorkspaceAllocationCustomCallTarget));
+  HloInstruction* output_tuple;
+  bool is_tuple_output =
+      computation->root_instruction()->opcode() == HloOpcode::kTuple;
+  if (is_tuple_output) {
+    std::vector<HloInstruction*> operands;
+    operands.insert(operands.begin(),
+                    computation->root_instruction()->operands().begin(),
+                    computation->root_instruction()->operands().end());
+    operands.push_back(custom_call);
+    output_tuple =
+        computation->AddInstruction(HloInstruction::CreateTuple(operands));
+    ABSL_RETURN_IF_ERROR(computation->ReplaceInstructionWithDifferentShape(
+        computation->root_instruction(), output_tuple));
+  } else {
+    output_tuple = computation->AddInstruction(HloInstruction::CreateTuple(
+        {computation->root_instruction(), custom_call}));
+  }
+  computation->set_root_instruction(output_tuple, true);
+  HloInstruction* new_fusion = fusion.parent()->AddInstruction(
+      fusion.CloneWithNewShape(output_tuple->shape()));
+  ABSL_RETURN_IF_ERROR(new_fusion->CopyAllControlDepsFrom(&fusion));
+  ABSL_RETURN_IF_ERROR(fusion.DropAllControlDeps());
+  if (is_tuple_output) {
+    ABSL_RETURN_IF_ERROR(fusion.parent()->ReplaceInstructionWithDifferentShape(
+        &fusion, new_fusion));
+  } else {
+    ABSL_RETURN_IF_ERROR(
+        fusion.ReplaceAllUsesWith(fusion.parent()->AddInstruction(
+            HloInstruction::CreateGetTupleElement(new_fusion, 0))));
+    ABSL_RETURN_IF_ERROR(fusion.parent()->RemoveInstruction(&fusion));
+  }
+  return new_fusion;
 }
 
 }  // namespace gpu

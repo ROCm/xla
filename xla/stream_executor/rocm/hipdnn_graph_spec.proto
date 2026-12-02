@@ -1,0 +1,207 @@
+/* Copyright 2026 The OpenXLA Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+==============================================================================*/
+
+// Vendor-neutral description of the graphs XLA runs through hipDNN.
+//
+// The XLA compiler lowers HLO to a HipDnnGraphSpec; only the ROCm
+// StreamExecutor turns a spec into hipDNN frontend calls. This keeps hipDNN
+// headers out of the compiler and lets compiler passes be tested without a
+// device. A compiled graph is stored in the executable as a
+// HipDnnCompiledGraph, from which the graph and its execution plan are rebuilt
+// when the executable is loaded: hipDNN's MIOpen, hipBLASLt and kernel
+// provider engines cannot serialize a built plan.
+
+syntax = "proto3";
+
+package stream_executor.gpu;
+
+import "xla/tsl/protobuf/dnn.proto";
+
+message HipDnnTensorSpec {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // The device buffer of the XLA operand at `operand_index`. Operands are
+    // numbered the way the thunk passes them: inputs first, then outputs.
+    OPERAND = 1;
+    // A value that only exists inside the graph.
+    VIRTUAL = 2;
+    // A scalar hipDNN reads from host memory when the graph executes.
+    HOST_SCALAR = 3;
+  }
+
+  enum HostScalar {
+    HOST_SCALAR_UNSPECIFIED = 0;
+    // The value of `constant_f32`.
+    CONSTANT_F32 = 1;
+    // The dropout seed and the per-execution dropout offset of the graph.
+    DROPOUT_SEED = 2;
+    DROPOUT_OFFSET = 3;
+  }
+
+  Kind kind = 1;
+  string name = 2;
+  stream_executor.dnn.DataType data_type = 3;
+  // Dimensions in hipDNN's logical order ([N, C, spatial...] for
+  // convolutions), and the stride of each dimension in elements. The strides,
+  // not the order of `dims`, describe the memory layout.
+  repeated int64 dims = 4;
+  repeated int64 strides = 5;
+  // Set iff kind == OPERAND.
+  int32 operand_index = 6;
+  // Set iff kind == HOST_SCALAR.
+  HostScalar host_scalar = 7;
+  float constant_f32 = 8;
+  // Index of the tensor holding the offsets of a ragged (packed) tensor.
+  optional int32 ragged_offset = 9;
+}
+
+message HipDnnConvSpec {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    FPROP = 1;  // x, w -> y
+    DGRAD = 2;  // dy, w -> dx
+    WGRAD = 3;  // x, dy -> dw
+  }
+
+  Kind kind = 1;
+  // Indices into HipDnnGraphSpec.tensors, in the operand order listed above.
+  int32 lhs = 2;
+  int32 rhs = 3;
+  int32 result = 4;
+  // One entry per spatial dimension.
+  repeated int64 pre_padding = 5;
+  repeated int64 post_padding = 6;
+  repeated int64 stride = 7;
+  repeated int64 dilation = 8;
+}
+
+message HipDnnPointwiseSpec {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    ADD = 1;
+    // max(x, lower_clip) and, if `relu_upper_clip` is set, min(.., upper_clip).
+    // `relu_lower_clip` defaults to 0.
+    RELU = 2;
+  }
+
+  Mode mode = 1;
+  int32 in0 = 2;
+  optional int32 in1 = 3;
+  int32 result = 4;
+  optional float relu_lower_clip = 5;
+  optional float relu_upper_clip = 6;
+  // The type the node computes in.
+  stream_executor.dnn.DataType compute_type = 7;
+}
+
+// Scaled dot-product attention, forward or backward.
+message HipDnnSdpaSpec {
+  bool backward = 1;
+
+  // Inputs.
+  int32 q = 2;
+  int32 k = 3;
+  int32 v = 4;
+  optional int32 bias = 5;
+  optional int32 seq_len_q = 6;
+  optional int32 seq_len_kv = 7;
+  optional int32 dropout_seed = 8;
+  optional int32 dropout_offset = 9;
+  // Backward only: the forward output, its gradient and the forward
+  // log-sum-exp statistics.
+  optional int32 o = 10;
+  optional int32 d_o = 11;
+  optional int32 stats = 12;
+
+  // Outputs. Forward: `result_o` and, when statistics are requested,
+  // `result_stats`. Backward: `result_dq`, `result_dk`, `result_dv` and
+  // optionally `result_dbias`.
+  optional int32 result_o = 13;
+  optional int32 result_stats = 14;
+  optional int32 result_dq = 15;
+  optional int32 result_dk = 16;
+  optional int32 result_dv = 17;
+  optional int32 result_dbias = 18;
+
+  float scale = 19;
+  bool causal_mask = 20;
+  bool padding_mask = 21;
+  int32 sliding_window_length = 22;
+  float dropout_probability = 23;
+  // Backward only, ragged tensors only: bounds on the packed token counts.
+  optional int64 max_total_seq_len_q = 24;
+  optional int64 max_total_seq_len_kv = 25;
+}
+
+message HipDnnLayerNormSpec {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    FWD_INFER = 1;  // x, scale, bias, epsilon -> y
+    FWD_TRAIN = 2;  // x, scale, bias, epsilon -> y, mean, inv_variance
+    BWD = 3;        // dy, x, scale, mean, inv_variance -> dx, dscale, dbias
+  }
+
+  Kind kind = 1;
+  int32 x = 2;
+  int32 scale = 3;
+  optional int32 bias = 4;
+  optional int32 epsilon = 5;
+  optional int32 dy = 6;
+  // Per-row mean and 1 / sqrt(variance + epsilon): outputs of FWD_TRAIN,
+  // inputs of BWD.
+  optional int32 mean = 7;
+  optional int32 inv_variance = 8;
+
+  int32 result = 9;  // y or dx
+  optional int32 result_dscale = 10;
+  optional int32 result_dbias = 11;
+  // Number of trailing dimensions that are normalized over.
+  int64 normalized_dim_count = 12;
+}
+
+message HipDnnNodeSpec {
+  string name = 1;
+  oneof op {
+    HipDnnConvSpec conv = 2;
+    HipDnnPointwiseSpec pointwise = 3;
+    HipDnnSdpaSpec sdpa = 4;
+    HipDnnLayerNormSpec layer_norm = 5;
+  }
+}
+
+message HipDnnGraphSpec {
+  string name = 1;
+  // Type of the graph's inputs and outputs. Nodes compute in f32 unless they
+  // say otherwise.
+  stream_executor.dnn.DataType io_data_type = 2;
+  repeated HipDnnTensorSpec tensors = 3;
+  // In topological order.
+  repeated HipDnnNodeSpec nodes = 4;
+}
+
+// What XLA stores for a compiled hipDNN graph.
+message HipDnnCompiledGraph {
+  HipDnnGraphSpec spec = 1;
+  // The engine the plan was built with. hipDNN engine ids are stable across
+  // processes, plan indices are not.
+  int64 engine_id = 2;
+  string engine_name = 3;
+  // Size of the workspace XLA reserved for the graph, in bytes. A plan rebuilt
+  // at load time must not need more.
+  int64 workspace_size = 4;
+  bool require_determinism = 5;
+  // The hipDNN stack the graph was compiled with. Diagnostics only.
+  string compiled_with = 6;
+}

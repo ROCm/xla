@@ -27,6 +27,7 @@ load(
     "//xla/tests:build_defs.bzl",
     "ALL_HARDWARE_BACKENDS",
     "AMD_GPU_ANY_BACKEND",
+    "AMD_GPU_DEFAULT_BACKENDS",
     "GPU_BACKENDS",
     "GPU_DEFAULT_BACKENDS",
     "NVIDIA_GPU_BACKENDS",
@@ -1686,6 +1687,207 @@ xla_test(
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
+    ],
+)
+
+# The convolution tests of the ROCm backend with hipDNN as its DNN graph library
+# (--xla_gpu_enable_hipdnn): the same sources as the tests above, which run
+# without the flag. They compare results with the interpreter. That hipDNN is
+# what computes them, and what happens when it cannot, is checked by
+# //xla/backends/gpu/tests:hipdnn_convolution_test.
+_HIPDNN_TEST_ENV = {"XLA_FLAGS": "--xla_gpu_enable_hipdnn=true"}
+
+xla_test(
+    name = "convolution_hipdnn_test",
+    srcs = ["convolution_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = _HIPDNN_TEST_ENV,
+    shard_count = 40,
+    tags = [
+        "optonly",
+        "rocm-only",
+    ],
+    deps = [
+        ":client_library_test_runner_mixin",
+        ":hlo_pjrt_interpreter_reference_mixin",
+        ":hlo_pjrt_test_base",
+        ":xla_internal_test_main",  # fixdeps: keep
+        "//xla:array2d",
+        "//xla:array4d",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:shape_util",
+        "//xla:types",
+        "//xla:window_util",
+        "//xla:xla_data_proto_cc",
+        "//xla/hlo/builder:padding",
+        "//xla/hlo/builder:xla_builder",
+        "//xla/service:hlo_runner_interface",
+        "//xla/stream_executor:device_description",
+        "//xla/tests:xla_test_backend_predicates",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest",
+        "@eigen_archive//:eigen3",
+    ],
+)
+
+xla_test(
+    name = "convolution_1d_hipdnn_test",
+    srcs = ["convolution_test_1d.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = _HIPDNN_TEST_ENV,
+    shard_count = 40,
+    tags = [
+        "optonly",
+        "rocm-only",
+    ],
+    deps = [
+        ":client_library_test_runner_mixin",
+        ":hlo_pjrt_interpreter_reference_mixin",
+        ":hlo_pjrt_test_base",
+        ":xla_internal_test_main",  # fixdeps: keep
+        "//xla:array3d",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla/hlo/builder:padding",
+        "//xla/hlo/builder:xla_builder",
+        "//xla/tests:xla_test_backend_predicates",
+        "//xla/tsl/platform:test",
+        "@eigen_archive//:eigen3",
+    ],
+)
+
+xla_test(
+    name = "convolution_variants_hipdnn_test",
+    srcs = ["convolution_variants_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = _HIPDNN_TEST_ENV,
+    shard_count = 30,
+    tags = ["rocm-only"],
+    deps = [
+        ":client_library_test_runner_mixin",
+        ":hlo_pjrt_interpreter_reference_mixin",
+        ":hlo_pjrt_test_base",
+        ":xla_internal_test_main",  # fixdeps: keep
+        "//xla:array3d",
+        "//xla:array4d",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:reference_util",
+        "//xla:xla_data_proto_cc",
+        "//xla/hlo/builder:padding",
+        "//xla/hlo/builder:xla_builder",
+        "//xla/tests:xla_test_backend_predicates",
+        "//xla/tsl/platform:test",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+xla_test(
+    name = "convolution_dimension_numbers_hipdnn_test",
+    srcs = ["convolution_dimension_numbers_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = _HIPDNN_TEST_ENV,
+    shard_count = 4,
+    tags = ["rocm-only"],
+    deps = [
+        ":client_library_test_runner_mixin",
+        ":hlo_pjrt_interpreter_reference_mixin",
+        ":hlo_pjrt_test_base",
+        ":xla_internal_test_main",  # fixdeps: keep
+        "//xla:array4d",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:reference_util",
+        "//xla:shape_util",
+        "//xla/hlo/builder:padding",
+        "//xla/hlo/builder:xla_builder",
+        "//xla/hlo/testlib:test",
+        "//xla/tsl/platform:errors",
+        "//xla/tsl/platform:test",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+    ],
+)
+
+xla_test(
+    name = "conv_depthwise_hipdnn_test",
+    srcs = ["conv_depthwise_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = _HIPDNN_TEST_ENV,
+    shard_count = 30,
+    tags = ["rocm-only"],
+    deps = [
+        ":conv_depthwise_common",
+        ":hlo_pjrt_interpreter_reference_mixin",
+        ":hlo_pjrt_test_base",
+        ":xla_internal_test_main",  # fixdeps: keep
+        "//xla:error_spec",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:test",
+        "//xla/hlo/transforms:despecializer",
+        "//xla/hlo/transforms/simplifiers:float_normalization",
+        "//xla/tsl/platform:errors",
+        "//xla/tsl/platform:test",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+    ],
+)
+
+xla_test(
+    name = "conv_depthwise_backprop_filter_hipdnn_test",
+    timeout = "long",
+    srcs = ["conv_depthwise_backprop_filter_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = _HIPDNN_TEST_ENV,
+    shard_count = 50,
+    tags = ["rocm-only"],
+    deps = [
+        ":hlo_pjrt_interpreter_reference_mixin",
+        ":hlo_pjrt_test_base",
+        ":xla_test_backend_predicates",
+        "//xla:error_spec",
+        "//xla/hlo/testlib:test",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+xla_test(
+    name = "grouped_convolution_hipdnn_test",
+    timeout = "long",
+    srcs = ["grouped_convolution_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = _HIPDNN_TEST_ENV,
+    shard_count = 23,
+    tags = ["rocm-only"],
+    deps = [
+        ":hlo_pjrt_interpreter_reference_mixin",
+        ":hlo_pjrt_test_base",
+        ":test_utils",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:test",
+        "//xla/hlo/transforms:despecializer",
+        "//xla/hlo/transforms/simplifiers:float_normalization",
+        "//xla/tsl/platform:errors",
+        "//xla/tsl/platform:statusor",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_googletest//:gtest_main",
     ],
 )
 

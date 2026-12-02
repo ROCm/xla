@@ -36,6 +36,7 @@ limitations under the License.
 #include "tsl/platform/path.h"
 #include "xla/backends/core/autotuner/backends.pb.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fusion_compiler.h"
+#include "xla/backends/gpu/tests/conv_fusion_test_cases.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/comparison_util.h"
 #include "xla/debug_options_flags.h"
@@ -1264,21 +1265,7 @@ ENTRY r {
 }
 
 TEST_F(CuDnnFusionExecutionTest, ConvFpropWithNHWCLayoutExecutesCorrectly) {
-  EXPECT_TRUE(RunAndCompare(R"(
-fusion {
-  zero = f32[] constant(0)
-  zeros = f32[2,9,9,32] broadcast(zero), dimensions={}
-  input = f32[2,9,9,17] parameter(0)
-  filter = f32[32,3,3,17] parameter(1)
-  conv = f32[2,9,9,32] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_o01i->b01f, feature_group_count=1, convolution_kind=fprop
-  ROOT relu = f32[2,9,9,32] maximum(zeros, conv)
-}
-
-ENTRY Test {
-  input = f32[2,9,9,17] parameter(0)
-  filter = f32[32,3,3,17] parameter(1)
-  ROOT conv = f32[2,9,9,32] fusion(input, filter), kind=kCustom, calls=fusion, backend_config={"fusion_backend_config": {kind: "__cudnn$fusion"}}
-})",
+  EXPECT_TRUE(RunAndCompare(kConvFpropReluNhwcFusionHlo,
                             ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-5}));
 }
 
@@ -1287,53 +1274,13 @@ TEST_F(CuDnnFusionExecutionTest, ConvWgradWithNHWCLayoutExecutesCorrectly) {
     // TODO(b/445172709): Re-enable once fixed.
     GTEST_SKIP();
   }
-  EXPECT_TRUE(RunAndCompare(R"(
-fusion {
-  zero = f32[] constant(0)
-  zeros = f32[32,3,3,17] broadcast(zero), dimensions={}
-  input = f32[2,9,9,17] parameter(0)
-  dout = f32[2,9,9,32] parameter(1)
-  conv = f32[32,3,3,17] convolution(input, dout), window={size=9x9 pad=1_1x1_1}, dim_labels=f01b_i01o->f01b, feature_group_count=1, convolution_kind=wgrad
-  ROOT relu = f32[32,3,3,17] maximum(zeros, conv)
-}
-
-ENTRY Test {
-  input = f32[2,9,9,17] parameter(0)
-  dout = f32[2,9,9,32] parameter(1)
-  ROOT conv = f32[32,3,3,17] fusion(input, dout), kind=kCustom, calls=fusion, backend_config={"fusion_backend_config": {kind: "__cudnn$fusion"}}
-})",
+  EXPECT_TRUE(RunAndCompare(kConvWgradReluNhwcFusionHlo,
                             ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-5}));
 }
 
 TEST_F(CuDnnFusionExecutionTest, ConvDgradWithNHWCLayoutExecutesCorrectly) {
-  const std::string kHloReference = R"(
-ENTRY main {
-  zero = f32[] constant(0)
-  zeros = f32[2,9,9,17] broadcast(zero), dimensions={}
-  dout = f32[2,9,9,32] parameter(0)
-  filter = f32[32,3,3,17] parameter(1)
-  reverse = f32[32,3,3,17] reverse(filter), dimensions={1,2}
-  conv = f32[2,9,9,17] convolution(dout, reverse), window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_i01o->b01f, feature_group_count=1
-  ROOT relu = f32[2,9,9,17] maximum(zeros, conv)
-})";
-
-  const std::string kHlo = R"(
-fusion {
-  zero = f32[] constant(0)
-  zeros = f32[2,9,9,17] broadcast(zero), dimensions={}
-  dout = f32[2,9,9,32] parameter(0)
-  filter = f32[32,3,3,17] parameter(1)
-  conv = f32[2,9,9,17] convolution(dout, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_i01o->b01f, feature_group_count=1, convolution_kind=dgrad
-  ROOT relu = f32[2,9,9,17] maximum(zeros, conv)
-}
-
-ENTRY Test {
-  dout = f32[2,9,9,32] parameter(0)
-  filter = f32[32,3,3,17] parameter(1)
-  ROOT conv = f32[2,9,9,17] fusion(dout, filter), kind=kCustom, calls=fusion, backend_config={"fusion_backend_config": {kind: "__cudnn$fusion"}}
-})";
-
-  EXPECT_TRUE(RunAndCompareTwoModules(kHlo, kHloReference,
+  EXPECT_TRUE(RunAndCompareTwoModules(kConvDgradReluNhwcFusionHlo,
+                                      kConvDgradReluNhwcReferenceHlo,
                                       ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-5}));
 }
 

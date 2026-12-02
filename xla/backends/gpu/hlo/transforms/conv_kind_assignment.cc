@@ -36,8 +36,10 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/primitive_util.h"
+#include "xla/service/decision.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/shape.h"
+#include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/dnn.h"
@@ -242,10 +244,72 @@ HloInstruction* AssignIntegerConvKind(HloInstruction* conv,
   return CreateGpuConv(CONVOLUTION_KIND_FPROP, conv, lhs, rhs);
 }
 
+// The ROCm counterpart of AssignConvKind(): assigns a kind to the convolutions
+// that hipDNN's convolution engines take, as far as the instruction alone can
+// tell. Everything else keeps CONVOLUTION_KIND_UNSET and is lowered by
+// ConvRewriter. Whether an engine really accepts the convolution is checked
+// against the device after layout assignment.
+//
+// Asymmetric and negative padding and base dilation are not a reason to
+// decline: ConvPaddingLegalization turns them into explicit pads and slices
+// for convolutions with a kind as well.
+HloInstruction* AssignRocmConvKind(HloInstruction* conv) {
+  auto decline = [conv](const Decision& decision) -> HloInstruction* {
+    VLOG(1) << "Not routing convolution " << conv->name()
+            << " through hipDNN: " << decision.Explain();
+    return nullptr;
+  };
+
+  const PrimitiveType type = conv->shape().element_type();
+  if ((type != F16 && type != BF16 && type != F32) ||
+      conv->operand(0)->shape().element_type() != type ||
+      conv->operand(1)->shape().element_type() != type) {
+    return decline(Decision::Forbid(
+        "hipDNN convolutions take f16, bf16 or f32, with one type for all "
+        "tensors"));
+  }
+  const int64_t num_spatial_dims =
+      conv->convolution_dimension_numbers().input_spatial_dimensions_size();
+  if (num_spatial_dims < 1 || num_spatial_dims > 3) {
+    return decline(Decision::Forbid(
+        "hipDNN convolutions have one to three spatial dimensions"));
+  }
+  if (ShapeUtil::IsZeroElementArray(conv->shape()) ||
+      ShapeUtil::IsZeroElementArray(conv->operand(0)->shape()) ||
+      ShapeUtil::IsZeroElementArray(conv->operand(1)->shape())) {
+    return decline(Decision::Forbid("the convolution has no elements"));
+  }
+
+  if (std::optional<ConvolutionMatch> m = MatchBackwardInput(conv)) {
+    return CreateGpuConv(CONVOLUTION_KIND_DGRAD, conv, conv->mutable_operand(0),
+                         m->instr);
+  }
+  if (std::optional<ConvolutionMatch> m = MatchBackwardFilter(conv)) {
+    return CreateGpuConv(CONVOLUTION_KIND_WGRAD, conv, m->instr,
+                         conv->mutable_operand(1));
+  }
+  // hipDNN has engines for cross-correlation only.
+  if (window_util::HasWindowReversal(conv->window())) {
+    return decline(
+        Decision::Forbid("hipDNN has no engine for true convolutions"));
+  }
+  if (conv->batch_group_count() > 1) {
+    conv = ConvertBatchGroupedToFeatureGroupedConvolution(conv);
+    Cast<HloConvolutionInstruction>(conv)->set_convolution_kind(
+        CONVOLUTION_KIND_FPROP);
+    return conv;
+  }
+  return CreateGpuConv(CONVOLUTION_KIND_FPROP, conv, conv->mutable_operand(0),
+                       conv->mutable_operand(1));
+}
+
 absl::StatusOr<HloInstruction*> AssignConvKind(
     HloInstruction* conv, const se::GpuComputeCapability& cc,
     const se::dnn::VersionInfo& dnn_version) {
   ABSL_RETURN_IF_ERROR(CheckTypes(conv, cc, dnn_version));
+  if (cc.IsRocm()) {
+    return AssignRocmConvKind(conv);
+  }
 
   PrimitiveType element_type = conv->shape().element_type();
   // cuDNN graph API does not support f64 convolutions.

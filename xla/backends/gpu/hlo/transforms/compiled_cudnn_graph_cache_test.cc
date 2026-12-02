@@ -87,6 +87,7 @@ TEST(CompiledCudnnGraphCacheTest, AllKeyFieldsDistinguishEntries) {
            [](auto& k) { k.plan_id = 1; },
            [](auto& k) { k.plan_id = std::nullopt; },
            [](auto& k) { k.computation_fingerprint.value = "b"; },
+           [](auto& k) { k.backend_identity = "hipdnn-0.6.0"; },
        }) {
     CompiledCudnnGraphCacheKey key = Key("a");
     modify(key);

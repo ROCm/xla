@@ -53,6 +53,7 @@ void CompiledCudnnGraphCache::Insert(CompiledCudnnGraphCacheKey key,
                                      CompiledCudnnGraph graph) {
   const int64_t entry_size_bytes = key.device_fingerprint.value().size() +
                                    key.computation_fingerprint.value.size() +
+                                   key.backend_identity.size() +
                                    graph.serialized_graph.size();
   if (entry_size_bytes > max_size_bytes_) {
     return;

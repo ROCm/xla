@@ -178,6 +178,11 @@ CommandBufferConfig GetCommandBufferConfig(
   }
   if (device_info.gpu_compute_capability().IsRocm()) {
     erase(kRequireConditionals);  // on-device control flow
+    // DNN-library graphs are hipDNN graphs on ROCm. Their engines choose and
+    // build kernels when a graph first runs, which a trace into a command
+    // buffer cannot record.
+    static constexpr auto kDnnGraphs = {DebugOptions::CUDNN};
+    erase(kDnnGraphs);
   }
 
   return config;

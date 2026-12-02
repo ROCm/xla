@@ -21,9 +21,12 @@ limitations under the License.
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
@@ -976,6 +979,86 @@ ENTRY entry {
 // CHECK:     [[CONV:[^ ]+]] = {{.*}}{3,1,2,0} convolution([[COPY_P0]], [[COPY_P1]])
 )"),
       absl_testing::IsOkAndHolds(true));
+}
+
+// Runs layout assignment on a forward convolution with a kind for a ROCm
+// device and returns the module.
+absl::StatusOr<std::string> RocmRawConvolutionLayouts(
+    std::unique_ptr<HloModule> hlo_module, bool enable_hipdnn,
+    bool force_nhwc) {
+  DebugOptions debug_options = hlo_module->config().debug_options();
+  debug_options.set_xla_gpu_enable_hipdnn(enable_hipdnn);
+  debug_options.set_xla_gpu_force_conv_nhwc(force_nhwc);
+  hlo_module->mutable_config().set_debug_options(debug_options);
+
+  ComputationLayout computation_layout(
+      hlo_module->entry_computation()->ComputeProgramShape());
+  GpuLayoutAssignment layout_assignment(
+      &computation_layout,
+      se::GpuComputeCapability(se::RocmComputeCapability("gfx942")),
+      se::DeviceDescription());
+  ABSL_RETURN_IF_ERROR(layout_assignment.Run(hlo_module.get()).status());
+  return hlo_module->ToString(HloPrintOptions::ShortParsable());
+}
+
+constexpr absl::string_view kRawConvolution = R"(
+ENTRY entry {
+  p0 = f32[1,64,64,16]{3,2,1,0} parameter(0)
+  p1 = f32[32,3,3,16]{3,2,1,0} parameter(1)
+  ROOT conv = f32[1,64,64,32]{3,2,1,0} convolution(p0, p1),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=b10f_o10i->b10f,
+    feature_group_count=1, convolution_kind=fprop
+})";
+
+TEST_F(LayoutAssignmentTest, RocmRawConvolutionLayoutAssignment) {
+  // With --xla_gpu_enable_hipdnn convolutions with a kind get the layouts the
+  // DNN library wants, the same way their Custom Call form does: NCHW unless
+  // NHWC is asked for.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
+                       ParseAndReturnVerifiedModule(kRawConvolution));
+  ASSERT_OK_AND_ASSIGN(
+      const std::string nchw,
+      RocmRawConvolutionLayouts(std::move(hlo_module), /*enable_hipdnn=*/true,
+                                /*force_nhwc=*/false));
+  EXPECT_THAT(RunFileCheck(nchw, R"(
+// CHECK-DAG: [[P0:[^ ]+]] = {{.*}} parameter(0)
+// CHECK-DAG: [[P1:[^ ]+]] = {{.*}} parameter(1)
+// CHECK-DAG: [[COPY_P0:[^ ]+]] = {{.*}}{1,2,3,0} copy([[P0]])
+// CHECK-DAG: [[COPY_P1:[^ ]+]] = {{.*}}{1,2,3,0} copy([[P1]])
+// CHECK:     [[CONV:[^ ]+]] = {{.*}}{1,2,3,0} convolution([[COPY_P0]], [[COPY_P1]])
+)"),
+              absl_testing::IsOkAndHolds(true));
+
+  ASSERT_OK_AND_ASSIGN(hlo_module,
+                       ParseAndReturnVerifiedModule(kRawConvolution));
+  ASSERT_OK_AND_ASSIGN(
+      const std::string nhwc,
+      RocmRawConvolutionLayouts(std::move(hlo_module), /*enable_hipdnn=*/true,
+                                /*force_nhwc=*/true));
+  EXPECT_THAT(RunFileCheck(nhwc, R"(
+// CHECK-DAG: [[P0:[^ ]+]] = {{.*}} parameter(0)
+// CHECK-DAG: [[P1:[^ ]+]] = {{.*}} parameter(1)
+// CHECK-DAG: [[COPY_P0:[^ ]+]] = {{.*}}{3,1,2,0} copy([[P0]])
+// CHECK-DAG: [[COPY_P1:[^ ]+]] = {{.*}}{3,1,2,0} copy([[P1]])
+// CHECK:     [[CONV:[^ ]+]] = {{.*}}{3,1,2,0} convolution([[COPY_P0]], [[COPY_P1]])
+)"),
+              absl_testing::IsOkAndHolds(true));
+}
+
+TEST_F(LayoutAssignmentTest, RocmRawConvolutionNeedsTheHipDnnFlag) {
+  // Without the flag nothing on ROCm creates convolutions with a kind, and
+  // layout assignment has no opinion about them.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
+                       ParseAndReturnVerifiedModule(kRawConvolution));
+  ASSERT_OK_AND_ASSIGN(
+      const std::string layouts,
+      RocmRawConvolutionLayouts(std::move(hlo_module), /*enable_hipdnn=*/false,
+                                /*force_nhwc=*/false));
+  EXPECT_THAT(RunFileCheck(layouts, R"(
+// CHECK-NOT: copy
+// CHECK:     {{.*}}{3,2,1,0} convolution(
+)"),
+              absl_testing::IsOkAndHolds(true));
 }
 
 TEST_F(LayoutAssignmentTest, F64CuDNNConvolutionHasNCHWLayoutPostHopper) {

@@ -26,8 +26,10 @@ limitations under the License.
 #include "llvm/IR/Module.h"
 #include "xla/backends/gpu/gpu_compiler.h"
 #include "xla/backends/gpu/hlo/analysis/alias_info.h"
+#include "xla/backends/gpu/hlo/transforms/compiled_cudnn_graph_cache.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/service/compiler.h"
+#include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/stream_executor/device_description.h"
@@ -58,6 +60,13 @@ class AMDGPUCompiler : public GpuCompiler {
       CompilationStats* compilation_stats,
       mlir::MLIRContext* mlir_context) override;
 
+  // Builds the hipDNN graphs of the module: the convolution fusions
+  // --xla_gpu_enable_hipdnn creates and the fused attention custom calls.
+  absl::Status RunCudnnCompilerPasses(HloModule* module,
+                                      se::StreamExecutor* stream_exec,
+                                      const GpuTargetConfig& gpu_target_config,
+                                      BinaryMap* dnn_compiled_graphs) override;
+
   absl::StatusOr<BackendCompileResult> CompileTargetBinary(
       const HloModuleConfig& module_config, llvm::Module* llvm_module,
       absl::string_view kernel_fingerprint,
@@ -70,6 +79,10 @@ class AMDGPUCompiler : public GpuCompiler {
 
   std::vector<std::string> GetLLVMCommandLineOptions(
       const DebugOptions& debug_options) const override;
+
+  // hipDNN graphs built by this compiler, shared between the compilations of
+  // modules.
+  CompiledCudnnGraphCache hipdnn_graph_cache_;
 };
 
 }  // namespace gpu

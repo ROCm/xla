@@ -101,6 +101,7 @@ xla_test(
         "//xla:xla_proto_cc",
         "//xla/backends/core/autotuner:backends_proto_cc",
         "//xla/backends/gpu/hlo/transforms:cudnn_fusion_compiler",
+        "//xla/backends/gpu/tests:conv_fusion_test_cases",
         "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:filecheck",
