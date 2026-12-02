@@ -1,0 +1,88 @@
+# ROCm debugging techniques
+
+Shared by `debug-nightly-failure`, `respond-to-mention`, and
+`respond-to-issue` - optional, reach for these only once you know (from
+the error signature) which applies. Not itself invokable as a skill; read
+and follow it from the task skill that pointed you here. Every invocation
+below still follows `rocm-build-safety.md` (container wrapping, RBE flags,
+single-target narrowing) on top of what's shown here.
+
+**`--run_under`**: Bazel's `--run_under` flag accepts either a build-target
+label (this repo's own `//build_tools/rocm:parallel_gpu_execute` and
+`//build_tools/rocm:sanitizer_wrapper_parallel_gpu_execute`, which is what
+the nightly/sanitizer CI itself already runs tests under) **or a plain
+command/path string**, which Bazel prepends to the test binary's argv.
+
+With `--strategy=TestRunner=remote,local` in play, the test executes inside
+a remote RBE worker's sandbox, which contains only this action's declared
+Bazel inputs - **a loose script on this host's `/tmp` is not visible there**
+and `--run_under=/tmp/...` will silently do nothing useful remotely. Write
+any ad hoc wrapper as a real Bazel target instead, in a throwaway package
+inside the checkout - delete it before finishing, same as any other scratch
+file:
+
+```bash
+mkdir -p debug_tools/claude_scratch
+cat > debug_tools/claude_scratch/BUILD <<'EOF'
+sh_binary(
+    name = "gdb_wrapper",
+    srcs = ["gdb_wrapper.sh"],
+    data = ["gdb_commands.txt"],
+)
+EOF
+cat > debug_tools/claude_scratch/gdb_commands.txt <<'EOF'
+run
+bt full
+info registers
+quit
+EOF
+cat > debug_tools/claude_scratch/gdb_wrapper.sh <<'EOF'
+#!/usr/bin/env bash
+exec gdb -q -batch -x "$(dirname "$0")/gdb_commands.txt" --args "$@"
+EOF
+chmod +x debug_tools/claude_scratch/gdb_wrapper.sh
+```
+
+**Crash / assertion failure** - run under gdb and capture a backtrace. The
+`cat`/`chmod` steps above run directly on the host (bind-mounted into the
+container already); only the actual bazel invocation needs `docker exec`:
+
+```bash
+docker exec rocmless-debug \
+  build_tools/rocm/run_xla_ci_build.sh <...same flags as the failing step...> \
+  --strategy=TestRunner=remote,local \
+  --run_under=//debug_tools/claude_scratch:gdb_wrapper \
+  -- //path/to:failing_target
+```
+
+**Hang** (process never exits, so a plain `run`/`bt`/`quit` script never
+gets to run) - launch in the background and attach after a delay instead.
+Same BUILD target pattern as above, but with a different wrapper script:
+
+```bash
+cat > debug_tools/claude_scratch/gdb_wrapper.sh <<'EOF'
+#!/usr/bin/env bash
+"$@" &
+pid=$!
+sleep 60   # tune to when the hang is expected to have occurred
+gdb -p "$pid" -batch -ex 'thread apply all bt full' -ex 'kill' -ex 'quit'
+wait "$pid" 2>/dev/null
+EOF
+chmod +x debug_tools/claude_scratch/gdb_wrapper.sh
+# re-run the same `docker exec rocmless-debug build_tools/rocm/run_xla_ci_build.sh ...` command as above
+```
+
+**Narrowing where in the pipeline it diverges** - targeted VLOG
+instrumentation via `--test_env=TF_CPP_VMODULE="autotuner=2,config_assigner=2,
+config_runner=2,codegen_orchestrator=2,hipblaslt=2,triton=2,
+fission_backend=2"` (adjust the module list to the subsystem implicated by
+the error signature).
+
+**GPU-codegen bugs** (wrong result, miscompiled kernel) - disassemble the
+generated kernel and look for structural issues (missing barriers, bad
+instruction scheduling):
+
+```bash
+find bazel-testlogs -name '*.hsaco' -path '*<failing_target>*'
+objdump -d <path-to.hsaco>
+```

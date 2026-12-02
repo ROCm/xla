@@ -51,52 +51,30 @@ each value on its own labeled line; read the values from there.
 
 ## IMPORTANT: scope and safety
 
-- **This skill itself runs on the bare `build-only-xla` host, not inside any
-  container**, exactly like `debug-nightly-failure`. A `rocmless` container
-  named `rocmless-debug` is already running as a sidecar - every
-  `build_tools/rocm/run_xla_ci_build.sh`/plain `bazel` command you run
-  **must** be wrapped: `docker exec rocmless-debug <command>`. Everything
-  else (`git`, `gh`, `gdb`, reading/writing files) runs directly on the
-  host; the workspace is bind-mounted into the container at the identical
-  path.
+- Read and follow `.claude/skills/_shared/rocm-build-safety.md` for every
+  build/test invocation in this skill (Steps 2-4's reproduce/apply/revert
+  cycle, or whatever custom investigation `INSTRUCTIONS` calls for) - it
+  covers the rocmless container wrapping, the mandatory RBE strategy flag,
+  narrowing to a single target, the `rocm_rbe` EngFlow hostname override,
+  and scratch file cleanup.
 - **Step 1 (reading the instructions and deciding how to proceed, before
   any build) is hard-capped at 30 minutes of wall-clock time.** The
   build+test cycles in Steps 2-4 (or whatever custom investigation
   `INSTRUCTIONS` calls for) don't count against that, but the whole run
   still has to fit inside this step's own (much longer) job timeout.
-- This runner has no local GPU. Every Bazel/`run_xla_ci_build.sh`
-  invocation, with no exception, **must** include
-  `--strategy=TestRunner=remote,local`, or your test actions won't run at
-  all.
-- **Never build or test the full `//xla/...` sweep.** Every bazel
-  invocation in this skill narrows to the single originally-failing target
-  (or `--test_filter=`/`--test_arg=--gtest_filter=` for one test case) -
-  same rule as `debug-nightly-failure`.
-- **If the failing job used `--config=rocm_rbe`, keep it but override the
-  EngFlow hostname** (strip the `internal.` prefix - this debug runner can't
-  reach `internal.actinolite.cluster.engflow.com`, confirmed timeout):
-  ```
-  --remote_cache="grpcs://actinolite.cluster.engflow.com"
-  --remote_executor="grpcs://actinolite.cluster.engflow.com"
-  --bes_backend="grpcs://actinolite.cluster.engflow.com"
-  --bes_results_url="https://actinolite.cluster.engflow.com/invocation/"
-  ```
-  Leave `--config=rocm_rbe_dev` (Buildbarn) alone - this override only
-  applies to `rocm_rbe`.
 - Only act on this one signature, per `INSTRUCTIONS` specifically. Do not
   go looking for other red steps or other comments on the issue.
 - **You never run `git push`, `git commit`, or `gh pr create` yourself -
-  not as a shortcut, not even to "double check" something.** A
-  deterministic workflow step does all three, from the patch file (plus
-  PR title/body) you write in Step 5 - see that step for why (a hard
-  Claude Code permission restriction, not a style choice). That step only
-  ever applies your patch to, and opens a PR against, `ROCm/xla`'s own
-  default branch (`main`) specifically - never `openxla/xla` directly, even
-  though `REPOSITORY` almost always is `openxla/xla` (there's no push
-  access upstream at all). Nothing you do in this skill should assume
-  otherwise: never try to push anywhere yourself, never force-push, never
-  cause more than one PR to be opened, and the resulting PR is always a
-  draft, never merged by anything in this pipeline.
+  not as a shortcut, not even to "double check" something.** See Step 5 /
+  `.claude/skills/_shared/patch-handoff.md` for why and for what a
+  deterministic workflow step does instead. That step only ever applies
+  your patch to, and opens a PR against, `ROCm/xla`'s own default branch
+  (`main`) specifically - never `openxla/xla` directly, even though
+  `REPOSITORY` almost always is `openxla/xla` (there's no push access
+  upstream at all). Nothing you do in this skill should assume otherwise:
+  never try to push anywhere yourself, never force-push, never cause more
+  than one PR to be opened, and the resulting PR is always a draft, never
+  merged by anything in this pipeline.
 - The only other GitHub write is one new comment on the `ISSUE_NUMBER`
   issue (Step 6, your findings) via `gh issue comment <ISSUE_NUMBER>
   --repo <CI_REPO> --body-file <file>`. **Never edit the issue body or an
@@ -122,25 +100,13 @@ each value on its own labeled line; read the values from there.
 
 ## Step 0 — Check whether this exact instruction was already acted on
 
-Before anything else, in case of a race (two runs queuing the same
-signature/instruction close together) or a manual re-run:
-
-```
-gh api --paginate repos/<CI_REPO>/issues/<ISSUE_NUMBER>/comments
-```
-
-Check whether any comment's `body` already **contains**, anywhere,
+Read and follow `.claude/skills/_shared/already-handled-check.md`, using
+marker
 `<!-- rocm-nightly-claude-mention:JOB_NAME / STEP_NAME:INSTRUCTIONS_HASH -->`
-(substitute the literal `JOB_NAME`/`STEP_NAME`/`INSTRUCTIONS_HASH` values you
-were given, ` / ` separator before the hash, no other change). If one does:
-**stop here, make no GitHub writes at all** - this exact instruction has
-already been attempted once, successfully or not, and is never retried. If
-a *different* `rocm-nightly-claude-mention:JOB_NAME / STEP_NAME:...` marker
-is present instead (a different hash), that's a previous, different
-instruction that was already handled - leave its comment alone and proceed
-to act on the current one. If no marker for this signature is present at
-all, proceed to Step 1. Keep the fetched comments around - Step 1 reads
-them too.
+(substitute the literal `JOB_NAME`/`STEP_NAME`/`INSTRUCTIONS_HASH` values
+you were given, ` / ` separator before the hash, no other change). If no
+marker for this signature is present at all, proceed to Step 1. Keep the
+fetched comments around - Step 1 reads them too.
 
 ## Step 1 — Read the instructions and decide how to proceed
 
@@ -170,7 +136,9 @@ below work from.
   `gdb`/`objdump` are available for this (e.g. `gdb --batch -ex 'break
   <file>:<line>' -ex run -ex bt -ex quit --args <binary> <args>` inside
   `docker exec rocmless-debug ...`, or against a host-built binary if the
-  investigation doesn't need the ROCm toolchain). This may end with no code
+  investigation doesn't need the ROCm toolchain; see
+  `.claude/skills/_shared/debugging-techniques.md` for more involved
+  crash/hang/VLOG/disassembly patterns). This may end with no code
   change at all (pure investigation - skip straight to Step 6 with your
   findings), with a fix you then still need to validate causally (continue
   into Steps 2-4, adapted to whatever you changed), or with something in
@@ -254,102 +222,27 @@ fixes the problem - via the default Step 2-4 cycle confirming red→green→red,
 or via whatever causality check made sense for a custom investigation. Not
 reached at all for a purely investigative ask with no code change (go
 straight to Step 6 instead). The fix is currently applied in the working
-tree, and nothing has been committed. **You do not commit, push, or run
-`gh pr create` yourself** - that is a hard rule, not a simplification of
-convenience. The first time this skill tried to push/open a PR directly,
-Claude Code's own Bash permission check rejected the command outright ("A
-variable in braces in this command can't be checked before it runs") the
-moment it needed to reference a token, and there is no variable-free way
-to write an authenticated `git push`/`gh pr create` yourself. Instead, a
-deterministic `apply_patch_and_open_pr` job the workflow runs afterward
-does all of that - plain shell, no agent, no permission check to fight,
-working from a patch file you leave behind. That job runs separately from
-this skill's own job (a reusable-workflow invocation can't share a runner
-filesystem with whatever calls it), so the patch file doesn't just sit
-there waiting to be read - the calling workflow uploads whatever you leave
-at the fixed paths below as an artifact, which `apply_patch_and_open_pr`
-then downloads. None of that is this skill's concern; it only needs to
-write the files:
+tree, and nothing has been committed.
 
-1. **Capture the fix as a patch**, nothing else:
-   ```
-   git diff > /tmp/claude_fix.patch
-   ```
-   The working tree should have exactly the fix applied and nothing else
-   touched at this point, so this is exactly the fix, no more - don't
-   `git add`/`git commit`/`git checkout -b` anything.
-2. **Write the PR title and body to two more plain files** - fixed,
-   literal paths, no variables needed to produce them:
-   ```
-   cat > /tmp/claude_pr_title.txt <<'EOF'
-   [WIP] <one-line summary of the fix>
-   EOF
-   cat > /tmp/claude_pr_body.txt <<'EOF'
-   <openxla/xla's own PR template, filled in - see shape below>
-   EOF
-   ```
-   The workflow treats **the mere existence of a non-empty
-   `/tmp/claude_fix.patch`** as "there is a verified fix to apply" - if you
-   reach this step, always write all three files; if you stop earlier,
-   never create any of them. If `/tmp` isn't writable in this sandbox,
-   write them under `debug_tools/claude_scratch/` instead (same fallback
-   as elsewhere in this skill) and say so plainly in Step 6's report,
-   since in that case the workflow's upload step won't find them at all -
-   no patch will reach `apply_patch_and_open_pr`, so mention that
-   explicitly rather than letting the report imply a PR is coming.
+Read and follow `.claude/skills/_shared/patch-handoff.md` - this skill has
+no base-branch-decision sub-step (skip it: your patches always target
+`ROCm/xla`'s own `main`). For the closing line in the PR body, use:
+```
+Automatically verified by reproducing the original failure under heavy
+repetition, applying this fix (green), and reverting it (red again) to
+confirm causality - see https://github.com/<CI_REPO>/issues/<ISSUE_NUMBER>.
+```
 
-   PR body shape - fill in `openxla/xla`'s own pull request template with
-   real, specific content under every heading it asks for, never leaving
-   one of its placeholder prompts in place and never substituting a
-   different shape of your own. Read the template itself rather than
-   recalling it from memory - it can change upstream, and a stale copy in
-   this skill would silently drift from it:
-   ```
-   cat .github/pull_request_template.md
-   ```
-   (present at `REPOSITORY@HEAD_SHA`, which is almost always `openxla/xla`;
-   if it's missing - a different `REPOSITORY`, or a `HEAD_SHA` old enough to
-   predate the template - fetch it directly instead:
-   `gh api repos/openxla/xla/contents/.github/pull_request_template.md
-   --jq '.content' | base64 -d`).
-
-   **Keep every section short - one or two sentences, not paragraphs.**
-   This is a PR description a reviewer skims to decide whether to look
-   closer, not a lab notebook: no tables, no flag-by-flag command dumps, no
-   restating the whole investigation. That detail already lives in the
-   issue the closing line below links back to.
-
-   Two things the template itself doesn't spell out, so apply them
-   yourself: for its "Kind of Contribution" section, pick exactly the one
-   that applies and delete the rest (its own instruction, easy to skip by
-   accident) rather than leaving all the options listed; and omit its
-   "Benchmark" section entirely unless the kind is a Performance
-   Improvement - it doesn't apply otherwise, the same way a human filling
-   this out by hand would leave it out rather than writing "N/A". For
-   "Unit Tests"/"Execution Tests" specifically, name the target and the
-   one-line result (e.g. "`//xla/service:foo_test`, red before the fix,
-   green after, red again on revert") - not the full command or every flag
-   used. After the template's own sections, add one closing line
-   disclosing how this was produced and verified, with a link back to the
-   issue:
-   ```
-   Automatically verified by reproducing the original failure under heavy
-   repetition, applying this fix (green), and reverting it (red again) to
-   confirm causality - see https://github.com/<CI_REPO>/issues/<ISSUE_NUMBER>.
-   ```
-3. **The workflow applies this patch directly on top of `REPOSITORY@HEAD_SHA`
-   itself** - the exact commit this very skill run just verified the fix
-   against, fetched fresh rather than reused from any branch tip. Rebasing
-   onto a later tip (`ROCm/xla`'s own `main`, or even `openxla/xla`'s)
-   would ship something that was never actually put through the
-   red->green->red cycle, so the workflow deliberately doesn't do that. It
-   then pushes the resulting commit as a new branch into `ROCm/xla` (the
-   only repo it can push to - `ROCm/xla` being a registered GitHub fork of
-   `openxla/xla` is what makes that branch's history acceptable there) and
-   opens the PR against `ROCm/xla`'s own `main`. Not your call to make
-   here, it's baked into the workflow step itself - should essentially
-   never fail to apply, since it's the same patch against the same commit
-   it was generated from.
+The workflow applies the patch directly on top of `REPOSITORY@HEAD_SHA`
+itself - the exact commit this very skill run just verified the fix
+against, fetched fresh rather than reused from any branch tip. Rebasing
+onto a later tip (`ROCm/xla`'s own `main`, or even `openxla/xla`'s) would
+ship something that was never actually put through the red→green→red
+cycle, so the workflow deliberately doesn't do that; it then pushes the
+resulting commit as a new branch into `ROCm/xla` (the only repo it can push
+to - `ROCm/xla` being a registered GitHub fork of `openxla/xla` is what
+makes that branch's history acceptable there) and opens the PR against
+`ROCm/xla`'s own `main`.
 
 ## Step 6 — Report, as a new comment
 
