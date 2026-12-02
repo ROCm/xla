@@ -22,14 +22,14 @@ skill; read and follow it from the task skill that pointed you here.
   trying (and failing) to run on this machine; `local` is kept only as a
   fallback for actions that don't need a GPU. Omitting this flag means your
   test actions will not run at all.
-- **Never build or test the full `//xla/...` sweep the original CI step
-  used.** Always replace that target list with just the single target
-  you're working on (or, for a test binary, `--test_filter=`/`--test_arg=
-  --gtest_filter=` narrowed to the one test case) - every bazel invocation
-  you run builds/tests exactly one target, never the whole tree. This
-  applies even when reproducing the exact original command: match the
-  flags verbatim, but always swap the target list for the one target
-  you're debugging.
+- **Never build or test the full `//xla/...` sweep.** Always replace that
+  target list with just the specific target(s) the task actually concerns
+  (or, for a test binary, `--test_filter=`/`--test_arg=--gtest_filter=`
+  narrowed to the one test case) - never the whole tree. This applies even
+  when reproducing an original CI command: match the flags verbatim, but
+  always swap the target list for the specific target(s) you're working
+  on. A task narrow enough to concern only one target (e.g. debugging one
+  failing test) still builds/tests exactly that one target, never more.
 - **If the command used `--config=rocm_rbe`, keep using it, but override
   the EngFlow hostname** to strip the `internal.` prefix - add these four
   flags *after* `--config=rocm_rbe` on the command line (Bazel's

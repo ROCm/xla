@@ -161,15 +161,15 @@ Reread `job.log` (already fetched in Step 2) and extract:
   rather than guessing matrix-specific ones (distro URL/hash, `gfx` target)
   - different nightly matrix legs use different values, and the log
   already has the real ones. Two exceptions:
-  - **The target list.** See the "never build the full sweep" rule above:
-    that invocation's own `-- //xla/...` covers the whole tree, and you
-    always replace it with just the one failing target, in Step 3 or
-    anywhere else.
+  - **The target list.** See the "never build the full sweep" rule in
+    `.claude/skills/_shared/rocm-build-safety.md`: that invocation's own
+    `-- //xla/...` covers the whole tree, and you always replace it with
+    just the one failing target, in Step 3 or anywhere else.
   - **`--config=rocm_rbe`.** Keep it, but append the four host-override
-    flags from the safety rule above (strip the `internal.` prefix from
-    `actinolite.cluster.engflow.com`) - see that rule for the exact flags
-    and why. This applies to every bazel invocation anywhere in this
-    skill, same as the single-target rule.
+    flags from `.claude/skills/_shared/rocm-build-safety.md` (strip the
+    `internal.` prefix from `actinolite.cluster.engflow.com`) - see that
+    file for the exact flags and why. This applies to every bazel
+    invocation anywhere in this skill, same as the single-target rule.
 - The specific failing target(s) and, for a test, the specific failing test
   case/parameter - this is what you narrow every later bazel invocation to.
 - The error signature: a crash with a stack trace, a hang/timeout, a wrong
@@ -260,9 +260,11 @@ directly:
 
 Re-run the extracted command narrowed to only the failing target (or
 `--test_filter=`/`--test_arg=--gtest_filter=` for one test case), wrapped in
-`docker exec rocmless-debug ...` (see above - this skill runs on the bare
+`docker exec rocmless-debug ...` (see
+`.claude/skills/_shared/rocm-build-safety.md` - this skill runs on the bare
 host, the ROCm/Bazel toolchain only exists inside that container), adding:
-- `--strategy=TestRunner=remote,local` (see above - mandatory, this node has
+- `--strategy=TestRunner=remote,local` (see
+  `.claude/skills/_shared/rocm-build-safety.md` - mandatory, this node has
   no GPU)
 - `--nocache_test_results` (force re-execution, don't trust the remote
   cache)
