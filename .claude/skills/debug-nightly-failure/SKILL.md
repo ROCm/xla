@@ -39,16 +39,12 @@ labeled line; read the values from there.
 
 ## IMPORTANT: scope and safety
 
-- **This skill itself runs on the bare `build-only-xla` host, not inside any
-  container.** A `rocmless` container named `rocmless-debug` is already
-  running as a sidecar (the workflow started it) for the ROCm/Bazel
-  toolchain - every `build_tools/rocm/run_xla_ci_build.sh`/plain `bazel`
-  command you run **must** be wrapped: `docker exec rocmless-debug
-  <command>`. Everything else - `git`, `gh`, reading/writing files (BUILD
-  files, gdb scripts, reading `bazel-testlogs` output) - runs directly on
-  the host; the workspace is bind-mounted into the container at the
-  identical path, so files created either way are visible on both sides
-  with no extra copying.
+- Read and follow `.claude/skills/_shared/rocm-build-safety.md` for every
+  build/test invocation in this skill (verifying an already-found fix in
+  Step 4, reproducing in Step 5, debugging in Step 6) - it covers the
+  rocmless container wrapping, the mandatory RBE strategy flag, narrowing
+  to a single target, the `rocm_rbe` EngFlow hostname override, and scratch
+  file cleanup.
 - **Steps 1-3 (triage and analysis, before any build) are hard-capped at 5
   minutes of wall-clock time** - budget roughly 1 minute each for Steps 1
   and 2, 2-3 minutes for Step 4. Building/testing afterward (Step 5+)
@@ -58,44 +54,6 @@ labeled line; read the values from there.
   Step 4 alone, that a build+test will complete and you'll still have time
   to post Step 7's report afterward. Default to going straight from Step 4
   to Step 7 with your best estimate.
-- This runner (`build-only-xla`) has no local GPU - it's a network-access
-  node, not a GPU node. Every Bazel/`run_xla_ci_build.sh` invocation you run,
-  anywhere (verifying an already-found fix in Step 4, reproducing in Step 5,
-  debugging in Step 6) **must** include `--strategy=TestRunner=remote,local`,
-  so GPU test actions execute on a remote RBE worker from the GPU pool
-  instead of trying (and failing) to run on this machine; `local` is kept
-  only as a fallback for actions that don't need a GPU. Omitting this flag
-  means your test actions will not run at all.
-- **Never build or test the full `//xla/...` sweep the original CI step
-  used.** Always replace that target list with just the single failing
-  target (or, for a test binary, `--test_filter=`/`--test_arg=
-  --gtest_filter=` narrowed to the one failing test case) - every bazel
-  invocation you run, anywhere in this skill, builds/tests exactly one
-  target, never the whole tree. This applies even when "reproducing the
-  exact command" in Step 3/4: match the flags verbatim, but always swap the
-  target list for the one target you're debugging.
-- **If the failing job used `--config=rocm_rbe`, keep using it, but override
-  the EngFlow hostname** to strip the `internal.` prefix - add these four
-  flags *after* `--config=rocm_rbe` on the command line (Bazel's
-  single-valued flags take the last occurrence, so these override just the
-  hostname and leave everything else `rocm_rbe` sets - certs, platform,
-  spawn strategy - untouched):
-  ```
-  --remote_cache="grpcs://actinolite.cluster.engflow.com"
-  --remote_executor="grpcs://actinolite.cluster.engflow.com"
-  --bes_backend="grpcs://actinolite.cluster.engflow.com"
-  --bes_results_url="https://actinolite.cluster.engflow.com/invocation/"
-  ```
-  `internal.actinolite.cluster.engflow.com` is not reachable from this debug
-  runner (confirmed: `Connection timed out:
-  internal.actinolite.cluster.engflow.com:443`, before running anything -
-  tells you nothing about the failure you're debugging); the same cluster
-  without the `internal.` prefix is. If the failing job used
-  `--config=rocm_rbe_dev` instead (Buildbarn), leave it alone - this
-  override only applies to `rocm_rbe`. See
-  `build_tools/rocm/rocm_xla.bazelrc` in `openxla/xla` for the full set of
-  flags each config defines, if you need to double check what else a
-  config touches.
 - Debug only this one job/step. Do not try to fix unrelated red steps you
   notice along the way.
 - Never `git push`, never create a branch, never open a PR, and **never
@@ -117,34 +75,16 @@ labeled line; read the values from there.
   (a "Possible fix" estimate or a "Not resolved" report) - don't let the
   run end with nothing reported at all. A concrete partial finding beats
   silence.
-- Clean up any scratch files before finishing - nothing from this debugging
-  session is meant to be committed. This includes `/tmp/gdb_*`, extra build
-  outputs, and - unlike `/tmp` - specifically `debug_tools/claude_scratch/`
-  (Step 6's run_under wrapper target), since that one lives inside the git
-  working tree: `rm -rf debug_tools/claude_scratch`.
 - Never claim a fix works without having re-run the originally-failing
   target and observed it pass.
 
 ## Step 1 — Check whether this was already analyzed
 
-Before anything else: the workflow itself already checks this once before
-dispatching you, but check again here too, in case of a race (two runs
-queuing the same signature close together) or a manual re-run landing you
-here anyway.
-
-```
-gh api --paginate repos/<CI_REPO>/issues/<ISSUE_NUMBER>/comments
-```
-
-Check whether any comment's `body` already **contains**, anywhere,
-`<!-- rocm-nightly-claude-debug:JOB_NAME / STEP_NAME -->` (substitute the
-literal `JOB_NAME`/`STEP_NAME` values you were given, ` / ` separator, no
-other change). If one does:
-- **Stop here - do not repeat the analysis, and make no GitHub writes at
-  all.** The full analysis is already sitting in that comment for anyone
-  to read; there's nothing to add.
-
-If the marker is absent from every comment, proceed to Step 2.
+Read and follow `.claude/skills/_shared/already-handled-check.md`, using
+marker `<!-- rocm-nightly-claude-debug:JOB_NAME / STEP_NAME -->`
+(substitute the literal `JOB_NAME`/`STEP_NAME` values you were given, ` / `
+separator, no other change). If the marker is absent from every comment,
+proceed to Step 2.
 
 ## Step 2 — Triage: categorize and label
 
@@ -340,86 +280,12 @@ of forcing an inconclusive debugging session.
 
 ## Step 6 (optional, rarely reached) — Debugging techniques
 
-**`--run_under`**: Bazel's `--run_under` flag accepts either a build-target
-label (this repo's own `//build_tools/rocm:parallel_gpu_execute` and
-`//build_tools/rocm:sanitizer_wrapper_parallel_gpu_execute`, which is what
-the nightly/sanitizer CI itself already runs tests under) **or a plain
-command/path string**, which Bazel prepends to the test binary's argv.
-
-With `--strategy=TestRunner=remote,local` in play, the test executes inside
-a remote RBE worker's sandbox, which contains only this action's declared
-Bazel inputs - **a loose script on this host's `/tmp` is not visible there**
-and `--run_under=/tmp/...` will silently do nothing useful remotely. Write
-any ad hoc wrapper as a real Bazel target instead, in a throwaway package
-inside the checkout - delete it before finishing, same as any other scratch
-file:
-
-```bash
-mkdir -p debug_tools/claude_scratch
-cat > debug_tools/claude_scratch/BUILD <<'EOF'
-sh_binary(
-    name = "gdb_wrapper",
-    srcs = ["gdb_wrapper.sh"],
-    data = ["gdb_commands.txt"],
-)
-EOF
-cat > debug_tools/claude_scratch/gdb_commands.txt <<'EOF'
-run
-bt full
-info registers
-quit
-EOF
-cat > debug_tools/claude_scratch/gdb_wrapper.sh <<'EOF'
-#!/usr/bin/env bash
-exec gdb -q -batch -x "$(dirname "$0")/gdb_commands.txt" --args "$@"
-EOF
-chmod +x debug_tools/claude_scratch/gdb_wrapper.sh
-```
-
-**Crash / assertion failure** - run under gdb and capture a backtrace. The
-`cat`/`chmod` steps above run directly on the host (bind-mounted into the
-container already); only the actual bazel invocation needs `docker exec`:
-
-```bash
-docker exec rocmless-debug \
-  build_tools/rocm/run_xla_ci_build.sh <...same flags as the failing step...> \
-  --strategy=TestRunner=remote,local \
-  --run_under=//debug_tools/claude_scratch:gdb_wrapper \
-  -- //path/to:failing_target
-```
-
-**Hang** (process never exits, so a plain `run`/`bt`/`quit` script never
-gets to run) - launch in the background and attach after a delay instead.
-Same BUILD target pattern as above, but with a different wrapper script:
-
-```bash
-cat > debug_tools/claude_scratch/gdb_wrapper.sh <<'EOF'
-#!/usr/bin/env bash
-"$@" &
-pid=$!
-sleep 60   # tune to when the hang is expected to have occurred
-gdb -p "$pid" -batch -ex 'thread apply all bt full' -ex 'kill' -ex 'quit'
-wait "$pid" 2>/dev/null
-EOF
-chmod +x debug_tools/claude_scratch/gdb_wrapper.sh
-# re-run the same `docker exec rocmless-debug build_tools/rocm/run_xla_ci_build.sh ...` command as above
-```
-
-**Narrowing where in the pipeline it diverges** - targeted VLOG
-instrumentation via `--test_env=TF_CPP_VMODULE="autotuner=2,config_assigner=2,
-config_runner=2,codegen_orchestrator=2,hipblaslt=2,triton=2,
-fission_backend=2"` (adjust the module list to the subsystem implicated by
-the error signature from Step 3), as explored in the scratch
-`build_debug.sh` for an autotuner/codegen hang.
-
-**GPU-codegen bugs** (wrong result, miscompiled kernel) - disassemble the
-generated kernel and look for structural issues (missing barriers, bad
-instruction scheduling):
-
-```bash
-find bazel-testlogs -name '*.hsaco' -path '*<failing_target>*'
-objdump -d <path-to.hsaco>
-```
+Read and follow `.claude/skills/_shared/debugging-techniques.md` (gdb
+crash/hang scripts via `--run_under`, VLOG instrumentation, `objdump`
+disassembly for GPU-codegen bugs) - pick the technique matching the error
+signature from Step 3. The VLOG module list is worth adjusting to whatever
+subsystem Step 3 implicated, as explored in the scratch `build_debug.sh`
+for an autotuner/codegen hang.
 
 ## Step 7 — Decide the outcome and post the final report
 
