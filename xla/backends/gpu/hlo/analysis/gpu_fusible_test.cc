@@ -17,6 +17,8 @@ limitations under the License.
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status_macros.h"
@@ -1919,6 +1921,58 @@ ENTRY main {
   EXPECT_EQ(
       ComputeLoopFusionConfig(small_input_analysis, small_input_root->shape()),
       1);
+}
+
+TEST_F(GpuFusibleTest,
+       ComputeLoopFusionConfigSkipsReduceUnrollForMinorDimensionReduce) {
+  // Each case has enough reduce input elements to saturate the device and
+  // enough output elements for an unroll factor of 4. Unrolling only helps if
+  // the reduced dimension is not the minor-most one in the operand layout.
+  struct TestCase {
+    se::DeviceDescription device_info;
+    int64_t rows;
+  };
+  std::vector<TestCase> test_cases = {
+      {TestGpuDeviceInfo::H100SXMDeviceInfo(), 131072},
+      {TestGpuDeviceInfo::B200SXMDeviceInfo(), 131072},
+      {TestGpuDeviceInfo::AMDMI300DeviceInfo(), 524288},
+      {TestGpuDeviceInfo::AMDMI350DeviceInfo(), 262144},
+      {TestGpuDeviceInfo::AMDRX7900DeviceInfo(), 131072},
+  };
+  for (const TestCase& test_case : test_cases) {
+    SCOPED_TRACE(test_case.device_info.name());
+    for (const auto& [layout, expected_unroll_factor] :
+         std::vector<std::pair<std::string, int>>{{"{1,0}", 1},
+                                                  {"{0,1}", 4}}) {
+      std::string hlo = absl::StrCat(R"(
+HloModule m
+
+add {
+  p0 = f32[] parameter(0)
+  p1 = f32[] parameter(1)
+  ROOT sum = f32[] add(p0, p1)
+}
+
+ENTRY main {
+  p0 = f32[)",
+                                     test_case.rows, ",4]", layout,
+                                     R"( parameter(0)
+  zero = f32[] constant(0)
+  ROOT res = f32[)",
+                                     test_case.rows,
+                                     R"(]{0} reduce(p0, zero), dimensions={1}, to_apply=add
+})");
+      ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                           ParseAndReturnVerifiedModule(hlo));
+      const HloInstruction* root =
+          module->entry_computation()->root_instruction();
+      HloFusionAnalysis analysis =
+          HloFusionAnalysis::Create(*root, test_case.device_info);
+      EXPECT_EQ(ComputeLoopFusionConfig(analysis, root->shape()),
+                expected_unroll_factor)
+          << "operand layout " << layout;
+    }
+  }
 }
 
 TEST_F(GpuFusibleTest, GetMaxReduceInputElements) {
