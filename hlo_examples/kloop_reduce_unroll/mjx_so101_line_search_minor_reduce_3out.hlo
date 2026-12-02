@@ -1,0 +1,155 @@
+HloModule mjx_so101_line_search_minor_reduce_3out
+
+// Extracted from fusion %loop_reduce_fusion.1 (calls %fused_reduce.2).
+
+%region_40.72.clone.74 (scatter-add.491: f32[], scatter-add.492: f32[]) -> f32[] {
+  %scatter-add.491 = f32[] parameter(0)
+  %scatter-add.492 = f32[] parameter(1)
+  ROOT %scatter-add.493.0 = f32[] add(%scatter-add.491, %scatter-add.492)
+}
+
+%region_40.72.clone.76 (scatter-add.497: f32[], scatter-add.498: f32[]) -> f32[] {
+  %scatter-add.497 = f32[] parameter(0)
+  %scatter-add.498 = f32[] parameter(1)
+  ROOT %scatter-add.499.0 = f32[] add(%scatter-add.497, %scatter-add.498)
+}
+
+%region_40.72.clone.75 (scatter-add.494: f32[], scatter-add.495: f32[]) -> f32[] {
+  %scatter-add.494 = f32[] parameter(0)
+  %scatter-add.495 = f32[] parameter(1)
+  ROOT %scatter-add.496.0 = f32[] add(%scatter-add.494, %scatter-add.495)
+}
+
+%fused_reduce.2 (param_0.502: f32[4096,12,3], param_1.660: pred[4096,12], param_2.479: pred[4096,12], param_3.335: f32[4096,12], param_4.320: f32[12], param_5.235: f32[12], param_6.240: pred[12], param_7.179: f32[4096,12], param_8.165: f32[4096], param_9.168: f32[4096,12], param_10.3312: f32[4096], param_11.1966: pred[4096,12], param_12.1929: pred[4096,12], param_13.1327: f32[4096], param_14.1239: pred[4096,12], param_15.1175: pred[4096,12]) -> (f32[4096,3], f32[4096,3], f32[4096,3]) {
+  %param_2.479 = pred[4096,12]{1,0} parameter(2)
+  %param_1.660 = pred[4096,12]{1,0} parameter(1)
+  %or.89.3 = pred[4096,12]{1,0} or(%param_2.479, %param_1.660)
+  %param_6.240 = pred[12]{0} parameter(6)
+  %broadcast.3970.9 = pred[4096,12]{1,0} broadcast(%param_6.240), dimensions={1}
+  %and.736.3 = pred[4096,12]{1,0} and(%or.89.3, %broadcast.3970.9)
+  %broadcast.4150.1 = pred[4096,3,12]{2,1,0} broadcast(%and.736.3), dimensions={0,2}
+  %convert_element_type.55.1 = f32[4096,12]{1,0} convert(%param_2.479)
+  %broadcast.3971.3 = f32[4096,3,12]{2,1,0} broadcast(%convert_element_type.55.1), dimensions={0,2}
+  %param_5.235 = f32[12]{0} parameter(5)
+  %broadcast_in_dim.1187.38 = f32[4096,12]{1,0} broadcast(%param_5.235), dimensions={1}
+  %constant_6615_1 = f32[] constant(1)
+  %broadcast.3959.23 = f32[4096,12]{1,0} broadcast(%constant_6615_1), dimensions={}
+  %param_9.168 = f32[4096,12]{1,0} parameter(9)
+  %constant_6616_6 = f32[] constant(0)
+  %broadcast.3960.63 = f32[4096,12]{1,0} broadcast(%constant_6616_6), dimensions={}
+  %eq.458.25 = pred[4096,12]{1,0} compare(%param_9.168, %broadcast.3960.63), direction=EQ
+  %constant_6617_1 = f32[] constant(1e-15)
+  %broadcast.3961.23 = f32[4096,12]{1,0} broadcast(%constant_6617_1), dimensions={}
+  %select.217.29 = f32[4096,12]{1,0} select(%eq.458.25, %broadcast.3961.23, %broadcast.3960.63)
+  %add.1852.27 = f32[4096,12]{1,0} add(%param_9.168, %select.217.29)
+  %div.42.25 = f32[4096,12]{1,0} divide(%broadcast.3959.23, %add.1852.27)
+  %mul.4294.23 = f32[4096,12]{1,0} multiply(%div.42.25, %broadcast_in_dim.1187.38)
+  %constant_6618_2 = f32[] constant(-0.5)
+  %broadcast.3962.11 = f32[4096,12]{1,0} broadcast(%constant_6618_2), dimensions={}
+  %mul.4295.11 = f32[4096,12]{1,0} multiply(%mul.4294.23, %broadcast.3962.11)
+  %param_7.179 = f32[4096,12]{1,0} parameter(7)
+  %sub.877.7 = f32[4096,12]{1,0} subtract(%mul.4295.11, %param_7.179)
+  %mul.4296.7 = f32[4096,12]{1,0} multiply(%broadcast_in_dim.1187.38, %sub.877.7)
+  %bitcast.1842 = f32[4096,1,12]{2,1,0} bitcast(%mul.4296.7)
+  %param_4.320 = f32[12]{0} parameter(4)
+  %broadcast.3969.7 = f32[4096,12]{1,0} broadcast(%param_4.320), dimensions={1}
+  %param_3.335 = f32[4096,12]{1,0} parameter(3)
+  %mul.4297.7 = f32[4096,12]{1,0} multiply(%broadcast.3969.7, %param_3.335)
+  %bitcast.1.5 = f32[4096,1,12]{2,1,0} bitcast(%mul.4297.7)
+  %broadcast.3963.2 = f32[4096,1,12]{2,1,0} broadcast(%constant_6616_6), dimensions={}
+  %concatenate.477.5 = f32[4096,3,12]{2,1,0} concatenate(%bitcast.1842, %bitcast.1.5, %broadcast.3963.2), dimensions={1}
+  %mul.4325.3 = f32[4096,3,12]{2,1,0} multiply(%broadcast.3971.3, %concatenate.477.5)
+  %convert_element_type.56.1 = f32[4096,12]{1,0} convert(%param_1.660)
+  %broadcast.3972.3 = f32[4096,3,12]{2,1,0} broadcast(%convert_element_type.56.1), dimensions={0,2}
+  %add.1853.7 = f32[4096,12]{1,0} add(%mul.4295.11, %param_7.179)
+  %mul.4298.7 = f32[4096,12]{1,0} multiply(%broadcast_in_dim.1187.38, %add.1853.7)
+  %bitcast.2.5 = f32[4096,1,12]{2,1,0} bitcast(%mul.4298.7)
+  %mul.4299.7 = f32[4096,12]{1,0} multiply(%broadcast_in_dim.1187.38, %param_3.335)
+  %bitcast.3.5 = f32[4096,1,12]{2,1,0} bitcast(%mul.4299.7)
+  %concatenate.478.5 = f32[4096,3,12]{2,1,0} concatenate(%bitcast.2.5, %bitcast.3.5, %broadcast.3963.2), dimensions={1}
+  %mul.4326.3 = f32[4096,3,12]{2,1,0} multiply(%broadcast.3972.3, %concatenate.478.5)
+  %add.1873.1 = f32[4096,3,12]{2,1,0} add(%mul.4325.3, %mul.4326.3)
+  %param_0.502 = f32[4096,12,3]{1,2,0} parameter(0)
+  %bitcast.452.15 = f32[4096,3,12]{2,1,0} bitcast(%param_0.502)
+  %select.230.5 = f32[4096,3,12]{2,1,0} select(%broadcast.4150.1, %add.1873.1, %bitcast.452.15)
+  %param_8.165 = f32[4096]{0} parameter(8)
+  %mul.4292.7 = f32[4096,12]{1,0} broadcast(%param_8.165), dimensions={0}
+  %mul.4293.7 = f32[4096,12]{1,0} multiply(%mul.4292.7, %param_3.335)
+  %add.1851.7 = f32[4096,12]{1,0} add(%param_7.179, %mul.4293.7)
+  %lt.886.3 = pred[4096,12]{1,0} compare(%add.1851.7, %broadcast.3960.63), direction=LT
+  %constant_6619_2 = pred[] constant(true)
+  %broadcast.4151.1 = pred[4096,6]{1,0} broadcast(%constant_6619_2), dimensions={}
+  %constant_6623_2 = s32[] constant(0)
+  %dynamic-update-slice.163.1 = pred[4096,12]{1,0} dynamic-update-slice(%lt.886.3, %broadcast.4151.1, %constant_6623_2, %constant_6623_2)
+  %convert.13.1 = f32[4096,12]{1,0} convert(%dynamic-update-slice.163.1)
+  %broadcast.4152.1 = f32[4096,3,12]{2,1,0} broadcast(%convert.13.1), dimensions={0,2}
+  %multiply.244.3 = f32[4096,3,12]{2,1,0} multiply(%select.230.5, %broadcast.4152.1)
+  %reduce_sum.48.1 = f32[4096,3]{1,0} reduce(%multiply.244.3, %constant_6616_6), dimensions={2}, to_apply=%region_40.72.clone.74
+  %param_12.1929 = pred[4096,12]{1,0} parameter(12)
+  %param_11.1966 = pred[4096,12]{1,0} parameter(11)
+  %or.91.3.clone.1 = pred[4096,12]{1,0} or(%param_12.1929, %param_11.1966)
+  %and.738.3.clone.1 = pred[4096,12]{1,0} and(%or.91.3.clone.1, %broadcast.3970.9)
+  %broadcast.4155.1.clone.1 = pred[4096,3,12]{2,1,0} broadcast(%and.738.3.clone.1), dimensions={0,2}
+  %convert_element_type.59.1.clone.1 = f32[4096,12]{1,0} convert(%param_12.1929)
+  %broadcast.3975.3.clone.1 = f32[4096,3,12]{2,1,0} broadcast(%convert_element_type.59.1.clone.1), dimensions={0,2}
+  %mul.4329.3.clone.1 = f32[4096,3,12]{2,1,0} multiply(%broadcast.3975.3.clone.1, %concatenate.477.5)
+  %convert_element_type.76.1.clone.1 = f32[4096,12]{1,0} convert(%param_11.1966)
+  %broadcast.3976.3.clone.1 = f32[4096,3,12]{2,1,0} broadcast(%convert_element_type.76.1.clone.1), dimensions={0,2}
+  %mul.4330.3.clone.1 = f32[4096,3,12]{2,1,0} multiply(%broadcast.3976.3.clone.1, %concatenate.478.5)
+  %add.1875.1.clone.1 = f32[4096,3,12]{2,1,0} add(%mul.4329.3.clone.1, %mul.4330.3.clone.1)
+  %select.232.5.clone.1 = f32[4096,3,12]{2,1,0} select(%broadcast.4155.1.clone.1, %add.1875.1.clone.1, %bitcast.452.15)
+  %param_10.3312 = f32[4096]{0} parameter(10)
+  %mul.4311.7.clone.1 = f32[4096,12]{1,0} broadcast(%param_10.3312), dimensions={0}
+  %mul.4312.7.clone.1 = f32[4096,12]{1,0} multiply(%mul.4311.7.clone.1, %param_3.335)
+  %add.1860.7.clone.1 = f32[4096,12]{1,0} add(%param_7.179, %mul.4312.7.clone.1)
+  %lt.892.3.clone.1 = pred[4096,12]{1,0} compare(%add.1860.7.clone.1, %broadcast.3960.63), direction=LT
+  %dynamic-update-slice.165.1.clone.1 = pred[4096,12]{1,0} dynamic-update-slice(%lt.892.3.clone.1, %broadcast.4151.1, %constant_6623_2, %constant_6623_2)
+  %convert.15.1.clone.1 = f32[4096,12]{1,0} convert(%dynamic-update-slice.165.1.clone.1)
+  %broadcast.4156.1.clone.1 = f32[4096,3,12]{2,1,0} broadcast(%convert.15.1.clone.1), dimensions={0,2}
+  %multiply.246.3.clone.1 = f32[4096,3,12]{2,1,0} multiply(%select.232.5.clone.1, %broadcast.4156.1.clone.1)
+  %reduce_sum.50.1.clone.1 = f32[4096,3]{1,0} reduce(%multiply.246.3.clone.1, %constant_6616_6), dimensions={2}, to_apply=%region_40.72.clone.76
+  %param_15.1175 = pred[4096,12]{1,0} parameter(15)
+  %param_14.1239 = pred[4096,12]{1,0} parameter(14)
+  %or.90.3.clone.1 = pred[4096,12]{1,0} or(%param_15.1175, %param_14.1239)
+  %and.737.3.clone.1 = pred[4096,12]{1,0} and(%or.90.3.clone.1, %broadcast.3970.9)
+  %broadcast.4153.1.clone.1 = pred[4096,3,12]{2,1,0} broadcast(%and.737.3.clone.1), dimensions={0,2}
+  %convert_element_type.57.1.clone.1 = f32[4096,12]{1,0} convert(%param_15.1175)
+  %broadcast.3973.3.clone.1 = f32[4096,3,12]{2,1,0} broadcast(%convert_element_type.57.1.clone.1), dimensions={0,2}
+  %mul.4327.3.clone.1 = f32[4096,3,12]{2,1,0} multiply(%broadcast.3973.3.clone.1, %concatenate.477.5)
+  %convert_element_type.58.1.clone.1 = f32[4096,12]{1,0} convert(%param_14.1239)
+  %broadcast.3974.3.clone.1 = f32[4096,3,12]{2,1,0} broadcast(%convert_element_type.58.1.clone.1), dimensions={0,2}
+  %mul.4328.3.clone.1 = f32[4096,3,12]{2,1,0} multiply(%broadcast.3974.3.clone.1, %concatenate.478.5)
+  %add.1874.1.clone.1 = f32[4096,3,12]{2,1,0} add(%mul.4327.3.clone.1, %mul.4328.3.clone.1)
+  %select.231.5.clone.1 = f32[4096,3,12]{2,1,0} select(%broadcast.4153.1.clone.1, %add.1874.1.clone.1, %bitcast.452.15)
+  %param_13.1327 = f32[4096]{0} parameter(13)
+  %mul.4305.7.clone.1 = f32[4096,12]{1,0} broadcast(%param_13.1327), dimensions={0}
+  %mul.4306.7.clone.1 = f32[4096,12]{1,0} multiply(%mul.4305.7.clone.1, %param_3.335)
+  %add.1857.7.clone.1 = f32[4096,12]{1,0} add(%param_7.179, %mul.4306.7.clone.1)
+  %lt.889.3.clone.1 = pred[4096,12]{1,0} compare(%add.1857.7.clone.1, %broadcast.3960.63), direction=LT
+  %dynamic-update-slice.164.1.clone.1 = pred[4096,12]{1,0} dynamic-update-slice(%lt.889.3.clone.1, %broadcast.4151.1, %constant_6623_2, %constant_6623_2)
+  %convert.14.1.clone.1 = f32[4096,12]{1,0} convert(%dynamic-update-slice.164.1.clone.1)
+  %broadcast.4154.1.clone.1 = f32[4096,3,12]{2,1,0} broadcast(%convert.14.1.clone.1), dimensions={0,2}
+  %multiply.245.3.clone.1 = f32[4096,3,12]{2,1,0} multiply(%select.231.5.clone.1, %broadcast.4154.1.clone.1)
+  %reduce_sum.49.1.clone.1 = f32[4096,3]{1,0} reduce(%multiply.245.3.clone.1, %constant_6616_6), dimensions={2}, to_apply=%region_40.72.clone.75
+  ROOT %tuple.690 = (f32[4096,3]{1,0}, f32[4096,3]{1,0}, f32[4096,3]{1,0}) tuple(%reduce_sum.48.1, %reduce_sum.50.1.clone.1, %reduce_sum.49.1.clone.1)
+}
+
+ENTRY %main {
+  %p0 = f32[4096,12,3]{1,2,0} parameter(0)
+  %p1 = pred[4096,12]{1,0} parameter(1)
+  %p2 = pred[4096,12]{1,0} parameter(2)
+  %p3 = f32[4096,12]{1,0} parameter(3)
+  %p4 = f32[12]{0} parameter(4)
+  %p5 = f32[12]{0} parameter(5)
+  %p6 = pred[12]{0} parameter(6)
+  %p7 = f32[4096,12]{1,0} parameter(7)
+  %p8 = f32[4096]{0} parameter(8)
+  %p9 = f32[4096,12]{1,0} parameter(9)
+  %p10 = f32[4096]{0} parameter(10)
+  %p11 = pred[4096,12]{1,0} parameter(11)
+  %p12 = pred[4096,12]{1,0} parameter(12)
+  %p13 = f32[4096]{0} parameter(13)
+  %p14 = pred[4096,12]{1,0} parameter(14)
+  %p15 = pred[4096,12]{1,0} parameter(15)
+  ROOT %loop_reduce_fusion.1 = (f32[4096,3]{1,0}, f32[4096,3]{1,0}, f32[4096,3]{1,0}) fusion(%p0, %p1, %p2, %p3, %p4, %p5, %p6, %p7, %p8, %p9, %p10, %p11, %p12, %p13, %p14, %p15), kind=kLoop, calls=%fused_reduce.2
+}

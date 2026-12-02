@@ -1,0 +1,34 @@
+HloModule minor_reduce_heavy_3out_f32_4096x3x12
+
+// Extracted from fusion %loop_multiply_fusion.122 (calls %fused_multiply.122).
+
+%region_0.1.clone.63 (reduce_sum.330: f32[], reduce_sum.331: f32[]) -> f32[] {
+  %reduce_sum.330 = f32[] parameter(0)
+  %reduce_sum.331 = f32[] parameter(1)
+  ROOT %reduce_sum.335.0 = f32[] add(%reduce_sum.330, %reduce_sum.331)
+}
+
+%fused_multiply.122 (param_0.4446: f32[4096,3,12], param_1.5868: f32[4096,3]) -> f32[4096,3] {
+  %param_0.4446 = f32[4096,3,12]{2,1,0} parameter(0)
+  %param_1.5868 = f32[4096,3]{1,0} parameter(1)
+  %mul.1031.18 = f32[4096,3,12]{2,1,0} broadcast(%param_1.5868), dimensions={0,1}
+  %mul.1032.9 = f32[4096,3,12]{2,1,0} multiply(%param_0.4446, %mul.1031.18)
+  %tanh.193.7 = f32[4096,3,12]{2,1,0} tanh(%mul.1032.9)
+  %neg.193.257 = f32[4096,3,12]{2,1,0} negate(%param_0.4446)
+  %exp.193.257 = f32[4096,3,12]{2,1,0} exponential(%neg.193.257)
+  %mul.1033.5 = f32[4096,3,12]{2,1,0} multiply(%tanh.193.7, %exp.193.257)
+  %add.1033.9 = f32[4096,3,12]{2,1,0} add(%param_0.4446, %mul.1031.18)
+  %sin.193.7 = f32[4096,3,12]{2,1,0} sine(%add.1033.9)
+  %add.1034.5 = f32[4096,3,12]{2,1,0} add(%mul.1033.5, %sin.193.7)
+  %constant_7_65 = f32[] constant(0)
+  %reduce_sum.1345.3 = f32[4096,3]{1,0} reduce(%add.1034.5, %constant_7_65), dimensions={2}, to_apply=%region_0.1.clone.63
+  %constant_68_2 = f32[] constant(0.0416666679)
+  %broadcast.67.1 = f32[4096,3]{1,0} broadcast(%constant_68_2), dimensions={}
+  ROOT %multiply.64.1 = f32[4096,3]{1,0} multiply(%reduce_sum.1345.3, %broadcast.67.1)
+}
+
+ENTRY %main {
+  %p0 = f32[4096,3,12]{2,1,0} parameter(0)
+  %p1 = f32[4096,3]{1,0} parameter(1)
+  ROOT %loop_multiply_fusion.122 = f32[4096,3]{1,0} fusion(%p0, %p1), kind=kLoop, calls=%fused_multiply.122
+}
