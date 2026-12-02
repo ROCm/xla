@@ -2119,9 +2119,9 @@ ENTRY test {
       )");
 }
 
-TEST_F(CublasLtGemmRewriteTest, ApproxGeluActivationWithAuxBF16Rocm) {
-  if (!IsRocm()) {
-    GTEST_SKIP() << "hipBLASLt-specific bf16 coverage";
+TEST_F(CublasLtGemmRewriteTest, ApproxGeluActivationWithAuxBF16) {
+  if (IsSycl()) {
+    GTEST_SKIP() << "TODO: BIAS_GELU_AUX epilogue not yet supported on SYCL";
   }
   const char* hlo_text = R"(
 HloModule test
@@ -2152,13 +2152,15 @@ ENTRY test {
 
 )";
 
-  GemmRewriterOptions options;
-  GemmRewriter pass(Capability(), GetToolkitVersion(), options);
-  RunAndFilecheckHloRewrite(hlo_text, std::move(pass),
-                            R"(
+  // Run end to end so that the bf16 GELU_AUX matmul (output and aux output) is
+  // actually executed and compared against the reference. The tolerance is
+  // loose enough for bf16 rounding differences between the fused epilogue
+  // (computed in f32) and the reference (rounded after every op).
+  EXPECT_TRUE(RunAndCompare(hlo_text, ErrorSpec{2e-2, 2e-2}));
+  MatchOptimizedHlo(hlo_text,
+                    R"(
 ; CHECK:         custom_call_target="__cublas$lt$matmul"
 ; CHECK:         "epilogue":"GELU_AUX"
-; CHECK-NOT:     tanh(
       )");
 }
 

@@ -311,6 +311,20 @@ static absl::StatusOr<hipblasLtEpilogue_t> AsHipblasLtEpilogue(
   }
 }
 
+// Returns true if the epilogue writes an auxiliary output (the pre-activation
+// values), i.e. it carries the "with aux" flag.
+static bool IsAuxEpilogue(gpu::BlasLt::Epilogue epilogue) {
+  switch (epilogue) {
+    case gpu::BlasLt::Epilogue::kGELUWithAux:
+    case gpu::BlasLt::Epilogue::kBiasThenGELUWithAux:
+    case gpu::BlasLt::Epilogue::kSILUWithAux:
+    case gpu::BlasLt::Epilogue::kBiasThenSILUWithAux:
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
 
 absl::Status BlasLt::Init() {
@@ -367,8 +381,7 @@ absl::Status BlasLt::Init() {
 
   int32_t bias_flag =
       static_cast<int32_t>(epilogue) & static_cast<int32_t>(Epilogue::kBias);
-  bool aux_epilogue = epilogue == Epilogue::kGELUWithAux ||
-                      epilogue == Epilogue::kBiasThenGELUWithAux;
+  const bool aux_epilogue = IsAuxEpilogue(epilogue);
   // Wrap hipblas handle immediately, so it is cleaned up if an error occurs.
   BlasLt::MatmulDesc desc(hip_desc, hip_compute_type, hip_scale_type,
                           bias_flag != 0, aux_epilogue, scale_mode);
