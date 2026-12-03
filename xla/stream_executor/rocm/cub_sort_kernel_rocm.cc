@@ -31,6 +31,7 @@ limitations under the License.
 #include "xla/ffi/ffi_api.h"  // IWYU pragma: keep
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/cublas_cudnn.h"
+#include "xla/stream_executor/rocm/rocm_status.h"
 #include "xla/xla_data.pb.h"
 
 namespace stream_executor {
@@ -39,17 +40,16 @@ namespace {
 
 namespace ffi = ::xla::ffi;
 
-using SortKeysFn = absl::Status (*)(void* d_temp_storage, size_t& temp_bytes,
-                                    const void* d_keys_in, void* d_keys_out,
-                                    size_t num_items, bool descending,
-                                    size_t batch_size, hipStream_t stream);
+using SortKeysFn = hipError_t (*)(void* d_temp_storage, size_t& temp_bytes,
+                                  const void* d_keys_in, void* d_keys_out,
+                                  size_t num_items, bool descending,
+                                  size_t batch_size, hipStream_t stream);
 
-using SortPairsFn = absl::Status (*)(void* d_temp_storage, size_t& temp_bytes,
-                                     const void* d_keys_in, void* d_keys_out,
-                                     const void* d_values_in,
-                                     void* d_values_out, size_t num_items,
-                                     bool descending, size_t batch_size,
-                                     hipStream_t stream);
+using SortPairsFn = hipError_t (*)(void* d_temp_storage, size_t& temp_bytes,
+                                   const void* d_keys_in, void* d_keys_out,
+                                   const void* d_values_in, void* d_values_out,
+                                   size_t num_items, bool descending,
+                                   size_t batch_size, hipStream_t stream);
 
 absl::StatusOr<SortKeysFn> GetSortKeysFn(xla::PrimitiveType key_type) {
   switch (key_type) {
@@ -158,16 +158,18 @@ int64_t AddLegacyOffsetsSize(size_t temp_bytes, int64_t batch_size) {
 absl::StatusOr<int64_t> ComputeScratchSize(SortKeysFn fn, int64_t num_items,
                                            int64_t batch_size) {
   size_t temp_bytes = 0;
-  ABSL_RETURN_IF_ERROR(fn(nullptr, temp_bytes, nullptr, nullptr, num_items,
-                          false, batch_size, nullptr));
+  ABSL_RETURN_IF_ERROR(
+      gpu::ToStatus(fn(nullptr, temp_bytes, nullptr, nullptr, num_items, false,
+                       batch_size, nullptr)));
   return AddLegacyOffsetsSize(temp_bytes, batch_size);
 }
 
 absl::StatusOr<int64_t> ComputeScratchSize(SortPairsFn fn, int64_t num_items,
                                            int64_t batch_size) {
   size_t temp_bytes = 0;
-  ABSL_RETURN_IF_ERROR(fn(nullptr, temp_bytes, nullptr, nullptr, nullptr,
-                          nullptr, num_items, false, batch_size, nullptr));
+  ABSL_RETURN_IF_ERROR(
+      gpu::ToStatus(fn(nullptr, temp_bytes, nullptr, nullptr, nullptr, nullptr,
+                       num_items, false, batch_size, nullptr)));
   return AddLegacyOffsetsSize(temp_bytes, batch_size);
 }
 
@@ -201,9 +203,9 @@ absl::Status CubSortKeysExecute(
   ABSL_ASSIGN_OR_RETURN(auto fn, GetSortKeysFn(d_keys_in.element_type()));
   size_t num_items = d_keys_in.element_count();
   size_t temp_bytes = d_temp_storage->size_bytes();
-  return fn(d_temp_storage->untyped_data(), temp_bytes,
-            d_keys_in.untyped_data(), d_keys_out->untyped_data(), num_items,
-            descending, batch_size, stream);
+  return gpu::ToStatus(fn(d_temp_storage->untyped_data(), temp_bytes,
+                          d_keys_in.untyped_data(), d_keys_out->untyped_data(),
+                          num_items, descending, batch_size, stream));
 }
 
 absl::Status CubSortDummyExecuteFfiHandler() {
@@ -287,10 +289,10 @@ absl::Status CubSortPairsExecute(
                    xla::primitive_util::BitWidth(d_values_in.element_type())));
   size_t num_items = d_keys_in.element_count();
   size_t temp_bytes = d_temp_storage->size_bytes();
-  return fn(d_temp_storage->untyped_data(), temp_bytes,
-            d_keys_in.untyped_data(), d_keys_out->untyped_data(),
-            d_values_in.untyped_data(), d_values_out->untyped_data(), num_items,
-            descending, batch_size, stream);
+  return gpu::ToStatus(fn(
+      d_temp_storage->untyped_data(), temp_bytes, d_keys_in.untyped_data(),
+      d_keys_out->untyped_data(), d_values_in.untyped_data(),
+      d_values_out->untyped_data(), num_items, descending, batch_size, stream));
 }
 
 XLA_FFI_DEFINE_HANDLER(kCubSortPairsInstantiate, CubSortPairsInstantiate,

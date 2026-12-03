@@ -32,6 +32,7 @@ limitations under the License.
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/platform_manager.h"
+#include "xla/stream_executor/rocm/rocm_status.h"
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 
@@ -85,13 +86,14 @@ class CubSortKernelRocmTest : public ::testing::Test {
 
     size_t temp_bytes = 0;
     if (with_values) {
-      ASSERT_THAT((CubSortPairs<float, uint32_t>(
+      ASSERT_THAT((stream_executor::gpu::ToStatus(CubSortPairs<float, uint32_t>(
                       nullptr, temp_bytes, nullptr, nullptr, nullptr, nullptr,
-                      n, descending, batch_size, nullptr)),
+                      n, descending, batch_size, nullptr))),
                   IsOk());
     } else {
-      ASSERT_THAT(CubSortKeys<float>(nullptr, temp_bytes, nullptr, nullptr, n,
-                                     descending, batch_size, nullptr),
+      ASSERT_THAT(stream_executor::gpu::ToStatus(
+                      CubSortKeys<float>(nullptr, temp_bytes, nullptr, nullptr,
+                                         n, descending, batch_size, nullptr)),
                   IsOk());
     }
 
@@ -117,16 +119,17 @@ class CubSortKernelRocmTest : public ::testing::Test {
 
     if (with_values) {
       ASSERT_THAT(
-          (CubSortPairs<float, uint32_t>(
+          (stream_executor::gpu::ToStatus(CubSortPairs<float, uint32_t>(
               d_temp.opaque(), temp_bytes, d_keys_in.opaque(),
               d_keys_out.opaque(), d_values_in.opaque(), d_values_out.opaque(),
-              n, descending, batch_size, hip_stream())),
+              n, descending, batch_size, hip_stream()))),
           IsOk());
     } else {
-      ASSERT_THAT(CubSortKeys<float>(d_temp.opaque(), temp_bytes,
-                                     d_keys_in.opaque(), d_keys_out.opaque(), n,
-                                     descending, batch_size, hip_stream()),
-                  IsOk());
+      ASSERT_THAT(
+          stream_executor::gpu::ToStatus(CubSortKeys<float>(
+              d_temp.opaque(), temp_bytes, d_keys_in.opaque(),
+              d_keys_out.opaque(), n, descending, batch_size, hip_stream())),
+          IsOk());
     }
 
     std::vector<float> out_keys(n);
