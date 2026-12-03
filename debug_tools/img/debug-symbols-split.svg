@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="830" viewBox="0 0 1024 830" role="img" aria-labelledby="title desc">
+  <title id="title">Splitting a JAX/XLA/TF library into a stripped library and a debug file</title>
+  <desc id="desc">An optimized JAX/XLA/TF shared library with debug information is extracted and stripped into two files: the library with only its runtime sections plus a build ID and debuglink, which production nodes run from stripped wheels and images, and a .debug file with the debug information and the matching build ID, which goes to the symbol store.</desc>
+  <style>
+    text { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .heading { font-size: 20px; font-weight: 600; }
+    .label { font-size: 20px; }
+    .caption { font-size: 16px; fill: #6b7280; }
+    .small { font-size: 15px; }
+  </style>
+
+  <rect x="1" y="1" width="1022" height="828" rx="16" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+
+  <text x="512" y="48" text-anchor="middle" class="heading">Original compiled JAX/XLA/TF library</text>
+  <text x="512" y="80" text-anchor="middle" class="caption">e.g. xla_rocm_plugin.so or libtensorflow_cc.so.2, optimized with debug information</text>
+  <rect x="24" y="104" width="976" height="226" rx="12" fill="none" stroke="#e5e7eb" stroke-width="1.5"/>
+  <rect x="36" y="116" width="952" height="98" rx="8" fill="#e8eefc"/>
+  <text x="512" y="156" text-anchor="middle" class="heading">Runtime sections</text>
+  <text x="512" y="188" text-anchor="middle" class="caption">.text, .data, .rodata, .bss, etc.</text>
+  <rect x="36" y="220" width="952" height="98" rx="8" fill="#fbeee3"/>
+  <text x="512" y="260" text-anchor="middle" class="heading">Debug information</text>
+  <text x="512" y="292" text-anchor="middle" class="caption">.debug_info, .debug_line, .debug_str, etc.</text>
+
+  <g fill="none" stroke="#4b5563" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M512 344 V362 M507 356 L512 362 L517 356"/>
+    <path d="M512 410 V422 M264 422 H760 M264 422 V446 M760 422 V446 M258 439 L264 446 L270 439 M754 439 L760 446 L766 439"/>
+  </g>
+  <text x="512" y="394" text-anchor="middle" class="heading">Extract and strip</text>
+
+  <rect x="24" y="458" width="480" height="348" rx="12" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+  <text x="40" y="494" class="heading">JAX/XLA/TF .so</text>
+  <rect x="36" y="512" width="456" height="68" rx="8" fill="#e8eefc"/>
+  <text x="264" y="553" text-anchor="middle" class="label">Runtime sections</text>
+  <rect x="36" y="590" width="456" height="44" rx="8" fill="#f3f4f6"/>
+  <text x="264" y="617" text-anchor="middle" class="small">Build ID + debuglink</text>
+  <line x1="36" y1="656" x2="492" y2="656" stroke="#e5e7eb" stroke-width="1.5"/>
+  <g transform="translate(264 694)" fill="none" stroke="#1f2328" stroke-width="2" stroke-linecap="round">
+    <rect x="-14" y="-14" width="28" height="12" rx="3"/>
+    <rect x="-14" y="2" width="28" height="12" rx="3"/>
+    <line x1="-8" y1="-8" x2="-6" y2="-8"/>
+    <line x1="-8" y1="8" x2="-6" y2="8"/>
+  </g>
+  <text x="264" y="750" text-anchor="middle" class="heading">Production nodes</text>
+  <text x="264" y="782" text-anchor="middle" class="caption">Stripped wheels and images</text>
+
+  <rect x="520" y="458" width="480" height="348" rx="12" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+  <text x="536" y="494" class="heading">JAX/XLA/TF .so.debug</text>
+  <rect x="532" y="512" width="456" height="68" rx="8" fill="#fbeee3"/>
+  <text x="760" y="553" text-anchor="middle" class="label">Debug information</text>
+  <rect x="532" y="590" width="456" height="44" rx="8" fill="#f3f4f6"/>
+  <text x="760" y="617" text-anchor="middle" class="small">Matching build ID</text>
+  <line x1="532" y1="656" x2="988" y2="656" stroke="#e5e7eb" stroke-width="1.5"/>
+  <g transform="translate(760 694)" fill="none" stroke="#1f2328" stroke-width="2">
+    <ellipse cx="0" cy="-10" rx="10" ry="4"/>
+    <path d="M-10 -10 V10 A10 4 0 0 0 10 10 V-10"/>
+    <path d="M-10 0 A10 4 0 0 0 10 0"/>
+  </g>
+  <text x="760" y="750" text-anchor="middle" class="heading">Symbol store</text>
+  <text x="760" y="782" text-anchor="middle" class="caption">symbols/.build-id/</text>
+</svg>
