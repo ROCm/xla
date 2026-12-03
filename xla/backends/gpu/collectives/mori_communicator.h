@@ -208,10 +208,12 @@ class MoriCommunicator : public GpuCommunicator {
   std::string ToString() const final;
 
  private:
-  // Runs `launch` with is_async = is_async_, except inside a group: there an
-  // async launch is held until the next one (which flushes it sync) or the end
-  // of the outermost GroupLaunch (which runs it async), so at most one per
-  // group is left pending for AsyncDone.
+  // Runs `launch` with is_async = is_async_. Grouping is left to MORI's
+  // CollectivesFacade (GroupStart / GroupEnd, see GroupLaunch): inside a group
+  // it issues consecutive all-gathers as one tupled SDMA push and holds an
+  // async launch until the next one (which flushes it sync) or the end of the
+  // outermost group (which runs it async), so at most one per group is left
+  // pending for AsyncDone.
   absl::Status LaunchOrDefer(
       absl::AnyInvocable<absl::Status(bool is_async) &&> launch);
 
@@ -228,9 +230,6 @@ class MoriCommunicator : public GpuCommunicator {
   // Do the following collective launches belong to an async start/done pair?
   // Read by the Launch* methods, so Execute must run them synchronously.
   bool is_async_ = false;
-  // GroupLaunch nesting depth and the async launch held back within it.
-  int group_depth_ = 0;
-  absl::AnyInvocable<absl::Status(bool) &&> deferred_;
 };
 
 }  // namespace xla::gpu
