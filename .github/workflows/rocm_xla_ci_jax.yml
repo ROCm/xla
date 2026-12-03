@@ -70,8 +70,11 @@ jobs:
     # Remove this once the JAX CI is stable.
     continue-on-error: true
     env:
+      # main's rocm_configure.bzl already defaults TF_ROCM_RBE_DOCKER_IMAGE to
+      # this image; only pass it for other refs (PR heads, release branches
+      # that still default to the old rocm/tensorflow-build image).
       COMMON_ARGS: >-
-        --repo_env=TF_ROCM_RBE_DOCKER_IMAGE=${{ needs.rocm-config.outputs.docker-image }}
+        ${{ inputs.ref != 'main' && format('--repo_env=TF_ROCM_RBE_DOCKER_IMAGE={0}', needs.rocm-config.outputs.docker-image) || '' }}
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
         --repo_env=HERMETIC_PYTHON_VERSION=3.14

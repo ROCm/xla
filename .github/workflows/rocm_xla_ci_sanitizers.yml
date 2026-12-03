@@ -61,6 +61,9 @@ jobs:
     runs-on: amd-do-linux-xla-gpu-gfx950-dpx-8
     timeout-minutes: 960
     env:
+      # main's rocm_configure.bzl already defaults TF_ROCM_RBE_DOCKER_IMAGE to
+      # this image; only pass it for other refs (e.g. release branches that
+      # still default to the old rocm/tensorflow-build image).
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
         --config=rocm_rbe_dev
@@ -74,7 +77,7 @@ jobs:
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
         --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=default
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
-        --repo_env=TF_ROCM_RBE_DOCKER_IMAGE=${{ needs.rocm-config.outputs.docker-image }}
+        ${{ (inputs.ref || 'main') != 'main' && format('--repo_env=TF_ROCM_RBE_DOCKER_IMAGE={0}', needs.rocm-config.outputs.docker-image) || '' }}
         --bes_keywords=xla
         --bes_keywords=nightly
         --bes_keywords=sanitizers
