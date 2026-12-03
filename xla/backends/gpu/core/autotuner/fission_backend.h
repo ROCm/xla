@@ -22,11 +22,13 @@ limitations under the License.
 #include <vector>
 
 #include "absl/base/nullability.h"
+#include "absl/base/thread_annotations.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
 #include "xla/backends/core/autotuner/backends.pb.h"
 #include "xla/backends/core/autotuner/codegen_backend.h"
@@ -122,7 +124,11 @@ class FissionBackend : public GpuCodegenBackend {
   // module has been generated.
   absl::Status RunPriorityFusion(HloModule* module) const;
 
-  std::unique_ptr<HloPassPipeline> rewriter_pipeline_;
+  // HloPassPipeline::Run is not thread-safe, and GetFissionedAndRewrittenModule
+  // can be called concurrently (e.g. from CodegenOrchestrator::CompileAll).
+  mutable absl::Mutex rewriter_pipeline_mu_;
+  std::unique_ptr<HloPassPipeline> rewriter_pipeline_
+      ABSL_GUARDED_BY(rewriter_pipeline_mu_);
   std::unique_ptr<GpuCodegenBackend> codegen_backend_;
   const AliasInfo* alias_info_;
   MlirContextPool* absl_nonnull mlir_context_pool_;
