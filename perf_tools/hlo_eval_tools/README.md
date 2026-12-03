@@ -73,7 +73,8 @@ subdirectories respectively.
 
 Models are grouped into category folders; each model has a `training/` directory
 and an `inference/` directory that is further split by device count
-(`1gpu/`, `2gpu/`, `4gpu/`, `8gpu/`):
+(`1gpu/`, `2gpu/`, `4gpu/`, `8gpu/`); the FP8 variants have a `training/`
+directory only:
 
 ```
 hlo_eval_tools/
@@ -94,11 +95,11 @@ hlo_eval_tools/
     gemma3_4b/{training,inference}/
     gp3_oss_20b/{training,inference}/
     llama3_8b/{training,inference}/
-    llama3_8b_fp8/{training,inference}/
+    llama3_8b_fp8/training/
     mixtral_8x7b/{training,inference}/
-    mixtral_8x7b_fp8/{training,inference}/
+    mixtral_8x7b_fp8/training/
     qwen3_14b/{training,inference}/
-    qwen3_14b_fp8/{training,inference}/
+    qwen3_14b_fp8/training/
     gpt_j_6b/{training,inference}/
     flan_t5_large/{training,inference}/
   vision_diffusion/
