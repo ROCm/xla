@@ -21,6 +21,8 @@ each library by its build ID. When a job crashes, you collect a core dump from
 the stripped libraries and add the debug info only on the machine where you
 analyze it.
 
+![Extracting and stripping a JAX/XLA/TF library into a stripped .so for production and a .debug file for the symbol store](img/debug-symbols-split.svg)
+
 ### 1.1. Build with debug info and a build ID
 
 For JAX, start from the
@@ -77,8 +79,8 @@ If wheel and image size don't matter, you can deploy the debug wheels as they ar
 
 Otherwise, <strong>unpack them, move each library's debug info into a store keyed
 by build ID, and repack.</strong> 
-
-![Extracting and stripping a JAX/XLA/TF library into a stripped .so for production and a .debug file for the symbol store](img/debug-symbols-split.svg)
+The [figure above](#1-tutorial-debug-symbols-for-production-jaxxlatf-builds)
+shows how each library is split.
 
 Set `WHEELS` to the wheels to split:
 `dist/jaxlib-*.whl dist/jax_rocm10_*.whl` for JAX, or
