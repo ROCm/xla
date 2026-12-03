@@ -21,7 +21,7 @@ each library by its build ID. When a job crashes, you collect a core dump from
 the stripped libraries and add the debug info only on the machine where you
 analyze it.
 
-![Extracting and stripping a JAX/XLA/TF library into a stripped .so for production and a .debug file for the symbol store](img/debug-symbols-split.svg)
+![Extracting and stripping a JAX/XLA/TF/XSE binary into a stripped binary for production and a .debug file for the symbol store](img/debug-symbols-split.svg)
 
 ### 1.1. Build with debug info and a build ID
 

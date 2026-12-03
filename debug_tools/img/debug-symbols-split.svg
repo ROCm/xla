@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="830" viewBox="0 0 1024 830" role="img" aria-labelledby="title desc">
-  <title id="title">Splitting a JAX/XLA/TF library into a stripped library and a debug file</title>
-  <desc id="desc">An optimized JAX/XLA/TF shared library with debug information is extracted and stripped into two files: the library with only its runtime sections plus a build ID and debuglink, which production nodes run from stripped wheels and images, and a .debug file with the debug information and the matching build ID, which goes to the symbol store.</desc>
+  <title id="title">Splitting a JAX/XLA/TF/XSE binary into a stripped binary and a debug file</title>
+  <desc id="desc">An optimized JAX/XLA/TF/XSE binary with debug information, such as a shared library or the XSE server, is extracted and stripped into two files: the binary with only its runtime sections plus a build ID and debuglink, which production nodes run from stripped wheels and images, and a .debug file with the debug information and the matching build ID, which goes to the symbol store.</desc>
   <style>
     text { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif; fill: #1f2328; }
     .heading { font-size: 20px; font-weight: 600; }
@@ -12,8 +12,8 @@
 
   <rect x="1" y="1" width="1022" height="828" rx="16" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
 
-  <text x="512" y="48" text-anchor="middle" class="heading">Original compiled JAX/XLA/TF library</text>
-  <text x="512" y="80" text-anchor="middle" class="caption">e.g. xla_rocm_plugin.so or libtensorflow_cc.so.2, optimized with debug information</text>
+  <text x="512" y="48" text-anchor="middle" class="heading">Original compiled JAX/XLA/TF/XSE binary</text>
+  <text x="512" y="80" text-anchor="middle" class="caption">e.g. xla_rocm_plugin.so, libtensorflow_cc.so.2 or xla_serving_main_gpu, optimized with debug information</text>
   <rect x="24" y="104" width="976" height="226" rx="12" fill="none" stroke="#e5e7eb" stroke-width="1.5"/>
   <rect x="36" y="116" width="952" height="98" rx="8" fill="#e8eefc"/>
   <text x="512" y="156" text-anchor="middle" class="heading">Runtime sections</text>
@@ -29,7 +29,7 @@
   <text x="512" y="394" text-anchor="middle" class="heading">Extract and strip</text>
 
   <rect x="24" y="458" width="480" height="348" rx="12" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
-  <text x="40" y="494" class="heading">JAX/XLA/TF .so</text>
+  <text x="40" y="494" class="heading">JAX/XLA/TF/XSE binary</text>
   <rect x="36" y="512" width="456" height="68" rx="8" fill="#e8eefc"/>
   <text x="264" y="553" text-anchor="middle" class="label">Runtime sections</text>
   <rect x="36" y="590" width="456" height="44" rx="8" fill="#f3f4f6"/>
@@ -45,7 +45,7 @@
   <text x="264" y="782" text-anchor="middle" class="caption">Stripped wheels and images</text>
 
   <rect x="520" y="458" width="480" height="348" rx="12" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
-  <text x="536" y="494" class="heading">JAX/XLA/TF .so.debug</text>
+  <text x="536" y="494" class="heading">JAX/XLA/TF/XSE .debug file</text>
   <rect x="532" y="512" width="456" height="68" rx="8" fill="#fbeee3"/>
   <text x="760" y="553" text-anchor="middle" class="label">Debug information</text>
   <rect x="532" y="590" width="456" height="44" rx="8" fill="#f3f4f6"/>
