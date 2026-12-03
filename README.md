@@ -155,6 +155,8 @@ Notes:
 
 - The rocmless image has no `gdb`, but the TheRock tarball ships `rocgdb`, ROCm's GDB-based debugger, and Bazel extracts it with the rest of ROCm. Run your program under `"${ROCM_DIST}/bin/rocgdb" --args python3 ...`, with `ROCM_DIST` set as in the build commands above. Where ROCm is installed under `/opt/rocm`, use `/opt/rocm/bin/rocgdb`.
 
+To use these wheels in production, follow the [debug-symbols tutorial](debug_tools/README.md#1-tutorial-debug-symbols-for-production-jaxxlatfxse-builds). It starts from this build, adds a build ID, splits the debug info out so you can ship stripped wheels, and shows how to collect core dumps and analyze them with `rocgdb`. It also covers TF and XSE builds.
+
 
 <details>
 <summary><strong>Building the <code>rocm-jaxlib-v0.8.x</code> / <code>rocm-jaxlib-v0.9.x</code> release branches</strong></summary>
@@ -191,7 +193,7 @@ Both jobs use the EngFlow `internal.actinolite.cluster.engflow.com` RBE cluster 
 
 ## Debug Tools
 
-Debugging utilities for triaging issues while running MaxText-TE / JAX / TF workloads on AMD GPUs (ROCm). See [`debug_tools/`](debug_tools/) for full details. Individual tools live in their own subdirectories with self-contained usage notes.
+Debugging utilities for triaging issues while running MaxText-TE / JAX / TF workloads on AMD GPUs (ROCm). See [`debug_tools/`](debug_tools/) for full details. Individual tools live in their own subdirectories with self-contained usage notes. For crashes in production, the [debug-symbols tutorial](debug_tools/README.md#1-tutorial-debug-symbols-for-production-jaxxlatfxse-builds) shows how to ship JAX/XLA/TF/XSE builds with their debug info stored separately, and how to get file-and-line backtraces from their core dumps.
 
 | Tool | Purpose |
 |------|---------|
