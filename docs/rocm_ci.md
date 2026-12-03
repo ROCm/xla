@@ -51,8 +51,10 @@ monitored on [this dashboard](https://wardite.cluster.engflow.com/).
 
 ### Docker image
 
-The jobs run in a Docker container. The Docker image is provided by AMD and
-derived from the official Tensorflow build images.
+The jobs run in a Docker container. The Docker image is provided by AMD; its
+digest is pinned by the `rocm-config` job. RBE workers run the same image by
+default, via `_DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE` in
+`third_party/gpus/rocm_configure.bzl`.
 
 **Key points:**
 
@@ -209,8 +211,7 @@ provided by JAX itself:
   --//jax:build_jax=true \
   --local_test_jobs=1 \
   --action_env=JAX_ENABLE_X64=0 \
-  --repo_env=HERMETIC_PYTHON_VERSION=3.14 \
-  --repo_env=TF_ROCM_RBE_DOCKER_IMAGE="${DOCKER_IMAGE}"
+  --repo_env=HERMETIC_PYTHON_VERSION=3.14
 ```
 
 **Flag details:**
@@ -228,8 +229,6 @@ provided by JAX itself:
 -   `--local_test_jobs=1` keeps the GPU contention low; with only one AMD GPU on
     the runner there is no benefit to running JAX tests in parallel.
 -   `JAX_ENABLE_X64=0` matches the JAX team's default test posture for fast CI.
--   The same `TF_ROCM_RBE_DOCKER_IMAGE` is passed down so that any remote worker
-    the build leases from EngFlow runs the same ROCm image.
 
 ## Remote build execution (EngFlow)
 
