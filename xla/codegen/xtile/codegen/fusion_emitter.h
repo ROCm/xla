@@ -30,6 +30,7 @@ limitations under the License.
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
 #include "xla/autotuning.pb.h"
+#include "xla/codegen/tiling/scheduling.h"
 #include "xla/codegen/tiling/tiled_hlo.h"
 #include "xla/codegen/xtile/codegen/emitter_helpers.h"
 #include "xla/codegen/xtile/ir/xtile_ops.h"
@@ -77,12 +78,12 @@ absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> EmitXTileModuleWithBody(
                                    xtile::EntryFuncOp)>
         emit_body);
 
-// Reorders ragged-dot tile IDs to keep RHS blocks hot in L2 when group_size
+// Reorders ragged-dot program IDs to keep RHS blocks hot in L2 when group_size
 // > 1. Example: non-contracting ragged dot with group_size = 2 -> groups
 // consecutive M-tiles before advancing N.
-mlir::Value ApplyGroupSizeTileIdRemapping(mlir::ImplicitLocOpBuilder& b,
-                                          const HloFusionInstruction& fusion,
-                                          mlir::Value raw_tile_id);
+mlir::Value ApplyGroupSizeProgramIdRemapping(
+    mlir::ImplicitLocOpBuilder& b, const HloFusionInstruction& fusion,
+    const ::xla::gpu::Schedule& schedule, mlir::Value program_id);
 
 }  // namespace xla::xtile
 
