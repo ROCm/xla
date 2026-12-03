@@ -3034,30 +3034,31 @@ Value ApplyDotTileOrder(ImplicitLocOpBuilder& b,
                         const gpu::Schedule& schedule, int num_l2_domains,
                         Value raw_tile_id) {
   auto gpu_config_or = fusion.backend_config<xla::gpu::GpuBackendConfig>();
-  if (!gpu_config_or.ok() ||
-      !gpu_config_or->fusion_backend_config().has_block_level_fusion_config()) {
-    return raw_tile_id;
-  }
+  const bool has_config =
+      gpu_config_or.ok() &&
+      gpu_config_or->fusion_backend_config().has_block_level_fusion_config();
   // The schedule is not a plain (rows, n_tiles) grid for peer or multi-output
   // schedules, which leave `innermost_block_count` at 0.
   const int64_t n_tiles = schedule.innermost_block_count;
-  if (n_tiles <= 1 || schedule.num_tiles % n_tiles != 0) {
-    return raw_tile_id;
-  }
+  const bool divisible = n_tiles > 1 && schedule.num_tiles % n_tiles == 0;
   TileOrderParams params{
-      /*rows=*/schedule.num_tiles / n_tiles, n_tiles,
+      /*rows=*/divisible ? schedule.num_tiles / n_tiles : 0, n_tiles,
       /*num_xcds=*/num_l2_domains,
       /*group_size=*/
-      std::max(1, gpu_config_or->fusion_backend_config()
-                      .block_level_fusion_config()
-                      .group_size())};
-  if (!TileOrderIsActive(params)) {
+      has_config ? std::max(1, gpu_config_or->fusion_backend_config()
+                                   .block_level_fusion_config()
+                                   .group_size())
+                 : 1};
+  const bool active = has_config && divisible && TileOrderIsActive(params);
+  VLOG(2) << "ApplyDotTileOrder " << fusion.name()
+          << ": has_config=" << has_config
+          << " group_size=" << params.group_size
+          << " num_tiles=" << schedule.num_tiles << " n_tiles=" << n_tiles
+          << " rows=" << params.rows << " num_xcds=" << params.num_xcds
+          << " -> active=" << active;
+  if (!active) {
     return raw_tile_id;
   }
-  VLOG(3) << "XCD-aware tile order for " << fusion.name()
-          << ": rows=" << params.rows << ", n_tiles=" << params.n_tiles
-          << ", num_xcds=" << params.num_xcds
-          << ", group_size=" << params.group_size;
   return EmitTileOrder(b, params, raw_tile_id);
 }
 
@@ -3165,6 +3166,11 @@ absl::Status EmitGeneric(ImplicitLocOpBuilder& b,
   } else if (num_tiles_per_pid == 1 &&
              schedule.num_pids == schedule.num_tiles) {
     tile_id = ApplyDotTileOrder(b, fusion, schedule, num_l2_domains, tile_id);
+  } else {
+    VLOG(2) << "ApplyDotTileOrder not reached for " << fusion.name()
+            << ": num_tiles_per_pid=" << num_tiles_per_pid
+            << " num_pids=" << schedule.num_pids
+            << " num_tiles=" << schedule.num_tiles;
   }
   EmitterContext emitter_ctx{b,        &fusion, program_id,        tile_id,
                              schedule, fn,      tiled_computation, is_cpu};
