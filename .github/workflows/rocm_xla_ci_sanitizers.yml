@@ -65,8 +65,6 @@ jobs:
         --config=rocm_ci_hermetic
         --config=rocm_rbe_dev
         --remote_upload_local_results=false
-        --dynamic_mode=off
-        --@rules_ml_toolchain//common:enable_xla_test_global_symbol_version=False
         --local_test_jobs=8
         --strategy=TestRunner=local
         --strategy=CppLink=local
