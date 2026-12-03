@@ -89,12 +89,14 @@ LATENCY_METRICS = (
     ("p50_us", "Median (p50)", "us"),
 )
 
-# The leaves `run_1gpu_perf.sh` emits, in the order the page shows them. The
-# two are separate suites: training HLO carries the backward pass, the
-# gradient all-reduce and the optimizer update, none of which inference runs.
+# The leaves `run_1gpu_perf.sh` emits, in the order the page shows them: the
+# tab order, and the column order on the overview. The two are separate suites,
+# and training leads because it is the larger of the two -- its HLO carries the
+# backward pass, the gradient all-reduce and the optimizer update, none of which
+# inference runs, so it is where a compiler change shows up first.
 LEAVES = (
-    ("inference_1gpu", "Inference"),
     ("training", "Training"),
+    ("inference_1gpu", "Inference"),
 )
 
 # What `doc["series"][mode]` carries. The page reads one field per mode: the

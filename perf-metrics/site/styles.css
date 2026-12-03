@@ -590,3 +590,143 @@ tbody tr:hover { background: var(--plane); }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
 }
+
+/* ---- overview ------------------------------------------------------------ */
+
+/* A column per view. Columns, where every other card on the page is one chart
+   per row, because this one is scanned rather than read: forty-odd thumbnails
+   at once, looking for the one with a step in it. Below ~900px there is no
+   room for three, and they stack -- which is the same list, just taller. */
+.overview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 20px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .overview { grid-template-columns: 1fr; gap: 26px; }
+}
+
+.ov-col { min-width: 0; }
+
+/* The column heading, which is also the way into the tab it summarises. It
+   sticks to the top of the viewport while its column scrolls past, so a
+   thumbnail halfway down a 28-module column still says what it is. */
+.ov-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 2px;
+  padding: 8px 2px 6px;
+  background: var(--surface-1);
+  border: 0;
+  border-bottom: 1px solid var(--axis);
+  border-radius: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ov-head-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+
+.ov-head-count { margin-left: auto; font-size: 11px; color: var(--text-muted); }
+.ov-head:hover .ov-head-label { color: var(--series-1); }
+
+.ov-note {
+  margin: 0 0 8px;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* A thumbnail. A real <button>, so the whole panel is one hit target and the
+   keyboard reaches it in order -- a chart you can only open with a mouse is a
+   chart half the readers cannot open. */
+.ov-panel {
+  display: block;
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 6px 4px 2px;
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.ov-panel:hover { background: var(--plane); }
+
+.ov-panel:focus-visible {
+  outline: 2px solid var(--series-1);
+  outline-offset: 1px;
+}
+
+.ov-panel-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 1px;
+}
+
+.ov-panel-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  /* A long model name truncates rather than wrapping the thumbnail taller.
+     It is the part that gives way: the module id beside it is fixed-width and
+     is what tells two panels of the same model apart. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The HLO module id, where the model name alone is not unique. */
+.ov-panel-sub {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ov-panel-value {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* A thumbnail's tooltip is wider than the thumbnail, so it floats over its
+   neighbours instead of being clipped by the column. */
+.ov-panel .plot { display: block; overflow: visible; }
+.ov-panel .tip { min-width: 0; z-index: 7; }
+
+/* The panel an overview thumbnail just opened, marked long enough to find
+   after the scroll lands. Fades rather than blinks, and reduced-motion users
+   get the hold without the transition (see the global rule above). */
+.module-panel.flash { animation: flash 1.6s ease-out; }
+
+@keyframes flash {
+  from { background: color-mix(in srgb, var(--series-1) 14%, transparent); }
+  to { background: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .module-panel.flash { animation: none; background: none; }
+}

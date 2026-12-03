@@ -34,6 +34,8 @@ const state = {
   // The latency tab's second dimension; the other tabs have one series per
   // stack and ignore it.
   gpus: new Set(),
+  // A module key parked by an overview thumbnail for `renderLeaf` to scroll to.
+  scrollTo: null,
   table: false,
 };
 
@@ -243,18 +245,28 @@ function markIndices(values, dense) {
  * handed the extent of the whole set, so the same height means the same figure
  * in all of them. `height` shrinks a panel; `directLabels` is dropped there,
  * since end labels from a neighbouring panel's lines have nowhere to go.
+ *
+ * `compact` is the overview's thumbnail: a third of a column wide, so the axis
+ * furniture is cut to what still reads at that size -- two gridlines instead of
+ * a ladder, the window's two end dates instead of a tick per run, and no commit
+ * under them (six characters of mono at 8px is a smudge). It keeps the
+ * crosshair: the tooltip is where the overview gives back the figures its axes
+ * dropped, and the panel it belongs to opens the full-size chart on click.
  */
 function lineChart(host, {
   series, fmt, zeroBased = true, directLabels = true, height = 252, range = null,
+  compact = false,
 }) {
   const runs = state.data.runs;
   host.textContent = '';
-  const width = Math.max(320, host.clientWidth);
+  const width = Math.max(compact ? 150 : 320, host.clientWidth);
   // The bottom band holds two lines of tick: the date and the commit under it.
   // Without end labels the right margin only has to hold the last x-axis
   // label's overhang: those are centred on the final run, and "Nov 13 02:12"
   // is half as wide again as "Nov 13".
-  const M = { top: 14, right: directLabels ? 92 : 38, bottom: 46, left: 62 };
+  const M = compact
+    ? { top: 8, right: 10, bottom: 16, left: 42 }
+    : { top: 14, right: directLabels ? 92 : 38, bottom: 46, left: 62 };
   const H = height;
   const plotW = width - M.left - M.right;
   const plotH = H - M.top - M.bottom;
@@ -270,7 +282,7 @@ function lineChart(host, {
   // A series that never moves has no range to clip to, so it falls back to a
   // zero-based axis rather than to a band of zero height.
   const floor = zeroBased || !(hi > lo) ? 0 : Math.max(0, lo - (hi - lo) * 0.25);
-  const scale = ticks(hi, 4, floor);
+  const scale = ticks(hi, compact ? 2 : 4, floor);
   const span = scale.max - scale.min || 1;
   const x = (i) => (runs.length === 1 ? plotW / 2 : (i / (runs.length - 1)) * plotW);
   const y = (v) => plotH - ((v - scale.min) / span) * plotH;
@@ -287,15 +299,29 @@ function lineChart(host, {
       x1: 0, x2: plotW, y1: y(v), y2: y(v), stroke: 'var(--grid)', 'stroke-width': 1,
     }));
     const t = svg('text', {
-      x: -10, y: y(v) + 4, 'text-anchor': 'end',
-      fill: 'var(--text-muted)', 'font-size': 11, 'font-variant-numeric': 'tabular-nums',
+      x: compact ? -6 : -10, y: y(v) + (compact ? 3 : 4), 'text-anchor': 'end',
+      fill: 'var(--text-muted)', 'font-size': compact ? 9.5 : 11,
+      'font-variant-numeric': 'tabular-nums',
     });
     t.textContent = tickFmt(v);
     g.append(t);
   }
 
-  for (const i of labelIndices(runs.length, x, 78)) {
-    tickLabel(g, x(i), plotH + 19, i);
+  if (compact) {
+    // The window's two ends, anchored inward so neither overhangs the panel.
+    for (const [i, anchor] of [[0, 'start'], [runs.length - 1, 'end']]) {
+      if (i === 0 && runs.length === 1) continue;
+      const t = svg('text', {
+        x: x(i), y: plotH + 12, 'text-anchor': anchor,
+        fill: 'var(--text-muted)', 'font-size': 9.5,
+      });
+      t.textContent = fmtDay(runs[i].day);
+      g.append(t);
+    }
+  } else {
+    for (const i of labelIndices(runs.length, x, 78)) {
+      tickLabel(g, x(i), plotH + 19, i);
+    }
   }
   g.append(svg('line', {
     x1: 0, x2: plotW, y1: plotH, y2: plotH, stroke: 'var(--axis)', 'stroke-width': 1,
@@ -357,8 +383,9 @@ function lineChart(host, {
     if (last >= 0) marks.add(last);
     for (const i of [...marks].sort((a, b) => a - b)) {
       g.append(svg('circle', {
-        cx: x(i), cy: y(s.values[i]), r: i === last ? 4.5 : 3.75,
-        fill: s.color, stroke: 'var(--surface-1)', 'stroke-width': 2,
+        cx: x(i), cy: y(s.values[i]),
+        r: compact ? (i === last ? 3 : 2.25) : (i === last ? 4.5 : 3.75),
+        fill: s.color, stroke: 'var(--surface-1)', 'stroke-width': compact ? 1.5 : 2,
       }));
     }
   }
@@ -369,7 +396,7 @@ function lineChart(host, {
   // measured in the middle of the window ends mid-plot, where its label lands
   // on top of whatever is still being drawn there -- and it is not a current
   // figure anyway. Its last reading stays in the tooltip and the table.
-  if (directLabels) {
+  if (directLabels && !compact) {
     const ends = series
       .map((s) => {
         const i = lastIndex(s.values);
@@ -431,8 +458,13 @@ function lineChart(host, {
     }
     tip.classList.add('on');
 
+    // Centred on the run, pulled back inside the panel. A compact panel can be
+    // narrower than its own tooltip, so the right-hand clamp never goes below
+    // the left-hand one -- it would otherwise win the Math.min and push the
+    // tooltip off the left edge.
     const tw = tip.offsetWidth || 200;
-    tip.style.left = `${Math.min(Math.max(M.left + x(i) - tw / 2, 4), width - tw - 4)}px`;
+    const left = Math.max(M.left + x(i) - tw / 2, 4);
+    tip.style.left = `${Math.min(left, Math.max(width - tw - 4, 4))}px`;
     tip.style.top = `${M.top + 4}px`;
   };
 
@@ -656,6 +688,7 @@ function renderLeaf(leaf) {
   const plots = [];
   let group = null;
   let grid = null;
+  let target = null;
   for (const m of mods) {
     if (m.group !== group) {
       group = m.group;
@@ -673,9 +706,19 @@ function renderLeaf(leaf) {
     const plot = el('div', { class: 'plot' });
     panel.append(plot);
     grid.append(panel);
+    if (m.key === state.scrollTo) target = panel;
     plots.push([plot, m.key]);
   }
   for (const [plot, key] of plots) modulePanel(plot, moduleSeries(key));
+
+  // The panel an overview thumbnail asked for, now that it exists. Cleared
+  // either way, so a redraw (a chip, a resize) does not jump the page again.
+  state.scrollTo = null;
+  if (target) {
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    target.classList.add('flash');
+    setTimeout(() => target.classList.remove('flash'), 1600);
+  }
 }
 
 /* ---- latency tab --------------------------------------------------------- */
@@ -1014,6 +1057,151 @@ function renderLatencyTable(host) {
   }));
 }
 
+/* ---- overview tab -------------------------------------------------------- */
+
+/*
+ * One screen over all three detail tabs: a column per view, a thumbnail per
+ * chart those views draw full size.
+ *
+ * Columns here, one-per-row there, and the two are not in tension -- they
+ * answer different questions. A detail tab is read: you follow one module's
+ * line across a month and want the axis, the ticks and the commit under them.
+ * This is scanned: forty-odd thumbnails at once, looking for the one with a
+ * step in it, and side-by-side is the only arrangement that fits them on a
+ * screen. Nothing is read off a thumbnail -- it is a pointer. Clicking one
+ * opens its full-size chart on the tab that owns it, which is where the axes,
+ * the commit ticks and the table view live.
+ *
+ * Training leads: it is the suite with the backward pass, the gradient
+ * all-reduce and the optimizer update in it, so it is the one a compiler change
+ * moves first.
+ */
+
+/** The latest value of a series, for the figure beside a thumbnail's name. */
+function latestOf(series) {
+  for (const s of series) {
+    const i = lastIndex(s.values);
+    if (i >= 0) return s.values[i];
+  }
+  return null;
+}
+
+/**
+ * One thumbnail: a name, its latest figure, and a small chart under both.
+ *
+ * Returns the plot element rather than drawing into it, so a whole column can
+ * be built before any chart measures itself -- a panel measured while its
+ * column is still being filled reports a width the grid has not settled on.
+ */
+function overviewPanel(col, { title, sub, value, onOpen }) {
+  const panel = el('button', {
+    type: 'button', class: 'ov-panel',
+    title: `${title}${sub ? ` ${sub}` : ''} — open the full-size chart`,
+  });
+  // The module id earns its place in a heading this tight: five model names in
+  // the inference suite cover two modules each (deepseek2_16b, gemma3_4b,
+  // gp3_oss_20b, llama3_8b, qwen3_14b), and without it those are two identical
+  // thumbnails. The latency column passes no sub -- a stack name is unique.
+  panel.append(el('span', { class: 'ov-panel-head' }, [
+    el('span', { class: 'ov-panel-title', text: title }),
+    sub ? el('span', { class: 'ov-panel-sub', text: sub }) : null,
+    el('span', { class: 'ov-panel-value', text: value }),
+  ]));
+  const plot = el('span', { class: 'plot' });
+  panel.append(plot);
+  panel.addEventListener('click', onOpen);
+  col.append(panel);
+  return plot;
+}
+
+/** A column: its heading, which opens the tab, and the panels under it. */
+function overviewColumn(host, { tab, label, count, note }) {
+  const col = el('section', { class: 'ov-col' });
+  const head = el('button', {
+    type: 'button', class: 'ov-head', title: `Open the ${label} tab`,
+  }, [
+    el('span', { class: 'ov-head-label', text: label }),
+    el('span', { class: 'ov-head-count', text: count }),
+  ]);
+  head.addEventListener('click', () => showTab(tab));
+  col.append(head);
+  if (note) col.append(el('p', { class: 'ov-note', text: note }));
+  host.append(col);
+  return col;
+}
+
+function renderOverview() {
+  const host = document.getElementById('overview-cols');
+  host.textContent = '';
+  const plots = [];
+
+  // The two suites, training first, in the order trends.py publishes them.
+  for (const leaf of state.data.leaves ?? []) {
+    const mods = leafModules(leaf.key);
+    const col = overviewColumn(host, {
+      tab: leaf.key,
+      label: leaf.label,
+      count: `${mods.length} module${mods.length === 1 ? '' : 's'}`,
+      note: 'Each panel on its own scale, against its own past.',
+    });
+    for (const m of mods) {
+      const series = moduleSeries(m.key);
+      const plot = overviewPanel(col, {
+        title: shortModel(m),
+        sub: m.module || '',
+        value: fmtMs(latestOf(series)),
+        onOpen: () => openModule(leaf.key, m.key),
+      });
+      plots.push([plot, series, fmtMs, null]);
+    }
+  }
+
+  // Latency last: it characterises the ROCm runtime rather than the XLA tree,
+  // so it is the column you check when both suites moved at once.
+  const modes = latencyModes();
+  if (modes.length) {
+    const range = latencyRange();
+    const fmt = latencyFmt();
+    const col = overviewColumn(host, {
+      tab: 'latency',
+      label: 'Latency',
+      count: `${modes.length} stack${modes.length === 1 ? '' : 's'}`,
+      note: 'One panel per stack, a line per GPU count, all on one scale.',
+    });
+    for (const m of modes) {
+      const series = latencyLinesByGpu(m.key);
+      const plot = overviewPanel(col, {
+        title: m.label,
+        value: fmt(latestOf(series)),
+        onOpen: () => showTab('latency'),
+      });
+      plot.closest('.ov-panel').title =
+        `${m.label}${hipOf(m.key) ? ` (HIP ${hipOf(m.key)})` : ''} — open the Latency tab`;
+      plots.push([plot, series, fmt, range]);
+    }
+  }
+
+  if (!plots.length) {
+    emptyState(host, 'measurements');
+    return;
+  }
+  for (const [plot, series, fmt, range] of plots) {
+    lineChart(plot, { series, fmt, range, zeroBased: false, compact: true, height: 86 });
+  }
+}
+
+/**
+ * Open one module's full-size panel from its overview thumbnail.
+ *
+ * The scroll cannot happen here: the target panel is built by `renderLeaf`,
+ * which `showTab` has not called yet. The key is parked for it instead, and
+ * cleared once used, so a later plain visit to the tab opens at the top.
+ */
+function openModule(leaf, key) {
+  state.scrollTo = key;
+  showTab(leaf);
+}
+
 /** Whether a tab name is one of the per-module suites. */
 const isLeafTab = (tab) => (state.data.leaves ?? []).some((l) => l.key === tab);
 
@@ -1030,7 +1218,8 @@ function renderTable() {
 function render() {
   // Only the open tab is drawn: a chart measured while its panel is hidden
   // reports zero width and lays itself out against that.
-  if (isLeafTab(state.tab)) renderLeaf(state.tab);
+  if (state.tab === 'overview') renderOverview();
+  else if (isLeafTab(state.tab)) renderLeaf(state.tab);
   else renderLatency();
   if (state.table) renderTable();
 }
@@ -1107,9 +1296,13 @@ function showTab(tab) {
     const panel = document.getElementById(`view-${b.dataset.tab}`);
     if (panel) panel.hidden = !on;
   }
-  // The GPU-count chips are the latency tool's second dimension; the other
-  // tabs have one series per stack and nothing for them to scope.
-  document.getElementById('gpu-filter').hidden = tab !== 'latency';
+  // The GPU-count chips are the latency tool's second dimension. They scope
+  // the overview as well, whose latency column draws the same lines; the two
+  // suite tabs have one series per stack and nothing for them to scope.
+  document.getElementById('gpu-filter').hidden = tab !== 'latency' && tab !== 'overview';
+  // No table on the overview: it is a contact sheet of charts that three other
+  // tabs draw full size, and each of those carries the table for its own.
+  document.getElementById('table-filter').hidden = tab === 'overview';
   // The stack chips scope every tab, latency included: the tool is run on each
   // stack in the matrix, so a stack is a line there as much as it is here.
   render();
