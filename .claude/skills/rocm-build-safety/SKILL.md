@@ -5,12 +5,14 @@ description: Mandatory container, RBE, and target-narrowing rules for every Baze
 
 # ROCm build/test safety rules
 
-Read and followed inline by `debug-nightly-failure`, `respond-to-mention`,
-and `respond-to-issue` - every Bazel/`run_xla_ci_build.sh` invocation any of
-those skills runs, anywhere, follows these rules. Not meant to run
-standalone; read and follow it from the task skill that pointed you here.
+<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (before any build/test command) -->
 
-- **This skill runs on the bare `build-only-xla` host, not inside any
+Assumes you're on the bare `build-only-xla` host, debugging via the
+calling skill - every Bazel/`run_xla_ci_build.sh` invocation it runs,
+anywhere, follows these rules. Not meant to run standalone; read and follow
+it from the task skill that pointed you here.
+
+- **The calling skill runs on the bare `build-only-xla` host, not inside any
   container.** A `rocmless` container named `rocmless-debug` is already
   running as a sidecar (the workflow started it) for the ROCm/Bazel
   toolchain - every `build_tools/rocm/run_xla_ci_build.sh`/plain `bazel`

@@ -5,10 +5,11 @@ description: Protocol for handing off a confirmed code fix to a deterministic wo
 
 # Patch handoff protocol
 
-Read and followed inline by `respond-to-mention` and `respond-to-issue` -
-the only two task skills that can end with a code change. Not meant to run
-standalone; read and follow it from the task skill that pointed you here.
-Only reached if you actually end up with a change in the working tree that
+<!-- used by: respond-to-mention, respond-to-issue (the only two task skills that can end with a code change) -->
+
+Assumes you already have a confirmed fix applied, unstaged, in the working
+tree. Not meant to run standalone; read and follow it from the task skill
+that pointed you here. Only reached if you actually end up with a change
 you're confident belongs in a PR - skip this entirely (go straight to your
 reporting step) for a purely investigative ask, a verify attempt that
 didn't pan out, or anything else with no code change.

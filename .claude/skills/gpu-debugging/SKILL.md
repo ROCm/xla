@@ -5,12 +5,14 @@ description: ROCm GPU debugging techniques for a failing or hanging XLA Bazel te
 
 # ROCm debugging techniques
 
-Read and followed inline by `debug-nightly-failure`, `respond-to-mention`,
-and `respond-to-issue` - optional, reach for these only once you know (from
-the error signature) which applies. Not meant to run standalone; read and
-follow it from the task skill that pointed you here. Every invocation below
-still follows the `rocm-build-safety` skill (container wrapping, RBE flags,
-single-target narrowing) on top of what's shown here.
+<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (once the error signature points here) -->
+
+Assumes you're on the `build-only-xla` host with the `rocmless-debug`
+container running - optional, reach for these only once you know (from the
+error signature) which technique applies. Not meant to run standalone; read
+and follow it from the task skill that pointed you here. Every invocation
+below still follows the `rocm-build-safety` skill (container wrapping, RBE
+flags, single-target narrowing) on top of what's shown here.
 
 **`--run_under`**: Bazel's `--run_under` flag accepts either a build-target
 label (this repo's own `//build_tools/rocm:parallel_gpu_execute` and
