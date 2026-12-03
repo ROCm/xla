@@ -27,11 +27,10 @@
     The sibling view of presubmit CI health is <a href="../ci-metrics/">ci-metrics</a>.
   </p>
 
-  <!-- Four views over the same runs, all four scoped by the stack filter: the
-       nightly runs every measurement on every stack in the matrix. -->
+  <!-- Three views over the same runs, all three scoped by the stack filter: the
+       nightly runs every measurement on every stack in the matrix. Which tab
+       opens is decided by the data, so none of them is marked `on` here. -->
   <div class="tabs" role="tablist" aria-label="Views">
-    <button type="button" class="tab on" id="tab-models" role="tab"
-            aria-selected="true" aria-controls="view-models" data-tab="models">Models</button>
     <button type="button" class="tab" id="tab-inference_1gpu" role="tab" data-leaf
             aria-selected="false" aria-controls="view-inference_1gpu" data-tab="inference_1gpu">Inference</button>
     <button type="button" class="tab" id="tab-training" role="tab" data-leaf
@@ -50,10 +49,6 @@
       <span class="filter-label" id="gpu-label">GPUs</span>
       <div class="chips" id="gpu-chips" role="group" aria-labelledby="gpu-label"></div>
     </div>
-    <div class="filter" id="metric-filter" hidden>
-      <span class="filter-label" id="metric-label">Metric</span>
-      <div class="chips" id="metric-chips" role="group" aria-labelledby="metric-label"></div>
-    </div>
     <div class="filter grow">
       <span class="filter-label" id="table-label">Data</span>
       <div class="chips" role="group" aria-labelledby="table-label">
@@ -62,62 +57,24 @@
     </div>
   </div>
 
-  <div id="view-models" role="tabpanel" aria-labelledby="tab-models">
-
-  <section class="kpis" id="kpis" aria-label="Current execution time index by stack"></section>
-
-  <section class="card">
-    <h2>Execution time index</h2>
-    <p class="note">
-      The geometric mean of every module&rsquo;s time against its own first measurement,
-      so 100 is where the window started and 104 is four percent slower. The
-      <em>typical</em> module: alphafold3 at 1.6&thinsp;s counts exactly as much as detr at
-      1.4&thinsp;ms. Lower is faster. <span id="index-stat"></span>
-    </p>
-    <div class="plot" id="chart-index"></div>
-    <p class="note" id="noise-note"></p>
-  </section>
-
-  <section class="card">
-    <h2>Total module time</h2>
-    <p class="note">
-      The same runs, summed instead of averaged &mdash; what the whole suite costs, and
-      therefore mostly what the three heavy modules cost (alphafold3, stable diffusion
-      1.5, sdxl). Read beside the index, not instead of it: a run can move here and
-      not there, which says one big module moved and nothing else did. A run that did
-      not measure the whole suite reports no total at all rather than a smaller one.
-    </p>
-    <div class="plot" id="chart-total"></div>
-  </section>
-
-  <section class="card">
-    <h2>Where the time goes</h2>
-    <p class="note">
-      Total milliseconds per run, split by model category. One panel per stack, all on
-      one scale so the panels can be read against each other.
-    </p>
-    <div class="legend" id="group-legend"></div>
-    <div class="small-multiples" id="chart-groups"></div>
-  </section>
-
-  </div><!-- /view-models -->
-
   <div id="view-inference_1gpu" role="tabpanel" aria-labelledby="tab-inference_1gpu" hidden>
 
   <section class="card">
     <h2>Every inference module, run by run</h2>
     <p class="note">
-      One panel per HLO module, one line per ROCm stack. This is the view the two
-      aggregates on the Models tab average away: a suite that holds still can still
-      contain a module that doubled, and only this says which one.
+      One panel per HLO module, one line per ROCm stack &mdash; each module against its
+      own past, which is the only comparison these numbers support. A suite-wide
+      average would hide exactly what this is for: a suite that holds still can still
+      contain a module that doubled, and only a per-module line says which one.
       Inference HLO is the forward pass only, dumped on one GPU.
     </p>
     <p class="note">
       <strong>Each panel has its own y axis</strong>, zoomed to that module's own range —
       these modules run from under 2&thinsp;ms to over 1.5&thinsp;s, so a shared scale would
       flatten all but the largest into a single line. Panels are therefore comparable
-      with themselves over time, never with each other; the figures at the top and
-      bottom of each are its own highest and lowest readings.
+      with themselves over time, never with each other. One panel per row, full width,
+      each with its own labelled axes: the x axis carries the date and the
+      <code>openxla/xla</code> commit the run benchmarked.
     </p>
     <div class="legend" id="legend-inference_1gpu"></div>
     <p class="note" id="noise-inference_1gpu"></p>
@@ -131,17 +88,19 @@
   <section class="card">
     <h2>Every training module, run by run</h2>
     <p class="note">
-      One panel per HLO module, one line per ROCm stack. This is the view the two
-      aggregates on the Models tab average away: a suite that holds still can still
-      contain a module that doubled, and only this says which one.
+      One panel per HLO module, one line per ROCm stack &mdash; each module against its
+      own past, which is the only comparison these numbers support. A suite-wide
+      average would hide exactly what this is for: a suite that holds still can still
+      contain a module that doubled, and only a per-module line says which one.
       Training HLO is a separate dump and a separate suite: it carries the backward pass, the gradient all-reduce and the optimizer update, none of which inference runs, so a module here has no inference counterpart.
     </p>
     <p class="note">
       <strong>Each panel has its own y axis</strong>, zoomed to that module's own range —
       these modules run from under 2&thinsp;ms to over 1.5&thinsp;s, so a shared scale would
       flatten all but the largest into a single line. Panels are therefore comparable
-      with themselves over time, never with each other; the figures at the top and
-      bottom of each are its own highest and lowest readings.
+      with themselves over time, never with each other. One panel per row, full width,
+      each with its own labelled axes: the x axis carries the date and the
+      <code>openxla/xla</code> commit the run benchmarked.
     </p>
     <div class="legend" id="legend-training"></div>
     <p class="note" id="noise-training"></p>
@@ -166,8 +125,11 @@
     <p class="note">
       One panel per ROCm stack, one line per GPU count: how a runtime&rsquo;s per-request
       latency moves as the same pipeline is spread over more GPUs. Every panel on this
-      tab shares one y axis, so a panel can be read against its neighbours and against
-      the card below.
+      tab shares one y axis, so a panel can be read against the ones above it and against
+      the card below. The figure plotted is the <strong>median</strong> request of each
+      10-second run &mdash; the one that holds still; the tool&rsquo;s p99 is a handful of
+      requests that a single stall moves by an order of magnitude, and its mean and
+      throughput restate the median, so none of the three is drawn.
     </p>
     <div class="legend" id="latency-legend"></div>
     <div class="small-multiples" id="chart-latency-stacks"></div>
@@ -190,11 +152,6 @@
       the pinned releases have a stretch with no readings. A break is drawn as a break:
       nothing is interpolated across it, and the two ends are the same pinned release
       measured either side of a hole.
-    </p>
-    <p class="note">
-      Each figure is one 10-second run per stack per GPU count. The median holds steady;
-      the <strong>p99 is a handful of requests</strong> and a single stall moves it by an
-      order of magnitude, so read it as a count of stalls rather than as latency.
     </p>
   </section>
 

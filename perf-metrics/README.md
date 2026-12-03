@@ -85,27 +85,28 @@ each is one measurement of one pinned commit, and that commit is what a
 regression gets blamed on. Two runs on one day are two points, and the x axis
 is labelled by date, with the UTC time added only where a date repeats.
 
-Three figures describe a run, because none of them is honest alone:
+**One figure: the module.** Every HLO module gets its own line, one panel each,
+split into the inference and training suites -- a module against its own past,
+which is the only comparison these numbers support.
 
-| | What it is | What it hides |
-|---|---|---|
-| **Index** | `100 x geomean(d / d_baseline)`. The typical module, with alphafold3 at 1.6s counting exactly as much as detr at 1.4ms. | That one big module can swing the suite's real cost without moving this. |
-| **Total** | The plain sum. What the suite actually costs. | That it is mostly the three heavy modules (alphafold3, stable diffusion 1.5, sdxl). |
-| **Per module** | Every module's own line, one panel each, split into the inference and training suites. | Nothing -- this is where a regression is actually visible, which is why it gets a tab per suite. |
+The page used to lead with two suite-wide aggregates, a geomean index and a
+total. Both are gone. They averaged away the one thing the suite is watched for:
+a suite that holds still can still contain a module that doubled, and no
+aggregate says which one -- you had to open a per-module tab to find out, which
+is where the reading actually happened. The total had a second problem of its
+own: it is mostly the three heavy modules (alphafold3, stable diffusion 1.5,
+sdxl), so it moved when they moved and said nothing about the other forty.
 
-A geometric mean because these are ratios: an arithmetic mean of a module that
-halved (0.5) and one that doubled (2.0) is 1.25, reporting a 25% regression
-where nothing changed. In logs they cancel.
+`trends.py` still computes them -- the summary it prints on the console reports
+the index per stack, which is a quick sanity check on a nightly without opening
+the page, and the model-category list falls out of the same pass. They are no
+longer written to `trends.json`; `PUBLISHED_SERIES_KEYS` is the switch.
 
 **The core set** of a mode is the modules its *latest* run measured. Anchoring
 on the latest run rather than on the intersection of every run keeps one
 truncated night from permanently shrinking the suite, and keeps a module added
-today from being excluded because last week's runs predate it. A run that did
-not cover the whole core set reports **no total at all** -- a sum over a subset
-is smaller than a sum over the set, which on a chart is indistinguishable from
-things getting faster. The index tolerates the same run, because it averages
-ratios rather than adding them; those points are drawn hollow and carry their
-module count in the tooltip.
+today from being excluded because last week's runs predate it. It is what the
+noise floor is measured over, and what the console summary counts.
 
 **The noise floor** is the 90th percentile of every module's change between
 consecutive runs: about 2.4% on the release stacks and 3.1% on nightly, against
@@ -118,11 +119,17 @@ previous run to difference against -- and the page says so rather than leaving
 the sentence blank.
 
 **Reading a per-module panel.** Each has its **own** y axis, bounded by its own
-highest and lowest readings. The suite runs from detr at 1.4ms to alphafold3 at
-1597ms, so a shared scale would flatten all but the heaviest into one flat line;
-the cost is that panels are comparable with themselves over time and never with
-each other. That is the division of labour on the page: the Models tab compares
-modules with each other, these tabs compare a module with its own past.
+readings. The suite runs from detr at 1.4ms to alphafold3 at 1597ms, so a shared
+scale would flatten all but the heaviest into one flat line; the cost is that
+panels are comparable with themselves over time and never with each other, which
+is the comparison the page is for. Nothing here compares one module's absolute
+cost with another's; the figures are in the table view for anyone who wants to.
+
+Every chart on the page is **one per row, full width** -- panels never sit in
+columns. Side by side they were narrow enough that the x axis could only carry a
+few ticks, which is what had pushed the run's commit into a tooltip; down the
+page each gets a labelled axis with a two-line tick (date, then the commit the
+run benchmarked) and its end labels.
 
 The branch shows what that is for. qwen3 `module_0082` went to 451ms on
 2026-11-07 and back to 44.7ms the next night, while reading 44.6-45.0ms on every
@@ -146,15 +153,20 @@ dimension to the panels and the other to the lines:
 | **Across ROCm stacks** | one GPU count | one ROCm stack | what the stacks cost against each other, at a matched width |
 
 Every panel on the tab shares **one** y axis, taken from the whole selection,
-so a panel can be read against its neighbours and against the other card.
+so a panel can be read against the ones above it and against the other card.
 Colour always encodes the lines *within* a panel and the panel title names the
 other dimension, which is why the two dimensions never share a hue: stacks keep
 palette slots 1-3 on every tab, GPU counts take 5-7 (validated as a set, all
 pairs, both themes -- worst CVD dE 17.6 light / 13.0 dark).
 
-The p50 holds steady near 4ms; the **p99 is a handful of requests** and one
-stall moves it by an order of magnitude (4.4ms to 67ms on 2026-11-12), so the
-page defaults to p50 and says so.
+**One figure: the median.** The tool also writes p99, mean and QPS, and the page
+used to offer all four behind a chip row. It bought nothing. QPS is `1e6/mean`;
+the mean tracks the median except where a stall drags it; and the **p99 is a
+handful of requests**, moved by an order of magnitude by one stall (4.4ms to
+67ms on 2026-11-12), so it counts stalls rather than measuring latency. Three
+more ways to draw one number, two of them misleading. `LATENCY_METRICS` in
+`trends.py` is the single switch: add a row back and it returns to the charts
+and the table together.
 
 The `rocm_version` column is not used: the tool writes the `--label` value into
 it, so a row reads `therock_nightly` rather than a version. `hip_version`
@@ -170,19 +182,19 @@ site/app.js       plain SVG built in the DOM -- no chart library, no build step
 site/styles.css   a copy of ci-metrics/site/styles.css, perf rules appended
 ```
 
-Four tabs over one stack filter, which scopes all four:
+Three tabs over one stack filter, which scopes all three. Which one opens is
+decided by the data -- the first suite the runner produced -- so no tab is the
+page's permanent home:
 
-- **Models** -- the index, the total, and the total split by model category.
-- **Inference** and **Training** -- one small chart per HLO module of that
-  suite, grouped by model category, one line per stack. Two tabs rather than
-  one list because they are two suites: training HLO carries the backward pass,
-  the gradient all-reduce and the optimizer update, so a training module has no
+- **Inference** and **Training** -- one chart per HLO module of that suite,
+  grouped by model category, one line per stack. Two tabs rather than one list
+  because they are two suites: training HLO carries the backward pass, the
+  gradient all-reduce and the optimizer update, so a training module has no
   inference counterpart to sit beside. A tab whose suite the data does not carry
   is removed rather than shown empty.
 - **Latency** -- the HIP latency tool, every stack at every GPU count, as the
-  two cards above. This tab adds two filters of its own: the GPU counts, which
-  scope both cards at once, and the metric (p50, p99, mean, QPS), which picks
-  which of the tool's figures the panels plot.
+  two cards above. This tab adds one filter of its own: the GPU counts, which
+  scope both cards at once.
 
 `styles.css` is a copy rather than a shared file. The two dashboards are
 separate sections of the Pages site deployed by separate workflows, a shared

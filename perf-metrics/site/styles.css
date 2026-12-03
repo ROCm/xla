@@ -151,6 +151,10 @@ a:hover { text-decoration-color: currentColor; }
 }
 
 .filter { display: flex; align-items: center; gap: 10px; }
+/* `display` beats the `hidden` attribute, so a filter scoped to one tab has to
+   say so again here -- without this the GPU chips sat on every tab, scoping
+   nothing on three of them. */
+.filter[hidden] { display: none; }
 .filter.grow { margin-left: auto; }
 
 .filter-label {
@@ -313,18 +317,45 @@ a:hover { text-decoration-color: currentColor; }
 .plot { position: relative; width: 100%; }
 .plot svg { display: block; width: 100%; overflow: visible; }
 
-/* Two columns at full width: four lanes land 2x2 rather than 3 + 1. */
+/* One panel per row, full width, always.
+ *
+ * Not a responsive grid: side-by-side panels are narrow enough that the x axis
+ * can only carry a handful of ticks, which is what pushed the run's commit into
+ * a tooltip. Down the page each panel gets the full column, a readable axis and
+ * its end labels, and the eye compares them by scrolling -- which is the
+ * comparison these panels are for, each against its own past. */
 .small-multiples {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  gap: 18px 24px;
+  grid-template-columns: 1fr;
+  gap: 26px;
+}
+
+/* A panel's heading: name on the left, its qualifier (HIP version, module id)
+   trailing it on the same line, and a hairline under both tying the two to the
+   chart rather than to the paragraph above. */
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
 }
 
 .panel-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-primary);
+  margin: 0;
+  letter-spacing: 0.005em;
+}
+
+/* The axis tick's second line: the commit the run benchmarked, in the same
+   monospace face the tables give shas, a step quieter than the date above it. */
+.tick-sha {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.01em;
+  opacity: 0.78;
 }
 
 /* ---- legend -------------------------------------------------------------- */
@@ -421,7 +452,13 @@ a:hover { text-decoration-color: currentColor; }
 /* Columns that read as names, not as figures. */
 th.lead, td.lead { text-align: left; font-variant-numeric: normal; }
 
-td .sha { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+/* The commit under a run's column name, matching the charts' x-axis tick. */
+th .sha {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  color: var(--text-muted);
+  font-weight: 400;
+}
 .muted { color: var(--text-muted); font-size: 11.5px; }
 
 /* A lane-only tail commit: the two lanes disagree about the same head commit.
@@ -470,7 +507,6 @@ thead tr:first-child th[colspan] {
 }
 thead th { color: var(--text-muted); font-weight: 600; border-bottom-color: var(--axis); }
 tbody tr:hover { background: var(--plane); }
-td.partial { color: var(--text-muted); }
 
 .lane-head {
   color: var(--text-primary);
@@ -495,14 +531,18 @@ td.partial { color: var(--text-muted); }
 
 /* ---- perf-only ----------------------------------------------------------- */
 
-/* The per-module grid. Four columns at full width, down to one on a phone:
-   28 inference panels want to be scannable in a couple of screens, and each
-   panel only has to carry a shape, not a readable axis. */
+/* The per-module panels: one per row, full width.
+ *
+ * These were four to a row, which fitted 28 inference modules into a couple of
+ * screens -- but a 232px panel has room for a shape and nothing else, so the
+ * reader who spotted a step had to hover to find out which run it happened on.
+ * Full width buys every panel a labelled axis carrying the date and the run's
+ * commit, at the price of a longer scroll. */
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
-  gap: 14px 16px;
-  margin-bottom: 22px;
+  grid-template-columns: 1fr;
+  gap: 24px;
+  margin-bottom: 26px;
 }
 
 /* The model category a block of panels belongs to. */
@@ -519,42 +559,26 @@ td.partial { color: var(--text-muted); }
 
 .module-panel {
   /* No card chrome: 43 bordered boxes would read as 43 separate things rather
-     than one grid. The title and the shared gap do the separating. */
+     than one list. The heading rule and the shared gap do the separating. */
   min-width: 0;
 }
 
-.module-panel .panel-title {
+/* The HLO module id, trailing the model name in its panel heading. */
+.panel-sub {
   margin: 0;
-  color: var(--text-primary);
-  font-size: 12px;
-  /* A long model name truncates rather than rewrapping the whole grid row. */
+  margin-left: auto;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  /* A long id truncates rather than pushing the model name off its own line. */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.panel-sub {
-  margin: 0 0 1px;
-  color: var(--text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
-}
-
-/* A module no stack measured. Said in the panel, so the grid keeps its shape
-   rather than silently dropping a cell. */
-.mini-empty {
-  margin: 0;
-  padding: 34px 0;
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 11px;
-  font-style: italic;
-}
-
-/* The panel tooltips are anchored below their chart, so they must float over
-   the row beneath rather than being clipped by it. */
+/* The panel tooltips can be anchored low in their chart, so they must float
+   over what follows rather than being clipped by it. */
 .module-panel .plot { overflow: visible; }
-.module-panel .tip { min-width: 150px; z-index: 6; }
 
 /* A module name: model, then the HLO module inside it. The module id alone is
    not unique -- module_3910 exists in three different models -- so the model

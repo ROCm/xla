@@ -16,14 +16,14 @@ and that commit is the thing a regression gets blamed on. Two runs on one day
 are therefore two points, and the x axis is labelled by date only where the date
 changes.
 
-Three views of the same measurements, because no single one is honest alone:
-
-  index     geomean of each module's ratio to its baseline. The typical module,
-            with alphafold3 (1597ms) counting exactly as much as detr (1.4ms).
-  total_ms  the sum. What the suite actually costs, and therefore dominated by
-            the three heavy modules.
-  per-module  every module's own series, which is where a regression is
-            actually visible -- the two aggregates above average it away.
+**Per module, and only per module.** Every module gets its own series, plotted
+against its own past, because that is where a regression is actually visible.
+The suite-wide aggregates this used to publish alongside them -- the geomean
+index, the total, the per-category splits -- averaged exactly that away: a suite
+that holds still can still contain a module that doubled, and no aggregate says
+which one. They are still computed below (`mode_series`), because the summary
+this prints reads them and the category list falls out of the same pass, but
+`PUBLISHED_SERIES_KEYS` in `main` is what reaches `trends.json`.
 
 `noise_pct` is the p90 of the module-level run-to-run change -- about 2.4% on
 the release stacks and 3.1% on nightly. The tool reports one duration per module
@@ -77,14 +77,16 @@ GROUPS = (
 )
 
 # The latency tool's figures, as `rocm_latency_check_tool.cpp` names them.
-# p50 leads: it is the one that holds still. The p99 of a 10-second run is a
-# handful of requests, and a single stall moves it by an order of magnitude
-# (4.4ms -> 67ms on 2026-11-12), so it reports stalls, not latency.
+#
+# The median alone. The tool also writes p99, mean and qps, and the page used to
+# offer all four behind a chip row -- which bought nothing: qps is 1e6/mean, the
+# mean tracks the median except where a stall drags it, and the p99 of a
+# 10-second run is a handful of requests that a single stall moves by an order of
+# magnitude (4.4ms -> 67ms on 2026-11-12), so it counts stalls rather than
+# measuring latency. Three more ways to draw one number, two of them misleading.
+# Add a row back here and it reappears in the charts and the table together.
 LATENCY_METRICS = (
     ("p50_us", "Median (p50)", "us"),
-    ("p99_us", "Tail (p99)", "us"),
-    ("mean_us", "Mean", "us"),
-    ("qps", "Throughput", "qps"),
 )
 
 # The leaves `run_1gpu_perf.sh` emits, in the order the page shows them. The
@@ -94,6 +96,14 @@ LEAVES = (
     ("inference_1gpu", "Inference"),
     ("training", "Training"),
 )
+
+# What `doc["series"][mode]` carries. The page reads one field per mode: the
+# run-to-run noise floor it quotes under every per-module card. `mode_series`
+# also computes the suite-wide index, the totals and the per-category splits --
+# the summary this prints reads them, and the category list falls out of the
+# same pass -- but nothing has drawn them since the aggregate page was removed,
+# so they are not published. Add a key here to put one back in `trends.json`.
+PUBLISHED_SERIES_KEYS = ("noise_pct",)
 
 # The percentile of the module-level run-to-run change that counts as noise.
 # At p90, one module-pair in ten clears the floor on a quiet night, which is
@@ -453,12 +463,14 @@ def main():
             "run": r["meta"].get("workflow_run"),
         } for r in runs],
         "modes": [{"key": m, "label": labels[m]} for m in modes],
+        # The model categories, which order and head the per-module panels.
         "groups": [{"key": g, "label": group_labels.get(g, g)} for g in groups],
         # The two suites, one per-module tab each.
         "leaves": [{"key": k, "label": l} for k, l in leaves],
-        "series": series,
-        # The modules the aggregates are made of, and every module's own series:
-        # what the per-module charts plot straight out of the file.
+        "series": {m: {k: s[k] for k in PUBLISHED_SERIES_KEYS}
+                   for m, s in series.items()},
+        # Every module, and every module's own series: what the per-module
+        # charts plot straight out of the file.
         "modules": modules,
         "module_values": module_values,
         # Not just the stacks with HLO timings: the page labels the latency
