@@ -39,7 +39,8 @@ labeled line; read the values from there.
 
 ## IMPORTANT: scope and safety
 
-- Read and follow `.claude/skills/rocm-build-safety/SKILL.md` for every
+- Invoke the `rocm-build-safety` skill
+  (`.claude/skills/rocm-build-safety/SKILL.md`) and follow it for every
   build/test invocation in this skill (verifying an already-found fix in
   Step 4, reproducing in Step 5, debugging in Step 6) - it covers the
   rocmless container wrapping, the mandatory RBE strategy flag, narrowing
@@ -80,7 +81,8 @@ labeled line; read the values from there.
 
 ## Step 1 — Check whether this was already analyzed
 
-Read and follow `.claude/skills/already-handled-check/SKILL.md`, using
+Invoke the `already-handled-check` skill
+(`.claude/skills/already-handled-check/SKILL.md`) and follow it, using
 marker `<!-- rocm-nightly-claude-debug:JOB_NAME / STEP_NAME -->`
 (substitute the literal `JOB_NAME`/`STEP_NAME` values you were given, ` / `
 separator, no other change). If the marker is absent from every comment,
@@ -282,12 +284,12 @@ of forcing an inconclusive debugging session.
 
 ## Step 6 (optional, rarely reached) — Debugging techniques
 
-Read and follow `.claude/skills/gpu-debugging/SKILL.md` (gdb
-crash/hang scripts via `--run_under`, VLOG instrumentation, `objdump`
-disassembly for GPU-codegen bugs) - pick the technique matching the error
-signature from Step 3. The VLOG module list is worth adjusting to whatever
-subsystem Step 3 implicated, as explored in the scratch `build_debug.sh`
-for an autotuner/codegen hang.
+Invoke the `gpu-debugging` skill (`.claude/skills/gpu-debugging/SKILL.md`)
+and follow it (gdb crash/hang scripts via `--run_under`, VLOG
+instrumentation, `objdump` disassembly for GPU-codegen bugs) - pick the
+technique matching the error signature from Step 3. The VLOG module list is
+worth adjusting to whatever subsystem Step 3 implicated, as explored in the
+scratch `build_debug.sh` for an autotuner/codegen hang.
 
 ## Step 7 — Decide the outcome and post the final report
 

@@ -51,7 +51,8 @@ each value on its own labeled line; read the values from there.
 
 ## IMPORTANT: scope and safety
 
-- Read and follow `.claude/skills/rocm-build-safety/SKILL.md` for every
+- Invoke the `rocm-build-safety` skill
+  (`.claude/skills/rocm-build-safety/SKILL.md`) and follow it for every
   build/test invocation in this skill (Steps 2-4's reproduce/apply/revert
   cycle, or whatever custom investigation `INSTRUCTIONS` calls for) - it
   covers the rocmless container wrapping, the mandatory RBE strategy flag,
@@ -100,7 +101,8 @@ each value on its own labeled line; read the values from there.
 
 ## Step 0 — Check whether this exact instruction was already acted on
 
-Read and follow `.claude/skills/already-handled-check/SKILL.md`, using
+Invoke the `already-handled-check` skill
+(`.claude/skills/already-handled-check/SKILL.md`) and follow it, using
 marker
 `<!-- rocm-nightly-claude-mention:JOB_NAME / STEP_NAME:INSTRUCTIONS_HASH -->`
 (substitute the literal `JOB_NAME`/`STEP_NAME`/`INSTRUCTIONS_HASH` values
@@ -224,9 +226,10 @@ reached at all for a purely investigative ask with no code change (go
 straight to Step 6 instead). The fix is currently applied in the working
 tree, and nothing has been committed.
 
-Read and follow `.claude/skills/patch-handoff/SKILL.md` - this skill has
-no base-branch-decision sub-step (skip it: your patches always target
-`ROCm/xla`'s own `main`). For the closing line in the PR body, use:
+Invoke the `patch-handoff` skill (`.claude/skills/patch-handoff/SKILL.md`)
+and follow it - this skill has no base-branch-decision sub-step (skip it:
+your patches always target `ROCm/xla`'s own `main`). For the closing line
+in the PR body, use:
 ```
 Automatically verified by reproducing the original failure under heavy
 repetition, applying this fix (green), and reverting it (red again) to

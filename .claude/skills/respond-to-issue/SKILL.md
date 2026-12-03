@@ -55,11 +55,12 @@ labeled line; read the values from there.
 
 ## IMPORTANT: scope and safety
 
-- **If you do build or run anything**, read and follow
-  `.claude/skills/rocm-build-safety/SKILL.md` - this skill doesn't get a
-  lighter version of those rules just because the ask is more open-ended.
-  `.claude/skills/gpu-debugging/SKILL.md` applies unchanged too,
-  if `INSTRUCTIONS` calls for that kind of debugging.
+- **If you do build or run anything**, invoke the `rocm-build-safety` skill
+  (`.claude/skills/rocm-build-safety/SKILL.md`) and follow it - this skill
+  doesn't get a lighter version of those rules just because the ask is more
+  open-ended. The `gpu-debugging` skill
+  (`.claude/skills/gpu-debugging/SKILL.md`) applies unchanged too, if
+  `INSTRUCTIONS` calls for that kind of debugging.
 - **Decision-making before any build (Steps 0-2) is hard-capped at 30
   minutes of wall-clock time**, matching respond-to-mention. Time spent
   actually building/testing (if `INSTRUCTIONS` calls for it) doesn't count
@@ -91,7 +92,8 @@ labeled line; read the values from there.
 
 ## Step 0 — Check whether this exact instruction was already acted on
 
-Read and follow `.claude/skills/already-handled-check/SKILL.md`, using
+Invoke the `already-handled-check` skill
+(`.claude/skills/already-handled-check/SKILL.md`) and follow it, using
 marker `<!-- claude-mention:INSTRUCTIONS_HASH -->` (substitute the literal
 `INSTRUCTIONS_HASH` value you were given, no other change). Keep the
 fetched comments around - Step 1 reads them too.
@@ -145,8 +147,9 @@ question-answering, or build/debug-only ask.
 Only reached if Step 2 ended with an actual code change in the working
 tree. Nothing has been committed.
 
-Read and follow `.claude/skills/patch-handoff/SKILL.md`, including its
-base-branch-decision sub-step - it applies to this skill, since
+Invoke the `patch-handoff` skill (`.claude/skills/patch-handoff/SKILL.md`)
+and follow it, including its base-branch-decision sub-step - it applies to
+this skill, since
 `main`/`rocm-dev-infra` share no git history and the workflow needs to know
 which one to fetch and apply onto before it can push anything. Deciding is
 purely mechanical: look at the path(s) you just touched. If every one of
