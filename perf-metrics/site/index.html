@@ -66,22 +66,30 @@
   <section class="card">
     <h2>Everything at once</h2>
     <p class="note">
-      A column per view, a thumbnail per chart that view draws full size: every
-      training module, every inference module, and the HIP latency of every ROCm
-      stack, over the same runs. Nothing is meant to be read off a thumbnail &mdash;
-      it is a pointer. <strong>Click one</strong> and its full-size chart opens on the
-      tab that owns it, with the labelled axes, the commit under every tick and the
-      table view.
+      A row per view &mdash; training, inference, then the HIP latency of every ROCm
+      stack &mdash; and inside each one a thumbnail of every chart that view draws
+      full size, over the same runs. The two suite rows are split by model
+      category, the same grouping the detail tabs use: a perf change rarely hits
+      one model, it hits a kind of model, and a category that has gone soft reads
+      as a block of panels that moved together.
     </p>
     <p class="note">
-      Scales are not shared between columns, or inside the two suite columns: a
-      module runs anywhere from under 2&thinsp;ms to over 1.5&thinsp;s, so every panel
-      is zoomed to its own range and shows a shape, not a size. The latency column
-      is the exception &mdash; its panels share one scale, because they are the same
-      measurement on three stacks. The two figures on each panel&rsquo;s axis are its
-      own highest and lowest readings; the one beside its name is its latest.
+      Nothing is meant to be read off a thumbnail &mdash; it is a pointer.
+      <strong>Click any panel</strong> and its full-size chart opens on the tab that
+      owns it, scrolled to and briefly highlighted, with the labelled axes, the
+      commit under every tick and the table view. The row headings open their tab
+      at the top.
     </p>
-    <div class="overview" id="overview-cols"></div>
+    <p class="note">
+      Scales are not shared between rows, or between panels inside the two suite
+      rows: a module runs anywhere from under 2&thinsp;ms to over 1.5&thinsp;s, so
+      every panel is zoomed to its own range and shows a shape, not a size. The
+      latency row is the exception &mdash; its panels share one scale, because they
+      are the same measurement on three stacks. The two figures on a panel&rsquo;s
+      axis are its own highest and lowest readings; the one beside its name is its
+      latest.
+    </p>
+    <div class="overview" id="overview-rows"></div>
   </section>
 
   </div><!-- /view-overview -->

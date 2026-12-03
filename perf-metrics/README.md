@@ -130,8 +130,8 @@ in columns there. Side by side they were narrow enough that the x axis could
 only carry a few ticks, which is what had pushed the run's commit into a
 tooltip; down the page each gets a labelled axis with a two-line tick (date,
 then the commit the run benchmarked) and its end labels. The overview is the
-one place columns are right, and it gives up those axes to earn them -- see
-*The page* below.
+one place a grid of charts is right, and it gives up those axes to earn it --
+see *The overview* below.
 
 The branch shows what that is for. qwen3 `module_0082` went to 451ms on
 2026-11-07 and back to 44.7ms the next night, while reading 44.6-45.0ms on every
@@ -186,33 +186,51 @@ site/styles.css   a copy of ci-metrics/site/styles.css, perf rules appended
 
 Four tabs over one stack filter, which scopes all four:
 
-- **Overview** -- a contact sheet of the other three: a column per tab, a
+- **Overview** -- a contact sheet of the other three: a row per tab, a
   thumbnail per chart that tab draws full size. See below.
 - **Training** and **Inference** -- one chart per HLO module of that suite,
   grouped by model category, one line per stack. Two tabs rather than one list
   because they are two suites: training HLO carries the backward pass, the
   gradient all-reduce and the optimizer update, so a training module has no
   inference counterpart to sit beside. **Training leads** here and in the
-  overview's columns: it is the larger suite and the one a compiler change moves
+  overview's rows: it is the larger suite and the one a compiler change moves
   first. A tab whose suite the data does not carry is removed rather than shown
   empty; `LEAVES` in `trends.py` is the order.
 - **Latency** -- the HIP latency tool, every stack at every GPU count, as the
   two cards above. This tab adds one filter of its own: the GPU counts, which
-  scope both cards at once -- and the overview, whose latency column draws the
+  scope both cards at once -- and the overview, whose latency row draws the
   same lines.
 
-**The overview is columns, where every other card is one chart per row.** The
-two are not in tension; they answer different questions. A detail tab is *read*:
-you follow one module across a month and want the axis, the ticks and the commit
-under them. The overview is *scanned*: forty-odd thumbnails at once, looking for
-the one with a step in it, and side by side is the only arrangement that fits
-them on a screen. So a thumbnail is cut to what still reads at a third of a
-column -- two gridlines, the window's two end dates, no commit under them -- and
-nothing is meant to be read off it. It is a pointer: click one and its full-size
-chart opens on the tab that owns it, scrolled to and briefly highlighted, where
-the labelled axes, the commit ticks and the table view are. The table toggle is
-hidden on the overview for the same reason -- each of the other three carries
-the table for its own charts.
+### The overview
+
+**Rows for the three views, columns for the charts inside one.** The row
+headings -- `TRAINING`, `INFERENCE`, `LATENCY` -- are the page's three subjects,
+so they read down the page in that order, each starting at the left margin where
+the eye returns. Inside a row the thumbnails are peers and nothing orders them
+but their category, so they flow across the full width. That is also what lets a
+15-panel row and a 28-panel row sit under each other: as columns, the 3-panel
+latency one was a stub beside a long one, with the right third of the card empty.
+
+**The two suite rows are split by model category** -- Language models, Vision +
+diffusion, Multimodal, Science -- the same grouping and order the detail tabs
+use, from `GROUPS` in `trends.py`. A perf change rarely hits one model; it hits a
+kind of model, and a category that has gone soft reads as a block of panels that
+moved together rather than as a few scattered names. The latency row has no
+category headings: its panels are ROCm stacks, which are not models.
+
+**A thumbnail is a pointer, not a chart to read.** It is cut to what still reads
+at a quarter of the card's width -- two gridlines, the window's two end dates, no
+commit under them, the module id on its own line because five inference model
+names cover two modules each. Click any panel and its full-size chart opens on
+the tab that owns it, **scrolled to and briefly highlighted**; a row heading
+opens its tab at the top. Both are real `<button>`s, so the keyboard reaches
+them in order. The table toggle is hidden here for the same reason the axes are
+thin -- each of the other three tabs carries the table for its own charts.
+
+Grids here, one chart per row there, and the two are not in tension: a detail tab
+is *read* (one module across a month, with the axis and the commit under every
+tick), the overview is *scanned* (forty-odd thumbnails at once, looking for the
+one with a step in it).
 
 `styles.css` is a copy rather than a shared file. The two dashboards are
 separate sections of the Pages site deployed by separate workflows, a shared
