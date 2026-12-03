@@ -5,25 +5,35 @@
  * job uploads. Every definition lives in perf-metrics/trends.py; nothing is
  * recomputed here beyond axis scaling and the percentages the tooltips show.
  *
- * The chart primitives (lineChart, stackPanel, kpiRow, ticks, the crosshair)
- * are the ci-metrics ones with the day axis generalised to a run axis: a perf
- * point is one nightly against one pinned XLA commit, and two nightlies can
- * land on the same day.
+ * The chart primitives (lineChart, kpiRow, ticks, the crosshair) are the
+ * ci-metrics ones with the day axis generalised to a run axis: a perf point is
+ * one nightly against one pinned XLA commit, and two nightlies can land on the
+ * same day.
+ *
+ * Every chart here plots one thing against its own past: an HLO module, or a
+ * (stack, GPU count) latency pair. There is deliberately no suite-wide
+ * aggregate -- see the Tabs note in perf-metrics/README.md.
  */
 'use strict';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+/* The only latency figure the page draws, and the one key `trends.json` now
+ * carries (see LATENCY_METRICS in trends.py for why the other three went). A
+ * constant rather than state: there is nothing left to switch between. */
+const METRIC = 'p50_us';
+
 const state = {
   data: null,
-  tab: 'models',
+  // Resolved at boot from the data: the first suite the runner produced, or the
+  // latency tab if it produced none. No tab is the page's permanent home.
+  tab: null,
   // Every stack the trends.json names, in one order, whichever tab carries it.
   allModes: [],
   modes: new Set(),
   // The latency tab's second dimension; the other tabs have one series per
   // stack and ignore it.
   gpus: new Set(),
-  metric: 'p50_us',
   table: false,
 };
 
@@ -40,9 +50,27 @@ const fmtMs = (v) => {
 };
 
 const fmtUs = (v) => (v == null ? '--' : v >= 1000 ? `${(v / 1000).toFixed(2)}ms` : `${Math.round(v)}µs`);
+
+/*
+ * One number style per axis.
+ *
+ * The formatters above switch unit and precision with the value, which is right
+ * for a lone figure and wrong for a ladder of them: an axis of 100ms, 80.0ms,
+ * 60.0ms reads as two scales spliced together. `.axis` takes the style the
+ * largest tick needs and gives it to every tick, so the ladder is uniform while
+ * tooltips and end labels keep the full precision of each value.
+ */
+fmtMs.axis = (max) => {
+  if (max >= 10000) return (v) => (v == null ? '--' : `${(v / 1000).toFixed(1)}s`);
+  if (max >= 100) return (v) => (v == null ? '--' : `${Math.round(v)}ms`);
+  if (max >= 10) return (v) => (v == null ? '--' : `${v.toFixed(1)}ms`);
+  return (v) => (v == null ? '--' : `${v.toFixed(2)}ms`);
+};
+
+fmtUs.axis = (max) => (max >= 1000
+  ? (v) => (v == null ? '--' : `${(v / 1000).toFixed(2)}ms`)
+  : (v) => (v == null ? '--' : `${Math.round(v)}µs`));
 const fmtQps = (v) => (v == null ? '--' : Math.round(v).toLocaleString());
-const fmtIndex = (v) => (v == null ? '--' : v.toFixed(1));
-const fmtInt = (v) => (v == null ? '--' : Math.round(v).toLocaleString());
 
 const MONTHS = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -55,7 +83,7 @@ const fmtDay = (iso) => {
 const hhmm = (iso) => (iso ? iso.slice(11, 16) : '');
 
 /**
- * The x-axis label for one run.
+ * The x-axis label for one run: a date, and the commit it benchmarked.
  *
  * The date alone, except where another run shares it -- the nightly is also
  * run by hand, so two landed on Nov 4 and two on Nov 6. Those get the UTC time
@@ -65,13 +93,41 @@ function runLabel(i) {
   const runs = state.data.runs;
   const r = runs[i];
   const shared = runs.some((o, k) => k !== i && o.day === r.day);
-  return shared ? `${fmtDay(r.day)} ${hhmm(r.iso)}` : fmtDay(r.day);
+  return {
+    day: shared ? `${fmtDay(r.day)} ${hhmm(r.iso)}` : fmtDay(r.day),
+    sha: r.commit || '',
+  };
+}
+
+/**
+ * One two-line x-axis tick: the date, with the run's `openxla/xla` commit set
+ * under it.
+ *
+ * The commit is on the axis rather than only in the tooltip because it is what
+ * a reader goes looking for the moment a line steps, and an axis of bare dates
+ * sends them hunting for it. It is set one size down, in the monospace face the
+ * rest of the page gives shas, so it reads as the date's footnote and not as a
+ * second axis competing with it.
+ */
+function tickLabel(g, px, py, i, size = 11) {
+  const { day, sha } = runLabel(i);
+  const t = svg('text', {
+    x: px, y: py, 'text-anchor': 'middle', fill: 'var(--text-muted)', 'font-size': size,
+  });
+  const top = svg('tspan', { x: px });
+  top.textContent = day;
+  t.append(top);
+  if (sha) {
+    const bot = svg('tspan', {
+      x: px, dy: size + 1.5, class: 'tick-sha', 'font-size': size - 1.5,
+    });
+    bot.textContent = sha;
+    t.append(bot);
+  }
+  g.append(t);
 }
 
 const modeColor = (i) => `var(--series-${i + 1})`;
-/* Group colours continue after the modes, so a category band is never the same
- * hue as a stack's line on the chart above it. */
-const groupColor = (i) => `var(--series-${((i + 3) % 7) + 1})`;
 /* GPU counts take slots 5-7, clear of the stacks in 1-3. The latency tab draws
  * both dimensions on one screen -- stacks as the lines of one set of panels,
  * GPU counts as the lines of the other -- so a hue that means "ROCm 10.1" in
@@ -122,12 +178,6 @@ function swatch(color, dashed) {
   return el('span', { class: dashed ? 'swatch dashed' : 'swatch', style: `--c:${color}` });
 }
 
-/** A link, or plain text when there is nothing to point at. */
-function link(href, text, title, cls) {
-  return href ? el('a', { href, text, title, class: cls, target: '_blank', rel: 'noopener' })
-              : el('span', { text, title, class: cls });
-}
-
 /* ---- scales -------------------------------------------------------------- */
 
 /** Round a maximum up to a readable tick step, and return the tick values. */
@@ -157,14 +207,32 @@ function labelIndices(n, x, minGap) {
   return idxs;
 }
 
+/**
+ * Which points of a series get a drawn marker.
+ *
+ * All of them while the axis is short enough to carry them. Past that a dot per
+ * run is more ink than line -- a month of nightlies times three stacks is over
+ * 150 dots, and the shape of the line is the thing being read -- so only the
+ * ends of each unbroken stretch are kept: the first and last reading, and both
+ * sides of every gap. A stretch of one is a lone reading with no line to draw,
+ * and is marked at any density.
+ */
+function markIndices(values, dense) {
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    if (values[i] == null) continue;
+    // `values[-1]` and `values[length]` are undefined, so the series' own two
+    // ends count as ends of a stretch without a special case.
+    if (!dense || values[i - 1] == null || values[i + 1] == null) out.push(i);
+  }
+  return out;
+}
+
 /* ---- line chart ---------------------------------------------------------- */
 
 /**
  * A multi-series line chart over the shared run axis.
- * `series` is [{label, color, values[], dash?, n?, ok?}]; nulls break the line.
- * `ok[i]` false draws that point hollow -- a run that did not measure the whole
- * suite is still plotted, because the gap is itself worth seeing, but it is
- * never drawn as if it were a clean reading.
+ * `series` is [{label, color, values[], dash?}]; nulls break the line.
  *
  * `zeroBased` is false for indices and latencies, whose interesting range is a
  * few percent above a large floor: a zero-based axis would flatten every one
@@ -182,10 +250,11 @@ function lineChart(host, {
   const runs = state.data.runs;
   host.textContent = '';
   const width = Math.max(320, host.clientWidth);
+  // The bottom band holds two lines of tick: the date and the commit under it.
   // Without end labels the right margin only has to hold the last x-axis
   // label's overhang: those are centred on the final run, and "Nov 13 02:12"
   // is half as wide again as "Nov 13".
-  const M = { top: 14, right: directLabels ? 92 : 34, bottom: 30, left: 62 };
+  const M = { top: 14, right: directLabels ? 92 : 38, bottom: 46, left: 62 };
   const H = height;
   const plotW = width - M.left - M.right;
   const plotH = H - M.top - M.bottom;
@@ -210,7 +279,9 @@ function lineChart(host, {
   const g = svg('g', { transform: `translate(${M.left},${M.top})` });
   root.append(g);
 
-  // Gridlines: solid hairlines, one step off the surface.
+  // Gridlines: solid hairlines, one step off the surface. The ticks take one
+  // style for the whole ladder (see `fmt.axis`), not one per value.
+  const tickFmt = fmt.axis ? fmt.axis(scale.max) : fmt;
   for (const v of scale.values) {
     g.append(svg('line', {
       x1: 0, x2: plotW, y1: y(v), y2: y(v), stroke: 'var(--grid)', 'stroke-width': 1,
@@ -219,21 +290,44 @@ function lineChart(host, {
       x: -10, y: y(v) + 4, 'text-anchor': 'end',
       fill: 'var(--text-muted)', 'font-size': 11, 'font-variant-numeric': 'tabular-nums',
     });
-    t.textContent = fmt(v);
+    t.textContent = tickFmt(v);
     g.append(t);
   }
 
-  for (const i of labelIndices(runs.length, x, 74)) {
-    const t = svg('text', {
-      x: x(i), y: plotH + 20, 'text-anchor': 'middle',
-      fill: 'var(--text-muted)', 'font-size': 11,
-    });
-    t.textContent = runLabel(i);
-    g.append(t);
+  for (const i of labelIndices(runs.length, x, 78)) {
+    tickLabel(g, x(i), plotH + 19, i);
   }
   g.append(svg('line', {
     x1: 0, x2: plotW, y1: plotH, y2: plotH, stroke: 'var(--axis)', 'stroke-width': 1,
   }));
+
+  // A wash under a lone line, which has nothing to be confused with: it gives
+  // the one series a body instead of a hairline adrift in the panel. Never with
+  // two or more -- overlapping washes muddy into a colour that is in no
+  // palette, and the lines themselves stop being the loudest thing.
+  if (series.length === 1) {
+    const s = series[0];
+    const id = `wash-${Math.random().toString(36).slice(2, 9)}`;
+    const grad = svg('linearGradient', { id, x1: 0, y1: 0, x2: 0, y2: 1 });
+    grad.append(svg('stop', { offset: 0, 'stop-color': s.color, 'stop-opacity': 0.16 }));
+    grad.append(svg('stop', { offset: 1, 'stop-color': s.color, 'stop-opacity': 0 }));
+    const defs = svg('defs');
+    defs.append(grad);
+    root.append(defs);
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) {
+        g.append(svg('path', {
+          d: `M${run.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('L')}`
+            + `L${run[run.length - 1][0].toFixed(1)},${plotH}L${run[0][0].toFixed(1)},${plotH}Z`,
+          fill: `url(#${id})`, stroke: 'none',
+        }));
+      }
+      run = [];
+    };
+    s.values.forEach((v, i) => (v == null ? flush() : run.push([x(i), y(v)])));
+    flush();
+  }
 
   // Lines, broken across null runs.
   for (const s of series) {
@@ -253,28 +347,33 @@ function lineChart(host, {
     flush();
   }
 
-  // Markers. Perf runs are few, so every point gets one: a lone measurement
-  // with no neighbours would otherwise draw nothing at all.
+  // Markers, thinned on a long axis to the ends of each unbroken stretch --
+  // see markIndices. The latest reading always survives the thinning: it is
+  // where the eye goes first, and it carries the end label.
+  const dense = runs.length > 18;
   for (const s of series) {
-    s.values.forEach((v, i) => {
-      if (v == null) return;
-      const thin = s.ok ? s.ok[i] === false : false;
+    const marks = new Set(markIndices(s.values, dense));
+    const last = lastIndex(s.values);
+    if (last >= 0) marks.add(last);
+    for (const i of [...marks].sort((a, b) => a - b)) {
       g.append(svg('circle', {
-        cx: x(i), cy: y(v), r: 4,
-        fill: thin ? 'var(--surface-1)' : s.color,
-        stroke: thin ? s.color : 'var(--surface-1)', 'stroke-width': 2,
+        cx: x(i), cy: y(s.values[i]), r: i === last ? 4.5 : 3.75,
+        fill: s.color, stroke: 'var(--surface-1)', 'stroke-width': 2,
       }));
-    });
+    }
   }
 
-  // Direct labels at the line ends, skipped where they would collide.
+  // Direct labels in the right margin, skipped where they would collide.
+  //
+  // Only for a series that reaches the last run. A stack that stopped being
+  // measured in the middle of the window ends mid-plot, where its label lands
+  // on top of whatever is still being drawn there -- and it is not a current
+  // figure anyway. Its last reading stays in the tooltip and the table.
   if (directLabels) {
     const ends = series
       .map((s) => {
-        for (let i = s.values.length - 1; i >= 0; i--) {
-          if (s.values[i] != null) return { s, i, v: s.values[i] };
-        }
-        return null;
+        const i = lastIndex(s.values);
+        return i === runs.length - 1 ? { s, i, v: s.values[i] } : null;
       })
       .filter(Boolean)
       .sort((a, b) => y(a.v) - y(b.v));
@@ -324,14 +423,10 @@ function lineChart(host, {
       el('span', { class: 'tip-flag', text: r.commit ? `xla ${r.commit}` : '' }),
     ]));
     for (const s of series) {
-      const flags = [];
-      if (s.ok && s.ok[i] === false) flags.push('partial');
-      if (s.n && s.n[i] != null && s.n[i] !== (s.core ?? s.n[i])) flags.push(`n=${s.n[i]}`);
       tip.append(el('div', { class: 'tip-row' }, [
         swatch(s.color, s.dash),
         el('span', { text: s.label }),
         el('span', { class: 'v', text: fmt(s.values[i]) }),
-        el('span', { class: 'n', text: flags.join(' · ') }),
       ]));
     }
     tip.classList.add('on');
@@ -373,137 +468,6 @@ function lineChart(host, {
   });
 }
 
-/* ---- stacked area (small multiples) -------------------------------------- */
-
-/** Total ms per run for one mode; also the small-multiple scale. */
-function modeTotals(mode) {
-  const d = state.data;
-  return d.runs.map((_, i) =>
-    d.groups.reduce((a, g) => a + (d.series[mode][`group_${g.key}`]?.[i] ?? 0), 0));
-}
-
-function stackPanel(host, mode, sharedMax) {
-  const d = state.data;
-  const runs = d.runs;
-  const row = d.series[mode.key];
-
-  const width = Math.max(260, host.clientWidth);
-  const M = { top: 12, right: 12, bottom: 26, left: 52 };
-  const H = 190;
-  const plotW = width - M.left - M.right;
-  const plotH = H - M.top - M.bottom;
-
-  // Every panel shares one y scale -- panels on their own scales would make
-  // stacks with very different totals look identical.
-  const totals = modeTotals(mode.key);
-  const scale = ticks(sharedMax, 3);
-  const x = (i) => (runs.length === 1 ? plotW / 2 : (i / (runs.length - 1)) * plotW);
-  const y = (v) => plotH - (v / scale.max) * plotH;
-
-  const root = svg('svg', { viewBox: `0 0 ${width} ${H}`, height: H, role: 'img' });
-  const g = svg('g', { transform: `translate(${M.left},${M.top})` });
-  root.append(g);
-
-  for (const v of scale.values) {
-    g.append(svg('line', {
-      x1: 0, x2: plotW, y1: y(v), y2: y(v), stroke: 'var(--grid)', 'stroke-width': 1,
-    }));
-    const t = svg('text', {
-      x: -9, y: y(v) + 4, 'text-anchor': 'end', fill: 'var(--text-muted)',
-      'font-size': 10.5, 'font-variant-numeric': 'tabular-nums',
-    });
-    t.textContent = fmtMs(v);
-    g.append(t);
-  }
-
-  // Bands, bottom-up. Gaps split a band into separate runs so a missing run is
-  // never bridged with a straight line.
-  const base = runs.map(() => 0);
-  d.groups.forEach((p, pi) => {
-    const vals = row[`group_${p.key}`] || runs.map(() => null);
-    let run = [];
-    const flush = () => {
-      if (run.length > 1) {
-        const up = run.map((r) => `${r.x.toFixed(1)},${y(r.top).toFixed(1)}`);
-        const down = run.slice().reverse().map((r) => `${r.x.toFixed(1)},${y(r.bot).toFixed(1)}`);
-        g.append(svg('path', {
-          d: `M${up.join('L')}L${down.join('L')}Z`,
-          fill: groupColor(pi), 'fill-opacity': 0.85,
-        }));
-        // 2px surface gap between touching segments -- never a border stroke.
-        g.append(svg('path', {
-          d: `M${up.join('L')}`, fill: 'none',
-          stroke: 'var(--surface-1)', 'stroke-width': 2,
-        }));
-      }
-      run = [];
-    };
-    vals.forEach((v, i) => {
-      if (v == null) { flush(); return; }
-      run.push({ x: x(i), bot: base[i], top: base[i] + v });
-      base[i] += v;
-    });
-    flush();
-  });
-
-  for (const i of labelIndices(runs.length, x, 70)) {
-    const t = svg('text', {
-      x: x(i), y: plotH + 18, 'text-anchor': 'middle',
-      fill: 'var(--text-muted)', 'font-size': 10.5,
-    });
-    t.textContent = runLabel(i);
-    g.append(t);
-  }
-  g.append(svg('line', {
-    x1: 0, x2: plotW, y1: plotH, y2: plotH, stroke: 'var(--axis)', 'stroke-width': 1,
-  }));
-
-  host.append(root);
-
-  const tip = el('div', { class: 'tip' });
-  host.append(tip);
-  const rule = svg('line', { y1: 0, y2: plotH, stroke: 'var(--axis)', 'stroke-width': 1, opacity: 0 });
-  g.append(rule);
-
-  const show = (i) => {
-    rule.setAttribute('x1', x(i));
-    rule.setAttribute('x2', x(i));
-    rule.setAttribute('opacity', 1);
-    tip.textContent = '';
-    tip.append(el('div', { class: 'tip-head' }, [
-      el('span', { text: `${fmtDay(runs[i].day)} ${hhmm(runs[i].iso)}` }),
-      el('span', { class: 'tip-flag', text: totals[i] ? `total ${fmtMs(totals[i])}` : 'no total' }),
-    ]));
-    // Largest group first: the reader wants the dominant one, not the order.
-    d.groups
-      .map((p, pi) => ({ p, pi, v: row[`group_${p.key}`]?.[i] }))
-      .filter((r) => r.v != null && r.v > 0)
-      .sort((a, b) => b.v - a.v)
-      .forEach((r) => {
-        tip.append(el('div', { class: 'tip-row' }, [
-          swatch(groupColor(r.pi)),
-          el('span', { text: r.p.label }),
-          el('span', { class: 'v', text: fmtMs(r.v) }),
-        ]));
-      });
-    tip.classList.add('on');
-    const tw = tip.offsetWidth || 200;
-    tip.style.left = `${Math.min(Math.max(M.left + x(i) - tw / 2, 4), width - tw - 4)}px`;
-    tip.style.top = `${M.top + 4}px`;
-  };
-
-  g.append(svg('rect', { x: 0, y: 0, width: plotW, height: plotH, fill: 'transparent' }));
-  root.addEventListener('mousemove', (e) => {
-    const box = root.getBoundingClientRect();
-    const px = ((e.clientX - box.left) / box.width) * width - M.left;
-    show(Math.max(0, Math.min(runs.length - 1, Math.round((px / plotW) * (runs.length - 1)))));
-  });
-  root.addEventListener('mouseleave', () => {
-    rule.setAttribute('opacity', 0);
-    tip.classList.remove('on');
-  });
-}
-
 /* ---- pieces -------------------------------------------------------------- */
 
 function activeModes() {
@@ -522,19 +486,6 @@ function latencyModes() {
 /** The GPU counts the latency tool was run on, filtered by the GPU chips. */
 function activeGpus() {
   return (state.data.latency?.gpus ?? []).filter((g) => state.gpus.has(g));
-}
-
-/** The index/total series for the active stacks, with their coverage flags. */
-function modeSeries(field) {
-  return activeModes().map((m) => ({
-    key: m.key,
-    label: m.label,
-    color: m.color,
-    values: state.data.series[m.key][field],
-    ok: state.data.series[m.key].complete,
-    n: state.data.series[m.key].n,
-    core: state.data.series[m.key].core,
-  }));
 }
 
 const lastIndex = (vals) => {
@@ -601,49 +552,7 @@ function emptyState(host, what) {
   ]));
 }
 
-/* ---- models tab ---------------------------------------------------------- */
-
-function renderGroupLegend() {
-  const host = document.getElementById('group-legend');
-  host.textContent = '';
-  state.data.groups.forEach((p, i) => {
-    host.append(el('span', { class: 'legend-item' }, [
-      swatch(groupColor(i)), el('span', { text: p.label }),
-    ]));
-  });
-}
-
-/** The headline the index card leads with. */
-function indexStat() {
-  const host = document.getElementById('index-stat');
-  host.textContent = '';
-  const modes = activeModes();
-  if (!modes.length) return;
-  const m = modes[modes.length - 1];
-  const vals = state.data.series[m.key].index;
-  const a = firstIndex(vals);
-  const b = lastIndex(vals);
-  if (a < 0 || b < 0) return;
-  if (a === b) {
-    // Every stack's baseline is its own first measurement, so on a one-point
-    // window they all read exactly 100. Three identical tiles otherwise look
-    // like three stacks of identical speed, which is not what this measures:
-    // the index compares a stack with its own past, never with another stack.
-    host.append(el('span', {
-      text: 'One run in the window, so every stack sits at its own baseline of 100. '
-        + 'The index compares a stack with its own past, not with the other stacks — '
-        + 'it will separate from the next run on.',
-    }));
-    return;
-  }
-  const change = vals[b] - vals[a];
-  const word = Math.abs(change) < 0.5 ? 'level with'
-    : change < 0 ? 'faster than' : 'slower than';
-  host.append(el('span', {
-    html: `<span class="hl">${m.label}</span> is at <span class="hl">${fmtIndex(vals[b])}</span>, `
-      + `${Math.abs(change).toFixed(1)}% ${word} ${fmtDay(state.data.runs[a].day)}.`,
-  }));
-}
+/* ---- per-module tabs ----------------------------------------------------- */
 
 /* The noise floor needs two runs to exist, so a first run has none. Said out
  * loud wherever it is quoted: a blank line there reads as a missing figure,
@@ -656,56 +565,6 @@ const noiseSentence = (parts) =>
   `Run-to-run noise floor, the 90th percentile of every module's change between `
   + `consecutive runs: ${parts.join(', ')}. A move smaller than that is the measurement, `
   + `not the stack.`;
-
-/** The noise floor, in the card that needs it to be read correctly. */
-function noiseNote() {
-  const host = document.getElementById('noise-note');
-  host.textContent = '';
-  const parts = activeModes()
-    .map((m) => [m, state.data.series[m.key].noise_pct])
-    .filter(([, v]) => v != null)
-    .map(([m, v]) => `${m.label} ±${(v * 100).toFixed(1)}%`);
-  host.append(el('span', { text: parts.length ? noiseSentence(parts) : NO_NOISE_YET }));
-}
-
-function renderGroups() {
-  const host = document.getElementById('chart-groups');
-  host.textContent = '';
-  const modes = activeModes();
-  // One scale for every panel, so the panels can be read against each other.
-  const sharedMax = Math.max(
-    ...modes.flatMap((m) => modeTotals(m.key)).filter((v) => v > 0), 1);
-
-  // Build every panel before drawing any: a panel measured while it is the
-  // grid's only child reports the full width, and the grid then reflows to two
-  // columns under it, leaving that panel's viewBox scaled down.
-  const plots = modes.map((m) => {
-    const panel = el('div', {});
-    panel.append(el('p', { class: 'panel-title', text: m.label }));
-    const plot = el('div', { class: 'plot' });
-    panel.append(plot);
-    host.append(panel);
-    return plot;
-  });
-  modes.forEach((m, i) => stackPanel(plots[i], m, sharedMax));
-}
-
-function renderModels() {
-  kpiRow(document.getElementById('kpis'), modeSeries('index'),
-         { fmt: fmtIndex, better: 'down', fallback: 'execution time index' });
-  indexStat();
-  noiseNote();
-  lineChart(document.getElementById('chart-index'), {
-    series: modeSeries('index'), fmt: fmtIndex, zeroBased: false,
-  });
-  lineChart(document.getElementById('chart-total'), {
-    series: modeSeries('total_ms'), fmt: fmtMs, zeroBased: false,
-  });
-  renderGroupLegend();
-  renderGroups();
-}
-
-/* ---- per-module tabs ----------------------------------------------------- */
 
 /** The modules of one suite, in the group order the page uses elsewhere. */
 function leafModules(leaf) {
@@ -722,126 +581,22 @@ const shortModel = (m) =>
   (m.model.startsWith(`${m.group}_`) ? m.model.slice(m.group.length + 1) : m.model);
 
 /**
- * One module's own chart: small, its own y scale, no axis furniture.
+ * One module's own panel, drawn with the page's one line chart.
  *
- * Deliberately *not* zero-based and not shared with its neighbours. These
- * panels exist to show a module against itself over time -- the aggregates on
- * the Models tab are what compare modules with each other -- so each is zoomed
- * to its own range. That magnifies noise by construction, which is why the
- * card states the run-to-run floor: a wobble under it is the measurement.
+ * Deliberately *not* zero-based and not shared with its neighbours. A panel
+ * shows one module against its own past -- the comparison the page exists for
+ * -- so each is zoomed to its own range. That magnifies noise by construction,
+ * which is why the card states the run-to-run floor: a wobble under it is the
+ * measurement.
+ *
+ * One panel per row, so there is room for the same axes, ticks, end labels and
+ * crosshair as every other chart. The sparkline this replaced had none of them:
+ * at four to a row it could only carry a shape, and the run a step happened on
+ * -- the thing a reader opens this tab to find -- was reachable only by hovering
+ * each panel in turn.
  */
-function miniChart(host, series) {
-  const runs = state.data.runs;
-  const width = Math.max(180, host.clientWidth);
-  const M = { top: 10, right: 10, bottom: 14, left: 46 };
-  const H = 104;
-  const plotW = width - M.left - M.right;
-  const plotH = H - M.top - M.bottom;
-
-  const flat = series.flatMap((s) => s.values).filter((v) => v != null);
-  if (!flat.length) {
-    host.append(el('p', { class: 'mini-empty', text: 'not measured' }));
-    return;
-  }
-  const hi = Math.max(...flat);
-  const lo = Math.min(...flat);
-  // A flat series still needs a band, or every point lands on one pixel row.
-  const pad = hi > lo ? (hi - lo) * 0.18 : Math.max(hi * 0.02, 1e-9);
-  const top = hi + pad;
-  const bot = Math.max(0, lo - pad);
-  const x = (i) => (runs.length === 1 ? plotW / 2 : (i / (runs.length - 1)) * plotW);
-  const y = (v) => plotH - ((v - bot) / (top - bot)) * plotH;
-
-  const root = svg('svg', { viewBox: `0 0 ${width} ${H}`, height: H, role: 'img' });
-  const g = svg('g', { transform: `translate(${M.left},${M.top})` });
-  root.append(g);
-
-  // Two gridlines only: the panel is 104px tall and a ladder would fill it.
-  for (const v of [hi, lo]) {
-    g.append(svg('line', {
-      x1: 0, x2: plotW, y1: y(v), y2: y(v), stroke: 'var(--grid)', 'stroke-width': 1,
-    }));
-    const t = svg('text', {
-      x: -7, y: y(v) + 3.5, 'text-anchor': 'end', fill: 'var(--text-muted)',
-      'font-size': 9.5, 'font-variant-numeric': 'tabular-nums',
-    });
-    t.textContent = fmtMs(v);
-    g.append(t);
-  }
-
-  for (const s of series) {
-    let run = [];
-    const flush = () => {
-      if (run.length > 1) {
-        g.append(svg('path', {
-          d: run.map((p, k) => `${k ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(''),
-          fill: 'none', stroke: s.color, 'stroke-width': 1.75,
-          'stroke-linejoin': 'round', 'stroke-linecap': 'round',
-        }));
-      } else if (run.length === 1) {
-        // A lone reading is a dot; a one-point path draws nothing.
-        g.append(svg('circle', { cx: run[0][0], cy: run[0][1], r: 2.5, fill: s.color }));
-      }
-      run = [];
-    };
-    s.values.forEach((v, i) => (v == null ? flush() : run.push([x(i), y(v)])));
-    flush();
-  }
-
-  const rule = svg('line', { y1: 0, y2: plotH, stroke: 'var(--axis)', 'stroke-width': 1, opacity: 0 });
-  g.append(rule);
-  const dots = svg('g', { opacity: 0 });
-  g.append(dots);
-  host.append(root);
-  const tip = el('div', { class: 'tip' });
-  host.append(tip);
-
-  const show = (i) => {
-    rule.setAttribute('x1', x(i));
-    rule.setAttribute('x2', x(i));
-    rule.setAttribute('opacity', 1);
-    dots.textContent = '';
-    for (const s of series) {
-      if (s.values[i] == null) continue;
-      dots.append(svg('circle', {
-        cx: x(i), cy: y(s.values[i]), r: 3.5, fill: s.color,
-        stroke: 'var(--surface-1)', 'stroke-width': 1.5,
-      }));
-    }
-    dots.setAttribute('opacity', 1);
-
-    const r = runs[i];
-    tip.textContent = '';
-    tip.append(el('div', { class: 'tip-head' }, [
-      el('span', { text: `${fmtDay(r.day)} ${hhmm(r.iso)}` }),
-      el('span', { class: 'tip-flag', text: r.commit ? `xla ${r.commit}` : '' }),
-    ]));
-    for (const s of series) {
-      tip.append(el('div', { class: 'tip-row' }, [
-        swatch(s.color),
-        el('span', { text: s.label }),
-        el('span', { class: 'v', text: fmtMs(s.values[i]) }),
-      ]));
-    }
-    tip.classList.add('on');
-    const tw = tip.offsetWidth || 190;
-    tip.style.left = `${Math.min(Math.max(M.left + x(i) - tw / 2, 0), Math.max(width - tw, 0))}px`;
-    tip.style.top = `${H - 4}px`;
-  };
-
-  g.append(svg('rect', {
-    x: 0, y: 0, width: plotW, height: plotH, fill: 'transparent', style: 'cursor:crosshair',
-  }));
-  root.addEventListener('mousemove', (e) => {
-    const box = root.getBoundingClientRect();
-    const px = ((e.clientX - box.left) / box.width) * width - M.left;
-    show(Math.max(0, Math.min(runs.length - 1, Math.round((px / plotW) * (runs.length - 1)))));
-  });
-  root.addEventListener('mouseleave', () => {
-    rule.setAttribute('opacity', 0);
-    dots.setAttribute('opacity', 0);
-    tip.classList.remove('on');
-  });
+function modulePanel(host, series) {
+  lineChart(host, { series, fmt: fmtMs, zeroBased: false, height: 228 });
 }
 
 /** The run-to-run floor, for the card that has to be read against it. */
@@ -896,8 +651,8 @@ function renderLeaf(leaf) {
   const labels = Object.fromEntries(state.data.groups.map((g) => [g.key, g.label]));
 
   // Every panel is built before any is drawn: a panel measured while it is its
-  // grid's only child reports the full width, and the grid then reflows to
-  // several columns under it, leaving that panel's viewBox scaled down.
+  // container's only child can report a width the container has not settled on
+  // yet, leaving that panel's viewBox scaled against the wrong one.
   const plots = [];
   let group = null;
   let grid = null;
@@ -909,14 +664,18 @@ function renderLeaf(leaf) {
       host.append(grid);
     }
     const panel = el('div', { class: 'module-panel' });
-    panel.append(el('p', { class: 'panel-title', text: shortModel(m) }));
-    panel.append(el('p', { class: 'panel-sub', text: m.module || 'single module' }));
+    // Model and module id on one line: a full-width panel has the room, and two
+    // stacked heading lines over every chart is a column of text down the tab.
+    panel.append(el('div', { class: 'panel-head' }, [
+      el('span', { class: 'panel-title', text: shortModel(m) }),
+      el('span', { class: 'panel-sub', text: m.module || 'single module' }),
+    ]));
     const plot = el('div', { class: 'plot' });
     panel.append(plot);
     grid.append(panel);
     plots.push([plot, m.key]);
   }
-  for (const [plot, key] of plots) miniChart(plot, moduleSeries(key));
+  for (const [plot, key] of plots) modulePanel(plot, moduleSeries(key));
 }
 
 /* ---- latency tab --------------------------------------------------------- */
@@ -946,7 +705,7 @@ function latencyLinesByGpu(mode) {
       key: `${mode}|${s.g}`,
       label: gpuLabel(s.g),
       color: gpuColorOf(s.g),
-      values: s.row[state.metric],
+      values: s.row[METRIC],
     }));
 }
 
@@ -959,7 +718,7 @@ function latencyLinesByMode(gpus) {
       key: `${s.m.key}|${gpus}`,
       label: s.m.label,
       color: s.m.color,
-      values: s.row[state.metric],
+      values: s.row[METRIC],
     }));
 }
 
@@ -975,7 +734,7 @@ function latencyRange() {
   const vals = [];
   for (const m of latencyModes()) {
     for (const g of activeGpus()) {
-      for (const v of latencyRow(m.key, g)?.[state.metric] ?? []) {
+      for (const v of latencyRow(m.key, g)?.[METRIC] ?? []) {
         if (v != null) vals.push(v);
       }
     }
@@ -995,8 +754,8 @@ function renderLegendInto(id, items) {
 }
 
 const metricDef = () =>
-  state.data.latency?.metrics.find((m) => m.key === state.metric)
-  ?? { key: state.metric, label: state.metric, unit: 'us' };
+  state.data.latency?.metrics.find((m) => m.key === METRIC)
+  ?? { key: METRIC, label: METRIC, unit: 'us' };
 
 const latencyFmt = () => (metricDef().unit === 'qps' ? fmtQps : fmtUs);
 
@@ -1022,7 +781,7 @@ function latencyStat() {
 
   const fmt = latencyFmt();
   const latest = (mode, g) => {
-    const vals = latencyRow(mode, g)?.[state.metric];
+    const vals = latencyRow(mode, g)?.[METRIC];
     if (!vals) return null;
     const i = lastIndex(vals);
     return i < 0 ? null : { v: vals[i], day: fmtDay(d.runs[i].day) };
@@ -1056,11 +815,11 @@ function latencyStat() {
 }
 
 /**
- * One card of panels, built in two passes.
+ * One card of panels, one per row, built in two passes.
  *
  * Every panel is created before any is drawn: a panel measured while it is the
- * grid's only child reports the full width, and the grid then reflows to two
- * columns under it, leaving that panel's viewBox scaled down.
+ * container's only child can report a width the container has not settled on
+ * yet, leaving that panel's viewBox scaled against the wrong one.
  */
 function panelRow(host, panels, { fmt, range }) {
   host.textContent = '';
@@ -1070,17 +829,19 @@ function panelRow(host, panels, { fmt, range }) {
   }
   const plots = panels.map((p) => {
     const panel = el('div', {});
-    panel.append(el('p', { class: 'panel-title', text: p.title }));
-    // A non-breaking space where a panel has no sub-label: a panel missing a
-    // line of heading would otherwise sit higher than the ones beside it.
-    panel.append(el('p', { class: 'panel-sub', text: p.sub || ' ' }));
+    panel.append(el('div', { class: 'panel-head' }, [
+      el('span', { class: 'panel-title', text: p.title }),
+      p.sub ? el('span', { class: 'panel-sub', text: p.sub }) : null,
+    ]));
     const plot = el('div', { class: 'plot' });
     panel.append(plot);
     host.append(panel);
     return plot;
   });
+  // Full-width panels have room for the end labels a row of narrow ones had to
+  // go without, so the latest figure of every line is on the chart itself.
   panels.forEach((p, i) => lineChart(plots[i], {
-    series: p.series, fmt, range, zeroBased: false, directLabels: false, height: 206,
+    series: p.series, fmt, range, zeroBased: false, height: 236,
   }));
 }
 
@@ -1094,7 +855,7 @@ function latencyKpis() {
       tiles.push({
         label: `${m.label} · ${gpuLabel(g)}`,
         color: gpuColorOf(g),
-        values: row[state.metric],
+        values: row[METRIC],
       });
     }
   }
@@ -1148,45 +909,6 @@ function renderLatency() {
 
 /* ---- tables -------------------------------------------------------------- */
 
-function renderModelsTable(host) {
-  const d = state.data;
-  const cols = [
-    ['Run', (m, i) => `${fmtDay(d.runs[i].day)} ${hhmm(d.runs[i].iso)}`],
-    ['XLA', () => null],  // filled as a link below
-    ['Modules', (m, i) => fmtInt(d.series[m].n[i])],
-    ['Index', (m, i) => fmtIndex(d.series[m].index[i])],
-    ['Total', (m, i) => fmtMs(d.series[m].total_ms[i])],
-    ...d.groups.map((g) => [g.label, (m, i) => fmtMs(d.series[m][`group_${g.key}`]?.[i])]),
-  ];
-
-  const table = el('table');
-  const thead = el('thead');
-  thead.append(el('tr', {}, cols.map(([h]) => el('th', { text: h, scope: 'col' }))));
-  table.append(thead);
-
-  const tbody = el('tbody');
-  for (const m of activeModes()) {
-    tbody.append(el('tr', {}, [
-      el('td', { class: 'lane-head', colspan: cols.length, text: m.label }),
-    ]));
-    d.runs.forEach((r, i) => {
-      if (d.series[m.key].n[i] == null) return;
-      const cls = d.series[m.key].complete[i] ? '' : 'partial';
-      tbody.append(el('tr', {}, cols.map(([h, f], ci) => el('td', { class: cls }, ci === 1
-        ? [link(r.sha ? `https://github.com/${d.repository}/commit/${r.sha}` : null,
-                r.commit || '--', 'The upstream commit this run benchmarked', 'sha')]
-        : [el('span', { text: f(m.key, i) })]))));
-    });
-  }
-  table.append(tbody);
-  host.append(table);
-  host.append(el('p', {
-    class: 'note',
-    text: 'Greyed rows are runs that did not measure the whole suite; those report no '
-      + 'total, because a partial sum would read as a speed-up.',
-  }));
-}
-
 /**
  * Every panel of one suite, as text: a row per module per stack, a column per
  * run. Wide rather than tall, because the thing being read across is time.
@@ -1201,7 +923,12 @@ function renderLeafTable(host, leaf) {
   thead.append(el('tr', {}, [
     el('th', { text: 'Module', scope: 'col', class: 'lead' }),
     el('th', { text: 'Stack', scope: 'col', class: 'lead' }),
-  ].concat(d.runs.map((r) => el('th', { text: fmtDay(r.day), scope: 'col', title: r.commit })))));
+  // The same two-line tick the charts' x axis carries: date, then the commit
+  // the run benchmarked.
+  ].concat(d.runs.map((r) => el('th', { scope: 'col' }, [
+    el('div', { text: fmtDay(r.day) }),
+    r.commit ? el('div', { class: 'sha', text: r.commit }) : null,
+  ])))));
   table.append(thead);
 
   const tbody = el('tbody');
@@ -1230,11 +957,12 @@ function renderLeafTable(host, leaf) {
 }
 
 /**
- * Every latency figure as text: a lane per stack, a column per GPU count, and
- * every metric under each -- not just the one the chips scope the charts to,
- * because the p99 beside the p50 is the point of reading it. It is also the
- * relief the palette's contrast check asks for: every value on the tab is
- * readable here without relying on a hue.
+ * Every latency figure as text: a lane per stack, a column per GPU count.
+ *
+ * This is the relief the palette's contrast check asks for: every value on the
+ * tab is readable here without relying on a hue. The header is two rows only
+ * while there is more than one metric to file under each GPU count -- with the
+ * single one `trends.py` now publishes, the GPU count *is* the column name.
  */
 function renderLatencyTable(host) {
   const d = state.data;
@@ -1248,10 +976,14 @@ function renderLatencyTable(host) {
 
   const table = el('table');
   const thead = el('thead');
-  thead.append(el('tr', {}, [el('th', {})].concat(
-    gpus.map((g) => el('th', { text: gpuLabel(g), scope: 'col', colspan: metrics.length })))));
+  if (metrics.length > 1) {
+    thead.append(el('tr', {}, [el('th', {})].concat(
+      gpus.map((g) => el('th', { text: gpuLabel(g), scope: 'col', colspan: metrics.length })))));
+  }
   thead.append(el('tr', {}, [el('th', { text: 'Run', scope: 'col' })].concat(
-    gpus.flatMap(() => metrics.map((m) => el('th', { text: m.label, scope: 'col' }))))));
+    gpus.flatMap((g) => metrics.map((m) => el('th', {
+      text: metrics.length > 1 ? m.label : gpuLabel(g), scope: 'col', title: m.label,
+    }))))));
   table.append(thead);
 
   const tbody = el('tbody');
@@ -1277,8 +1009,8 @@ function renderLatencyTable(host) {
   host.append(table);
   host.append(el('p', {
     class: 'note',
-    text: 'One row per run per stack, microseconds as the tool reported them. A stack '
-      + 'shows only the runs it was measured on.',
+    text: 'One row per run per stack: the median request of that run, in microseconds '
+      + 'as the tool reported it. A stack shows only the runs it was measured on.',
   }));
 }
 
@@ -1290,8 +1022,7 @@ function renderTable() {
   const host = document.getElementById('table-host');
   host.textContent = '';
   if (isLeafTab(state.tab)) renderLeafTable(host, state.tab);
-  else if (state.tab === 'latency') renderLatencyTable(host);
-  else renderModelsTable(host);
+  else renderLatencyTable(host);
 }
 
 /* ---- controls ------------------------------------------------------------ */
@@ -1300,8 +1031,7 @@ function render() {
   // Only the open tab is drawn: a chart measured while its panel is hidden
   // reports zero width and lays itself out against that.
   if (isLeafTab(state.tab)) renderLeaf(state.tab);
-  else if (state.tab === 'latency') renderLatency();
-  else renderModels();
+  else renderLatency();
   if (state.table) renderTable();
 }
 
@@ -1366,24 +1096,6 @@ function buildGpuChips() {
   }
 }
 
-function buildMetricChips() {
-  const host = document.getElementById('metric-chips');
-  host.textContent = '';
-  for (const m of state.data.latency?.metrics ?? []) {
-    const on = state.metric === m.key;
-    const b = el('button', {
-      type: 'button', class: `chip${on ? ' on' : ''}`, 'aria-pressed': String(on),
-      text: m.label,
-    });
-    b.addEventListener('click', () => {
-      state.metric = m.key;
-      buildMetricChips();
-      render();
-    });
-    host.append(b);
-  }
-}
-
 /** Show one tab's panel, and only the filters that scope it. */
 function showTab(tab) {
   state.tab = tab;
@@ -1395,10 +1107,8 @@ function showTab(tab) {
     const panel = document.getElementById(`view-${b.dataset.tab}`);
     if (panel) panel.hidden = !on;
   }
-  // The metric and GPU-count chips pick between the latency tool's own
-  // figures and its GPU counts; on the other tabs there is one figure per
-  // chart and one series per stack, so both would scope nothing.
-  document.getElementById('metric-filter').hidden = tab !== 'latency';
+  // The GPU-count chips are the latency tool's second dimension; the other
+  // tabs have one series per stack and nothing for them to scope.
   document.getElementById('gpu-filter').hidden = tab !== 'latency';
   // The stack chips scope every tab, latency included: the tool is run on each
   // stack in the matrix, so a stack is a line there as much as it is here.
@@ -1466,6 +1176,17 @@ function hideMissingTabs(data) {
   }
 }
 
+/**
+ * The tab the page opens on: the first suite the runner produced.
+ *
+ * Taken from the data rather than hard-coded, because which suites exist is a
+ * property of the run -- and `hideMissingTabs` has just removed the tabs for
+ * the ones that do not. Latency is the fallback: it comes from a separate step
+ * of the same job, so a run can publish it and no HLO timings at all.
+ */
+const firstTab = () =>
+  [...document.querySelectorAll('.tab')].find((b) => !b.hidden)?.dataset.tab ?? 'latency';
+
 (async function main() {
   try {
     // The same key as the CI dashboard: one site, one theme choice.
@@ -1495,6 +1216,7 @@ function hideMissingTabs(data) {
   for (const m of state.allModes) state.modes.add(m.key);
   for (const g of data.latency?.gpus ?? []) state.gpus.add(g);
   hideMissingTabs(data);
+  state.tab = firstTab();
 
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const first = fmtDay(data.runs[0].day);
@@ -1509,7 +1231,6 @@ function hideMissingTabs(data) {
 
   buildModeChips();
   buildGpuChips();
-  buildMetricChips();
   wireControls();
   showTab(state.tab);
 })();
