@@ -39,8 +39,7 @@ to their debug files:
 
 For TF, add these options to the
 `bazel build ... //tensorflow/tools/pip_package:wheel` command, such as the one
-in
-[`ci/official/wheel.sh`](https://github.com/ROCm/tensorflow-upstream/blob/develop-upstream/ci/official/wheel.sh)
+in [`ci/official/wheel.sh`](https://github.com/ROCm/tensorflow-upstream/blob/develop-upstream/ci/official/wheel.sh)
 with the ROCm settings from `ci/official/envs/linux_x86_rocm`:
 
 ```bash
@@ -50,11 +49,8 @@ with the ROCm settings from `ci/official/envs/linux_x86_rocm`:
 
 For XSE, add these options to the `bazel build -c opt ...
 //runtime/serving/gcp/server:xla_serving_main_gpu` command from XSE's
-[installation docs](https://github.com/openxla/xla-serving/blob/main/docs/installation.md),
-and to its native wheel targets if you ship them. The ROCm build,
-`--config=rocm`, comes from
-[openxla/xla-serving#776](https://github.com/openxla/xla-serving/pull/776),
-which is open at the time of writing:
+[installation docs](https://github.com/openxla/xla-serving/blob/main/docs/installation.md), and to its native wheel targets if you ship them. The ROCm build, `--config=rocm`, comes from
+[openxla/xla-serving#776](https://github.com/openxla/xla-serving/pull/776):
 
 ```bash
   '--per_file_copt=^runtime/|^data/|xla/pjrt|xla/python|xla/backends/gpu|xla/service/gpu|xla/stream_executor@-g' \
