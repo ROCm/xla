@@ -1060,15 +1060,28 @@ function renderLatencyTable(host) {
 /* ---- overview tab -------------------------------------------------------- */
 
 /*
- * One screen over all three detail tabs: a column per view, a thumbnail per
- * chart those views draw full size.
+ * One screen over all three detail tabs: a row per view, and inside it a grid
+ * of thumbnails of the charts that view draws full size.
  *
- * Columns here, one-per-row there, and the two are not in tension -- they
- * answer different questions. A detail tab is read: you follow one module's
+ * Rows for the three views, columns for the charts inside one -- the two axes
+ * carry different things on purpose. The row headings are the page's three
+ * subjects (what the training suite did, what inference did, what the runtime
+ * cost), so they read down the page in that order, each starting at the left
+ * margin where the eye returns. Inside a row the thumbnails are peers of each
+ * other and nothing orders them but their category, so they flow across the
+ * full width -- which is also what lets a 15-module row and a 28-module row sit
+ * under each other without one of them being a thin strip beside a long one.
+ *
+ * Inside the two suite rows the thumbnails are grouped by model category, the
+ * same grouping and order the detail tabs use. A perf change rarely hits one
+ * model; it hits a kind of model, and a category that has gone soft shows up as
+ * a block of panels that moved together rather than as a few scattered names.
+ *
+ * Grids here, one chart per row there, and the two are not in tension: they
+ * answer different questions. A detail tab is read -- you follow one module's
  * line across a month and want the axis, the ticks and the commit under them.
- * This is scanned: forty-odd thumbnails at once, looking for the one with a
- * step in it, and side-by-side is the only arrangement that fits them on a
- * screen. Nothing is read off a thumbnail -- it is a pointer. Clicking one
+ * This is scanned -- forty-odd thumbnails at once, looking for the one with a
+ * step in it. Nothing is read off a thumbnail; it is a pointer. Clicking one
  * opens its full-size chart on the tab that owns it, which is where the axes,
  * the commit ticks and the table view live.
  *
@@ -1089,66 +1102,98 @@ function latestOf(series) {
 /**
  * One thumbnail: a name, its latest figure, and a small chart under both.
  *
- * Returns the plot element rather than drawing into it, so a whole column can
- * be built before any chart measures itself -- a panel measured while its
- * column is still being filled reports a width the grid has not settled on.
+ * A real <button>, so the whole panel is one hit target and the keyboard
+ * reaches it in order. Returns the plot element rather than drawing into it, so
+ * a whole grid can be built before any chart measures itself -- a panel
+ * measured while its grid is still being filled reports a width the grid has
+ * not settled on.
  */
-function overviewPanel(col, { title, sub, value, onOpen }) {
+function overviewPanel(grid, { title, sub, value, hint, onOpen }) {
   const panel = el('button', {
     type: 'button', class: 'ov-panel',
-    title: `${title}${sub ? ` ${sub}` : ''} — open the full-size chart`,
+    title: `${hint || `${title}${sub ? ` ${sub}` : ''}`} — open the full-size chart`,
   });
-  // The module id earns its place in a heading this tight: five model names in
-  // the inference suite cover two modules each (deepseek2_16b, gemma3_4b,
-  // gp3_oss_20b, llama3_8b, qwen3_14b), and without it those are two identical
-  // thumbnails. The latency column passes no sub -- a stack name is unique.
   panel.append(el('span', { class: 'ov-panel-head' }, [
     el('span', { class: 'ov-panel-title', text: title }),
-    sub ? el('span', { class: 'ov-panel-sub', text: sub }) : null,
     el('span', { class: 'ov-panel-value', text: value }),
   ]));
+  // The module id gets its own line: five model names in the inference suite
+  // cover two modules each (deepseek2_16b, gemma3_4b, gp3_oss_20b, llama3_8b,
+  // qwen3_14b), so without it those are two identical thumbnails -- and at a
+  // quarter of the card's width there is no room for it beside the name. The
+  // latency row passes none; a stack name is unique.
+  if (sub) panel.append(el('span', { class: 'ov-panel-sub', text: sub }));
   const plot = el('span', { class: 'plot' });
   panel.append(plot);
   panel.addEventListener('click', onOpen);
-  col.append(panel);
+  grid.append(panel);
   return plot;
 }
 
-/** A column: its heading, which opens the tab, and the panels under it. */
-function overviewColumn(host, { tab, label, count, note }) {
-  const col = el('section', { class: 'ov-col' });
+/** A row: its heading, which opens the tab, and the grids under it. */
+function overviewRow(host, { tab, label, count, note }) {
+  const row = el('section', { class: 'ov-row' });
   const head = el('button', {
     type: 'button', class: 'ov-head', title: `Open the ${label} tab`,
   }, [
     el('span', { class: 'ov-head-label', text: label }),
+    el('span', { class: 'ov-head-note', text: note || '' }),
     el('span', { class: 'ov-head-count', text: count }),
   ]);
   head.addEventListener('click', () => showTab(tab));
-  col.append(head);
-  if (note) col.append(el('p', { class: 'ov-note', text: note }));
-  host.append(col);
-  return col;
+  row.append(head);
+  host.append(row);
+  return row;
+}
+
+/** A grid of thumbnails under an optional category heading. */
+function overviewGrid(row, label, count) {
+  if (label) {
+    row.append(el('p', { class: 'ov-group-head' }, [
+      el('span', { text: label }),
+      el('span', { class: 'ov-group-count', text: count }),
+    ]));
+  }
+  const grid = el('div', { class: 'ov-grid' });
+  row.append(grid);
+  return grid;
 }
 
 function renderOverview() {
-  const host = document.getElementById('overview-cols');
+  const host = document.getElementById('overview-rows');
   host.textContent = '';
   const plots = [];
+  const groupLabels = Object.fromEntries(
+    (state.data.groups ?? []).map((g) => [g.key, g.label]));
 
   // The two suites, training first, in the order trends.py publishes them.
   for (const leaf of state.data.leaves ?? []) {
     const mods = leafModules(leaf.key);
-    const col = overviewColumn(host, {
+    if (!mods.length) continue;
+    const row = overviewRow(host, {
       tab: leaf.key,
       label: leaf.label,
       count: `${mods.length} module${mods.length === 1 ? '' : 's'}`,
-      note: 'Each panel on its own scale, against its own past.',
+      note: 'by model category · each panel on its own scale',
     });
+    // `leafModules` already sorts by category, so a change of category is the
+    // start of the next block.
+    let group = null;
+    let grid = null;
     for (const m of mods) {
+      if (m.group !== group) {
+        group = m.group;
+        const n = mods.filter((o) => o.group === group).length;
+        grid = overviewGrid(row, groupLabels[group] || group, `${n}`);
+      }
       const series = moduleSeries(m.key);
-      const plot = overviewPanel(col, {
+      const plot = overviewPanel(grid, {
         title: shortModel(m),
-        sub: m.module || '',
+        // A module that is its model's only one has no id to print, but it
+        // still holds the line: without it that panel's chart starts higher
+        // than its neighbours' and the grid row stops lining up.
+        sub: m.module || '\u00a0',
+        hint: `${shortModel(m)}${m.module ? ` ${m.module}` : ''}`,
         value: fmtMs(latestOf(series)),
         onOpen: () => openModule(leaf.key, m.key),
       });
@@ -1157,26 +1202,27 @@ function renderOverview() {
   }
 
   // Latency last: it characterises the ROCm runtime rather than the XLA tree,
-  // so it is the column you check when both suites moved at once.
+  // so it is the row you check when both suites moved at once. No category
+  // headings -- its panels are stacks, which are not models.
   const modes = latencyModes();
   if (modes.length) {
     const range = latencyRange();
     const fmt = latencyFmt();
-    const col = overviewColumn(host, {
+    const row = overviewRow(host, {
       tab: 'latency',
       label: 'Latency',
       count: `${modes.length} stack${modes.length === 1 ? '' : 's'}`,
-      note: 'One panel per stack, a line per GPU count, all on one scale.',
+      note: 'a line per GPU count · all panels on one scale',
     });
+    const grid = overviewGrid(row, null);
     for (const m of modes) {
       const series = latencyLinesByGpu(m.key);
-      const plot = overviewPanel(col, {
+      const plot = overviewPanel(grid, {
         title: m.label,
         value: fmt(latestOf(series)),
+        hint: `${m.label}${hipOf(m.key) ? ` (HIP ${hipOf(m.key)})` : ''}`,
         onOpen: () => showTab('latency'),
       });
-      plot.closest('.ov-panel').title =
-        `${m.label}${hipOf(m.key) ? ` (HIP ${hipOf(m.key)})` : ''} — open the Latency tab`;
       plots.push([plot, series, fmt, range]);
     }
   }
@@ -1186,7 +1232,7 @@ function renderOverview() {
     return;
   }
   for (const [plot, series, fmt, range] of plots) {
-    lineChart(plot, { series, fmt, range, zeroBased: false, compact: true, height: 86 });
+    lineChart(plot, { series, fmt, range, zeroBased: false, compact: true, height: 84 });
   }
 }
 
