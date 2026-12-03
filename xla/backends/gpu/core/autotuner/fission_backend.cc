@@ -386,7 +386,10 @@ FissionBackend::GetFissionedAndRewrittenModule(
   DebugOptions options = debug_options();
   AdjustDebugOptionsForAutotuning(options);
   hlo_module->mutable_config().set_debug_options(options);
-  ABSL_RETURN_IF_ERROR(rewriter_pipeline_->Run(hlo_module.get()).status());
+  {
+    absl::MutexLock lock(rewriter_pipeline_mu_);
+    ABSL_RETURN_IF_ERROR(rewriter_pipeline_->Run(hlo_module.get()).status());
+  }
   return hlo_module;
 }
 
