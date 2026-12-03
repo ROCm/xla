@@ -10,6 +10,7 @@ contain fork-specific commits. This separation ensures the `merge-upstream` API
 
 - [XLA Branches for JAX](#xla-branches-for-jax)
 - [Recommended Docker Image && Build Instructions](#recommended-docker-image--build-instructions)
+  - [Using RBE for Local Development (AMD Internal Network)](#using-rbe-for-local-development-amd-internal-network)
 - [OpenXLA Upstream PR Status](#openxla-upstream-pr-status)
 - [OpenXLA Upstream CI Checks](#openxla-upstream-ci-checks)
 - [Debug Tools](#debug-tools)
@@ -175,6 +176,16 @@ To build a 0.8.x / 0.9.x wheel set, follow the build and CI scripts in the `rocm
 
 </details>
 
+### Using RBE for Local Development (AMD Internal Network)
+
+AMD-internal developers (on the AMD corporate network) can build and test against the Buildbarn (`bb-rbe.amd.com`) RBE cluster instead of building locally, by adding one of the `rocm_rbe_*` configs from [`build_tools/rocm/rocm_xla.bazelrc`](https://github.com/openxla/xla/blob/main/build_tools/rocm/rocm_xla.bazelrc) to a Bazel invocation (e.g. `--bazelrc=build_tools/rocm/rocm_xla.bazelrc --config=rocm_rbe_internal`). All of these reach the Buildbarn cluster, which is only reachable from the AMD internal network — they do not work from elsewhere:
+
+| Config | Auth | Requires |
+|--------|------|----------|
+| `rocm_rbe_dev` | mTLS client certs | Local cert/key files at `/data/bb-rbe-client.crt` / `/data/bb-rbe-client.key` |
+| `rocm_rbe_internal` | Short-lived JWS bearer tokens, minted on demand by an internal token service and forwarded by a Bazel credential helper ([`build_tools/rocm/bb_rbe_credential_helper.py`](https://github.com/openxla/xla/blob/main/build_tools/rocm/bb_rbe_credential_helper.py)) | Nothing — no local cert files or other setup. The token service itself needs no authorization of its own, since network reachability is the only gate |
+
+Both configs share the backend-agnostic endpoints and platform settings in `rocm_rbe_bb`. Prefer `rocm_rbe_internal` for local development: it needs no cert provisioning, and the credential helper transparently refreshes the token before it expires (tokens are valid for 3h; Bazel caches the credential helper's response for 30 min by default, well inside that window). The token endpoint defaults to `https://token.bb-rbe.amd.com/token` and can be overridden with the `BB_RBE_TOKEN_URL` environment variable.
 
 ## OpenXLA Upstream PR Status
 
