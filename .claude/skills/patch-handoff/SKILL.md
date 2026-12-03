@@ -1,10 +1,16 @@
+---
+name: patch-handoff
+description: Protocol for handing off a confirmed code fix to a deterministic workflow step - capture it as a patch file, base branch, PR title and body, since the agent itself never commits, pushes, or opens the PR. Read and followed by respond-to-mention and respond-to-issue once they have a change in the working tree they're confident belongs in a PR - not meant to be invoked standalone.
+---
+
 # Patch handoff protocol
 
-Shared by `respond-to-mention` and `respond-to-issue` - the only two task
-skills that can end with a code change. Not itself invokable as a skill;
-read and follow it from the task skill that pointed you here. Only reached
-if you actually end up with a change in the working tree that you're
-confident belongs in a PR - skip this entirely (go straight to your
+<!-- used by: respond-to-mention, respond-to-issue (the only two task skills that can end with a code change) -->
+
+Assumes you already have a confirmed fix applied, unstaged, in the working
+tree. Not meant to run standalone; read and follow it from the task skill
+that pointed you here. Only reached if you actually end up with a change
+you're confident belongs in a PR - skip this entirely (go straight to your
 reporting step) for a purely investigative ask, a verify attempt that
 didn't pan out, or anything else with no code change.
 

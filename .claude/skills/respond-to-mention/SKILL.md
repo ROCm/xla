@@ -51,7 +51,8 @@ each value on its own labeled line; read the values from there.
 
 ## IMPORTANT: scope and safety
 
-- Read and follow `.claude/skills/_shared/rocm-build-safety.md` for every
+- Invoke the `rocm-build-safety` skill
+  (`.claude/skills/rocm-build-safety/SKILL.md`) and follow it for every
   build/test invocation in this skill (Steps 2-4's reproduce/apply/revert
   cycle, or whatever custom investigation `INSTRUCTIONS` calls for) - it
   covers the rocmless container wrapping, the mandatory RBE strategy flag,
@@ -66,7 +67,7 @@ each value on its own labeled line; read the values from there.
   go looking for other red steps or other comments on the issue.
 - **You never run `git push`, `git commit`, or `gh pr create` yourself -
   not as a shortcut, not even to "double check" something.** See Step 5 /
-  `.claude/skills/_shared/patch-handoff.md` for why and for what a
+  `.claude/skills/patch-handoff/SKILL.md` for why and for what a
   deterministic workflow step does instead. That step only ever applies
   your patch to, and opens a PR against, `ROCm/xla`'s own default branch
   (`main`) specifically - never `openxla/xla` directly, even though
@@ -100,7 +101,8 @@ each value on its own labeled line; read the values from there.
 
 ## Step 0 — Check whether this exact instruction was already acted on
 
-Read and follow `.claude/skills/_shared/already-handled-check.md`, using
+Invoke the `already-handled-check` skill
+(`.claude/skills/already-handled-check/SKILL.md`) and follow it, using
 marker
 `<!-- rocm-nightly-claude-mention:JOB_NAME / STEP_NAME:INSTRUCTIONS_HASH -->`
 (substitute the literal `JOB_NAME`/`STEP_NAME`/`INSTRUCTIONS_HASH` values
@@ -137,7 +139,7 @@ below work from.
   <file>:<line>' -ex run -ex bt -ex quit --args <binary> <args>` inside
   `docker exec rocmless-debug ...`, or against a host-built binary if the
   investigation doesn't need the ROCm toolchain; see
-  `.claude/skills/_shared/debugging-techniques.md` for more involved
+  `.claude/skills/gpu-debugging/SKILL.md` for more involved
   crash/hang/VLOG/disassembly patterns). This may end with no code
   change at all (pure investigation - skip straight to Step 6 with your
   findings), with a fix you then still need to validate causally (continue
@@ -224,9 +226,10 @@ reached at all for a purely investigative ask with no code change (go
 straight to Step 6 instead). The fix is currently applied in the working
 tree, and nothing has been committed.
 
-Read and follow `.claude/skills/_shared/patch-handoff.md` - this skill has
-no base-branch-decision sub-step (skip it: your patches always target
-`ROCm/xla`'s own `main`). For the closing line in the PR body, use:
+Invoke the `patch-handoff` skill (`.claude/skills/patch-handoff/SKILL.md`)
+and follow it - this skill has no base-branch-decision sub-step (skip it:
+your patches always target `ROCm/xla`'s own `main`). For the closing line
+in the PR body, use:
 ```
 Automatically verified by reproducing the original failure under heavy
 repetition, applying this fix (green), and reverting it (red again) to

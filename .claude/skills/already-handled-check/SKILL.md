@@ -1,11 +1,18 @@
+---
+name: already-handled-check
+description: Check whether a given marker string is already present in an issue's comments, to avoid repeating work that's already done. Read and followed as the first step by debug-nightly-failure, respond-to-mention, and respond-to-issue - not meant to be invoked standalone.
+---
+
 # Already-handled marker check
 
-Shared by `debug-nightly-failure`, `respond-to-mention`, and
-`respond-to-issue` - each runs this exact check as its own first step,
-before doing anything else. Not itself invokable as a skill; read and
-follow it from the task skill that pointed you here, substituting that
-skill's own marker string (given below each caller's own pointer to this
-file).
+<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (each as its own first step) -->
+
+Assumes the calling skill has already handed you a marker string to
+substitute and the `<CI_REPO>`/`<ISSUE_NUMBER>` to check against - this
+only runs as a first step, before anything else happens, not standalone.
+Read and follow it from the task skill that pointed you here, substituting
+that skill's own marker string (given below each caller's own pointer to
+this file).
 
 The workflow itself already checks this once before dispatching you - this
 re-verifies right before doing anything expensive, in case of a race (two

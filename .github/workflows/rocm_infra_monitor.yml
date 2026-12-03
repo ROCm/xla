@@ -71,7 +71,10 @@ on:
       - "build_tools/rocm/collect_claude_debug_targets.sh"
       - ".claude/skills/debug-nightly-failure/SKILL.md"
       - ".claude/skills/respond-to-mention/SKILL.md"
-      - ".claude/skills/_shared/**"
+      - ".claude/skills/already-handled-check/SKILL.md"
+      - ".claude/skills/gpu-debugging/SKILL.md"
+      - ".claude/skills/patch-handoff/SKILL.md"
+      - ".claude/skills/rocm-build-safety/SKILL.md"
 
 jobs:
   monitor:
