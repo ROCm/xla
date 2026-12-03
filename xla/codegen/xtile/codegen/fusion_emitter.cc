@@ -2944,122 +2944,133 @@ bool FusionContainsRaggedDot(const HloFusionInstruction& fusion) {
       });
 }
 
-// Applies the grouped swizzle to the flat tile_id of kRaggedNonContracting and
-// kRaggedContracting ragged-dot fusions that set
-// BlockLevelFusionConfig.group_size > 1.
-//
-// kRaggedNonContracting reorders the (M, N) tile enumeration, M playing the
-// role of the rows and N of the columns. kRaggedContracting applies the same
-// algorithm over the 3-D grid (G x K_tiles x N_tiles), G playing the role of
-// the rows and KN_tiles = K_tiles * N_tiles of the columns, so that
-// `group_size` consecutive G programs share the same (K_tile, N_tile) pair.
-//
-// Returns `raw_tile_id` unchanged when the fusion does not qualify (batch dims
-// present, group_size <= 1, or an unexpected output tile rank).
-Value ApplyGroupSizeTileIdRemapping(ImplicitLocOpBuilder& b,
-                                    const HloFusionInstruction& fusion,
-                                    Value raw_tile_id) {
-  // Read group_size from the fusion backend config.
-  auto gpu_config_or = fusion.backend_config<xla::gpu::GpuBackendConfig>();
-  if (!gpu_config_or.ok()) {
-    return raw_tile_id;
-  }
-  const xla::gpu::GpuBackendConfig& gpu_config = *gpu_config_or;
-  if (!gpu_config.fusion_backend_config().has_block_level_fusion_config()) {
-    return raw_tile_id;
-  }
-  const xla::xtile::BlockLevelFusionConfig& blk_cfg =
-      gpu_config.fusion_backend_config().block_level_fusion_config();
-  const int gs = std::max(1, blk_cfg.group_size());
-  if (gs <= 1) {
-    return raw_tile_id;
-  }
-
-  // Find the kRaggedDot inside the fusion.
-  const HloComputation* comp = fusion.fused_instructions_computation();
-  const HloRaggedDotInstruction* rd = nullptr;
-  for (const HloInstruction* instr : comp->instructions()) {
-    if (instr->opcode() == HloOpcode::kRaggedDot) {
-      rd = ::xla::Cast<HloRaggedDotInstruction>(instr);
-      break;
-    }
-  }
-  if (rd == nullptr) {
-    return raw_tile_id;
-  }
-
-  const auto& rdims = rd->ragged_dot_dimension_numbers();
-  const auto& ddims = rdims.dot_dimension_numbers();
-  const int64_t ragged_lhs = rdims.lhs_ragged_dimensions(0);
-  const bool is_contracting =
-      absl::c_count(ddims.lhs_contracting_dimensions(), ragged_lhs) > 0;
-  const bool is_batch =
-      absl::c_count(ddims.lhs_batch_dimensions(), ragged_lhs) > 0;
-
-  // Batch variants are not supported for either remapping.
-  if (is_batch) {
-    return raw_tile_id;
-  }
-
-  // Only the no-batch grids are handled: [M, N] for kRaggedNonContracting and
-  // [G=1, BLOCK_K, BLOCK_N] for kRaggedContracting.
-  const int64_t expected_tile_rank = is_contracting ? 3 : 2;
-  if (blk_cfg.output_tiles_size() < 1 ||
-      blk_cfg.output_tiles(0).sizes_size() != expected_tile_rank) {
-    return raw_tile_id;
-  }
-  const auto& tile = blk_cfg.output_tiles(0);
-  const Shape& shape = rd->shape();
-
-  TileOrderParams params;
-  params.num_xcds = 1;  // The XCD remap does not apply to ragged dots yet.
-  params.group_size = gs;
-  if (!is_contracting) {
-    params.rows = CeilOfRatio(shape.dimensions(0), tile.sizes(0));
-    params.n_tiles = CeilOfRatio(shape.dimensions(1), tile.sizes(1));
-  } else {
-    params.rows = shape.dimensions(0);
-    params.n_tiles = CeilOfRatio(shape.dimensions(1), tile.sizes(1)) *
-                     CeilOfRatio(shape.dimensions(2), tile.sizes(2));
-  }
-  return EmitTileOrder(b, params, raw_tile_id);
+// Returns the fusion root when it is a ragged dot. The tile order is derived
+// from the output grid, so a ragged dot that is not the root tells us nothing
+// about that grid.
+const HloRaggedDotInstruction* RootRaggedDot(
+    const HloFusionInstruction& fusion) {
+  const HloInstruction* root =
+      fusion.fused_instructions_computation()->root_instruction();
+  return root->opcode() == HloOpcode::kRaggedDot
+             ? ::xla::Cast<HloRaggedDotInstruction>(root)
+             : nullptr;
 }
 
-// Applies the XCD-aware L2 tile order to the flat `raw_tile_id` of a fusion
-// whose schedule is a plain row-major delinearization. `num_l2_domains` is the
-// number of XCDs the device spans, 0 when unknown or when the feature is
-// disabled. Returns `raw_tile_id` unchanged when the fusion does not qualify.
-Value ApplyDotTileOrder(ImplicitLocOpBuilder& b,
-                        const HloFusionInstruction& fusion,
-                        const gpu::Schedule& schedule, int num_l2_domains,
-                        Value raw_tile_id) {
-  auto gpu_config_or = fusion.backend_config<xla::gpu::GpuBackendConfig>();
+// BlockLevelFusionConfig.group_size, or 1 when the fusion carries no
+// block-level config.
+int GroupSizeOf(const HloFusionInstruction& fusion) {
+  auto gpu_config = fusion.backend_config<xla::gpu::GpuBackendConfig>();
+  if (!gpu_config.ok() ||
+      !gpu_config->fusion_backend_config().has_block_level_fusion_config()) {
+    return 1;
+  }
+  return std::max(1, gpu_config->fusion_backend_config()
+                         .block_level_fusion_config()
+                         .group_size());
+}
+
+// (rows, n_tiles) of the flat grid exactly as the schedule delinearizes it.
+// Taking `n_tiles` from the schedule rather than from the root's logical shape
+// is what makes this correct for schedules that traverse M faster than N, see
+// GetParallelDimensionsPermutation. False when the schedule is not a plain
+// row-major delinearization of one flat grid.
+bool ScheduleGrid(const gpu::Schedule& schedule, int64_t& rows,
+                  int64_t& n_tiles) {
+  n_tiles = schedule.innermost_block_count;
+  if (n_tiles <= 1 || schedule.num_tiles % n_tiles != 0) {
+    return false;
+  }
+  rows = schedule.num_tiles / n_tiles;
+  return true;
+}
+
+// (rows, n_tiles) for a ragged-dot fusion.
+//
+// kRaggedNonContracting groups M-tiles against N-tiles, which is the
+// schedule's own split. kRaggedContracting instead groups the G slices, so the
+// trailing (K_tiles, N_tiles) pair folds into the columns; that is only a
+// permutation of the flat grid when the schedule really walks (G, K, N).
+bool RaggedGrid(const HloRaggedDotInstruction& rd,
+                const xla::xtile::BlockLevelFusionConfig& blk_cfg,
+                const gpu::Schedule& schedule, int64_t& rows,
+                int64_t& n_tiles) {
+  const auto& rdims = rd.ragged_dot_dimension_numbers();
+  const auto& ddims = rdims.dot_dimension_numbers();
+  const int64_t ragged_lhs = rdims.lhs_ragged_dimensions(0);
+  // Batch variants are not supported for either remapping.
+  if (absl::c_count(ddims.lhs_batch_dimensions(), ragged_lhs) > 0) {
+    return false;
+  }
+  if (absl::c_count(ddims.lhs_contracting_dimensions(), ragged_lhs) == 0) {
+    return ScheduleGrid(schedule, rows, n_tiles);
+  }
+  // Output tile is [G=1, BLOCK_K, BLOCK_N].
+  if (blk_cfg.output_tiles_size() < 1 ||
+      blk_cfg.output_tiles(0).sizes_size() != 3) {
+    return false;
+  }
+  const auto& tile = blk_cfg.output_tiles(0);
+  const Shape& shape = rd.shape();
+  const int64_t k_tiles = CeilOfRatio(shape.dimensions(1), tile.sizes(1));
+  const int64_t n = CeilOfRatio(shape.dimensions(2), tile.sizes(2));
+  rows = shape.dimensions(0);
+  n_tiles = k_tiles * n;
+  return n > 0 && schedule.innermost_block_count == n &&
+         schedule.num_tiles == rows * n_tiles;
+}
+
+// Reorders the program id so that every tile coordinate derived from it
+// follows an L2-aware order.
+//
+// This must be applied to the program id, not to the tile id: with one tile
+// per program the schedule derives all tile coordinates from the program id
+// alone (see GetSchedule), so remapping the tile id would be silently ignored.
+// Callers must therefore only use this when GetNumTilesPerPid() == 1; with
+// more tiles per program a program's tiles are already contiguous and the
+// hardware's round-robin acts on the program id, which v1 does not handle.
+//
+// `num_l2_domains` is the number of XCDs the device spans, 0 when unknown or
+// when the feature is disabled. Returns `program_id` unchanged when the fusion
+// does not qualify.
+Value ApplyProgramIdTileOrder(ImplicitLocOpBuilder& b,
+                              const HloFusionInstruction& fusion,
+                              const gpu::Schedule& schedule,
+                              int num_l2_domains, Value program_id) {
+  auto gpu_config = fusion.backend_config<xla::gpu::GpuBackendConfig>();
   const bool has_config =
-      gpu_config_or.ok() &&
-      gpu_config_or->fusion_backend_config().has_block_level_fusion_config();
-  // The schedule is not a plain (rows, n_tiles) grid for peer or multi-output
-  // schedules, which leave `innermost_block_count` at 0.
-  const int64_t n_tiles = schedule.innermost_block_count;
-  const bool divisible = n_tiles > 1 && schedule.num_tiles % n_tiles == 0;
-  TileOrderParams params{
-      /*rows=*/divisible ? schedule.num_tiles / n_tiles : 0, n_tiles,
-      /*num_xcds=*/num_l2_domains,
-      /*group_size=*/
-      has_config ? std::max(1, gpu_config_or->fusion_backend_config()
-                                   .block_level_fusion_config()
-                                   .group_size())
-                 : 1};
-  const bool active = has_config && divisible && TileOrderIsActive(params);
-  VLOG(2) << "ApplyDotTileOrder " << fusion.name()
+      gpu_config.ok() &&
+      gpu_config->fusion_backend_config().has_block_level_fusion_config();
+
+  TileOrderParams params;
+  params.group_size = GroupSizeOf(fusion);
+  bool grid_ok = false;
+  if (!has_config) {
+    // Nothing to read group_size from.
+  } else if (FusionContainsRaggedDot(fusion)) {
+    // The XCD remap does not apply to ragged dots yet, only the swizzle.
+    params.num_xcds = 1;
+    const HloRaggedDotInstruction* rd = RootRaggedDot(fusion);
+    grid_ok = rd != nullptr &&
+              RaggedGrid(*rd,
+                         gpu_config->fusion_backend_config()
+                             .block_level_fusion_config(),
+                         schedule, params.rows, params.n_tiles);
+  } else {
+    params.num_xcds = num_l2_domains;
+    grid_ok = ScheduleGrid(schedule, params.rows, params.n_tiles);
+  }
+
+  const bool active = grid_ok && TileOrderIsActive(params);
+  VLOG(2) << "ApplyProgramIdTileOrder " << fusion.name()
           << ": has_config=" << has_config
           << " group_size=" << params.group_size
-          << " num_tiles=" << schedule.num_tiles << " n_tiles=" << n_tiles
+          << " num_tiles=" << schedule.num_tiles << " n_tiles=" << params.n_tiles
           << " rows=" << params.rows << " num_xcds=" << params.num_xcds
           << " -> active=" << active;
   if (!active) {
-    return raw_tile_id;
+    return program_id;
   }
-  return EmitTileOrder(b, params, raw_tile_id);
+  return EmitTileOrder(b, params, program_id);
 }
 
 struct RootInsertTarget {
@@ -3124,7 +3135,6 @@ absl::Status EmitGeneric(ImplicitLocOpBuilder& b,
   }
   b.setInsertionPointToStart(&fn.front());
   Value program_id = fn.getProgramId();
-  Value tile_id = program_id;
   // Record the bounds of the program id on the function argument. Otherwise
   // they only live in the domains of the apply_indexing ops using it, and get
   // lost when identity apply_indexing ops are folded.
@@ -3134,6 +3144,19 @@ absl::Status EmitGeneric(ImplicitLocOpBuilder& b,
   // If there are more than one tile per pid, we need to add a scf.for loop to
   // iterate through the tiles.
   int64_t num_tiles_per_pid = schedule.GetNumTilesPerPid();
+  // Apply L2 tile reordering where BlockLevelFusionConfig.group_size > 1. It
+  // reorders the program id before EmitterContext is constructed, so every
+  // EvaluateTilingParameters call yields the reordered tile coordinates. With
+  // more than one tile per program the schedule mixes the program id and the
+  // loop induction variable, which v1 does not handle.
+  if (num_tiles_per_pid == 1) {
+    program_id = ApplyProgramIdTileOrder(b, fusion, schedule, num_l2_domains,
+                                         program_id);
+  } else {
+    VLOG(2) << "ApplyProgramIdTileOrder skipped for " << fusion.name()
+            << ": num_tiles_per_pid=" << num_tiles_per_pid;
+  }
+  Value tile_id = program_id;
   if (num_tiles_per_pid > 1) {
     Value zero = arith::ConstantIndexOp::create(b, 0);
     Value one = arith::ConstantIndexOp::create(b, 1);
@@ -3155,22 +3178,6 @@ absl::Status EmitGeneric(ImplicitLocOpBuilder& b,
 
     tile_id = for_op.getInductionVar();
     b.setInsertionPointToStart(for_op.getBody());
-  }
-  // Apply L2 tile reordering where BlockLevelFusionConfig.group_size > 1. The
-  // remapping transforms the flat tile id to an L2-friendly tile coordinate
-  // before EmitterContext is constructed, so that all
-  // EvaluateTilingParameters calls automatically yield the reordered tile
-  // coordinates.
-  if (FusionContainsRaggedDot(fusion)) {
-    tile_id = ApplyGroupSizeTileIdRemapping(b, fusion, tile_id);
-  } else if (num_tiles_per_pid == 1 &&
-             schedule.num_pids == schedule.num_tiles) {
-    tile_id = ApplyDotTileOrder(b, fusion, schedule, num_l2_domains, tile_id);
-  } else {
-    VLOG(2) << "ApplyDotTileOrder not reached for " << fusion.name()
-            << ": num_tiles_per_pid=" << num_tiles_per_pid
-            << " num_pids=" << schedule.num_pids
-            << " num_tiles=" << schedule.num_tiles;
   }
   EmitterContext emitter_ctx{b,        &fusion, program_id,        tile_id,
                              schedule, fn,      tiled_computation, is_cpu};

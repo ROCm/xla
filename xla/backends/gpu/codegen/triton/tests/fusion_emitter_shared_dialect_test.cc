@@ -370,7 +370,8 @@ TEST_F(XTileDialectTest, DotWithGroupSizeGetsTheXcdAwareTileOrder) {
 CHECK: xtile.entry_func
 CHECK: arith.remsi
 CHECK: arith.minsi
-CHECK: arith.index_cast %{{.*}} : i32 to index
+CHECK: %[[PID:.*]] = arith.index_cast %{{.*}} : i32 to index
+CHECK: xla.apply_indexing #{{.*}}(%[[PID]]
 CHECK: stablehlo.dot_general
 )",
       /*num_l2_domains=*/8));
@@ -389,6 +390,7 @@ TEST_F(XTileDialectTest, DotWithoutGroupSizeKeepsTheDefaultTileOrder) {
       R"(
 CHECK: xtile.entry_func
 CHECK-NOT: arith.remsi
+CHECK: xla.apply_indexing #{{.*}}(%arg{{[0-9]+}},
 CHECK: stablehlo.dot_general
 )",
       /*num_l2_domains=*/8));
