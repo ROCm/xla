@@ -86,7 +86,7 @@ regression gets blamed on. Two runs on one day are two points, and the x axis
 is labelled by date, with the UTC time added only where a date repeats.
 
 **One figure: the module.** Every HLO module gets its own line, one panel each,
-split into the inference and training suites -- a module against its own past,
+split into the training and inference suites -- a module against its own past,
 which is the only comparison these numbers support.
 
 The page used to lead with two suite-wide aggregates, a geomean index and a
@@ -125,11 +125,13 @@ panels are comparable with themselves over time and never with each other, which
 is the comparison the page is for. Nothing here compares one module's absolute
 cost with another's; the figures are in the table view for anyone who wants to.
 
-Every chart on the page is **one per row, full width** -- panels never sit in
-columns. Side by side they were narrow enough that the x axis could only carry a
-few ticks, which is what had pushed the run's commit into a tooltip; down the
-page each gets a labelled axis with a two-line tick (date, then the commit the
-run benchmarked) and its end labels.
+Every chart on a detail tab is **one per row, full width** -- panels never sit
+in columns there. Side by side they were narrow enough that the x axis could
+only carry a few ticks, which is what had pushed the run's commit into a
+tooltip; down the page each gets a labelled axis with a two-line tick (date,
+then the commit the run benchmarked) and its end labels. The overview is the
+one place columns are right, and it gives up those axes to earn them -- see
+*The page* below.
 
 The branch shows what that is for. qwen3 `module_0082` went to 451ms on
 2026-11-07 and back to 44.7ms the next night, while reading 44.6-45.0ms on every
@@ -182,19 +184,35 @@ site/app.js       plain SVG built in the DOM -- no chart library, no build step
 site/styles.css   a copy of ci-metrics/site/styles.css, perf rules appended
 ```
 
-Three tabs over one stack filter, which scopes all three. Which one opens is
-decided by the data -- the first suite the runner produced -- so no tab is the
-page's permanent home:
+Four tabs over one stack filter, which scopes all four:
 
-- **Inference** and **Training** -- one chart per HLO module of that suite,
+- **Overview** -- a contact sheet of the other three: a column per tab, a
+  thumbnail per chart that tab draws full size. See below.
+- **Training** and **Inference** -- one chart per HLO module of that suite,
   grouped by model category, one line per stack. Two tabs rather than one list
   because they are two suites: training HLO carries the backward pass, the
   gradient all-reduce and the optimizer update, so a training module has no
-  inference counterpart to sit beside. A tab whose suite the data does not carry
-  is removed rather than shown empty.
+  inference counterpart to sit beside. **Training leads** here and in the
+  overview's columns: it is the larger suite and the one a compiler change moves
+  first. A tab whose suite the data does not carry is removed rather than shown
+  empty; `LEAVES` in `trends.py` is the order.
 - **Latency** -- the HIP latency tool, every stack at every GPU count, as the
   two cards above. This tab adds one filter of its own: the GPU counts, which
-  scope both cards at once.
+  scope both cards at once -- and the overview, whose latency column draws the
+  same lines.
+
+**The overview is columns, where every other card is one chart per row.** The
+two are not in tension; they answer different questions. A detail tab is *read*:
+you follow one module across a month and want the axis, the ticks and the commit
+under them. The overview is *scanned*: forty-odd thumbnails at once, looking for
+the one with a step in it, and side by side is the only arrangement that fits
+them on a screen. So a thumbnail is cut to what still reads at a third of a
+column -- two gridlines, the window's two end dates, no commit under them -- and
+nothing is meant to be read off it. It is a pointer: click one and its full-size
+chart opens on the tab that owns it, scrolled to and briefly highlighted, where
+the labelled axes, the commit ticks and the table view are. The table toggle is
+hidden on the overview for the same reason -- each of the other three carries
+the table for its own charts.
 
 `styles.css` is a copy rather than a shared file. The two dashboards are
 separate sections of the Pages site deployed by separate workflows, a shared

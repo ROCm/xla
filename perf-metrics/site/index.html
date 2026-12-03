@@ -27,14 +27,18 @@
     The sibling view of presubmit CI health is <a href="../ci-metrics/">ci-metrics</a>.
   </p>
 
-  <!-- Three views over the same runs, all three scoped by the stack filter: the
-       nightly runs every measurement on every stack in the matrix. Which tab
-       opens is decided by the data, so none of them is marked `on` here. -->
+  <!-- Overview, then the three views it is a contact sheet of, all scoped by
+       the stack filter: the nightly runs every measurement on every stack in
+       the matrix. Training leads Inference: it is the suite that carries the
+       backward pass, so it is the one a compiler change moves first. The
+       opening tab is decided by the data, so none is marked `on` here. -->
   <div class="tabs" role="tablist" aria-label="Views">
-    <button type="button" class="tab" id="tab-inference_1gpu" role="tab" data-leaf
-            aria-selected="false" aria-controls="view-inference_1gpu" data-tab="inference_1gpu">Inference</button>
+    <button type="button" class="tab" id="tab-overview" role="tab"
+            aria-selected="false" aria-controls="view-overview" data-tab="overview">Overview</button>
     <button type="button" class="tab" id="tab-training" role="tab" data-leaf
             aria-selected="false" aria-controls="view-training" data-tab="training">Training</button>
+    <button type="button" class="tab" id="tab-inference_1gpu" role="tab" data-leaf
+            aria-selected="false" aria-controls="view-inference_1gpu" data-tab="inference_1gpu">Inference</button>
     <button type="button" class="tab" id="tab-latency" role="tab"
             aria-selected="false" aria-controls="view-latency" data-tab="latency">Latency</button>
   </div>
@@ -49,7 +53,7 @@
       <span class="filter-label" id="gpu-label">GPUs</span>
       <div class="chips" id="gpu-chips" role="group" aria-labelledby="gpu-label"></div>
     </div>
-    <div class="filter grow">
+    <div class="filter grow" id="table-filter">
       <span class="filter-label" id="table-label">Data</span>
       <div class="chips" role="group" aria-labelledby="table-label">
         <button type="button" class="chip" id="table-toggle" aria-pressed="false">Show table</button>
@@ -57,31 +61,31 @@
     </div>
   </div>
 
-  <div id="view-inference_1gpu" role="tabpanel" aria-labelledby="tab-inference_1gpu" hidden>
+  <div id="view-overview" role="tabpanel" aria-labelledby="tab-overview" hidden>
 
   <section class="card">
-    <h2>Every inference module, run by run</h2>
+    <h2>Everything at once</h2>
     <p class="note">
-      One panel per HLO module, one line per ROCm stack &mdash; each module against its
-      own past, which is the only comparison these numbers support. A suite-wide
-      average would hide exactly what this is for: a suite that holds still can still
-      contain a module that doubled, and only a per-module line says which one.
-      Inference HLO is the forward pass only, dumped on one GPU.
+      A column per view, a thumbnail per chart that view draws full size: every
+      training module, every inference module, and the HIP latency of every ROCm
+      stack, over the same runs. Nothing is meant to be read off a thumbnail &mdash;
+      it is a pointer. <strong>Click one</strong> and its full-size chart opens on the
+      tab that owns it, with the labelled axes, the commit under every tick and the
+      table view.
     </p>
     <p class="note">
-      <strong>Each panel has its own y axis</strong>, zoomed to that module's own range —
-      these modules run from under 2&thinsp;ms to over 1.5&thinsp;s, so a shared scale would
-      flatten all but the largest into a single line. Panels are therefore comparable
-      with themselves over time, never with each other. One panel per row, full width,
-      each with its own labelled axes: the x axis carries the date and the
-      <code>openxla/xla</code> commit the run benchmarked.
+      Scales are not shared between columns, or inside the two suite columns: a
+      module runs anywhere from under 2&thinsp;ms to over 1.5&thinsp;s, so every panel
+      is zoomed to its own range and shows a shape, not a size. The latency column
+      is the exception &mdash; its panels share one scale, because they are the same
+      measurement on three stacks. The two figures on each panel&rsquo;s axis are its
+      own highest and lowest readings; the one beside its name is its latest.
     </p>
-    <div class="legend" id="legend-inference_1gpu"></div>
-    <p class="note" id="noise-inference_1gpu"></p>
-    <div id="grid-inference_1gpu"></div>
+    <div class="overview" id="overview-cols"></div>
   </section>
 
-  </div><!-- /view-inference_1gpu -->
+  </div><!-- /view-overview -->
+
 
   <div id="view-training" role="tabpanel" aria-labelledby="tab-training" hidden>
 
@@ -108,6 +112,32 @@
   </section>
 
   </div><!-- /view-training -->
+
+  <div id="view-inference_1gpu" role="tabpanel" aria-labelledby="tab-inference_1gpu" hidden>
+
+  <section class="card">
+    <h2>Every inference module, run by run</h2>
+    <p class="note">
+      One panel per HLO module, one line per ROCm stack &mdash; each module against its
+      own past, which is the only comparison these numbers support. A suite-wide
+      average would hide exactly what this is for: a suite that holds still can still
+      contain a module that doubled, and only a per-module line says which one.
+      Inference HLO is the forward pass only, dumped on one GPU.
+    </p>
+    <p class="note">
+      <strong>Each panel has its own y axis</strong>, zoomed to that module's own range —
+      these modules run from under 2&thinsp;ms to over 1.5&thinsp;s, so a shared scale would
+      flatten all but the largest into a single line. Panels are therefore comparable
+      with themselves over time, never with each other. One panel per row, full width,
+      each with its own labelled axes: the x axis carries the date and the
+      <code>openxla/xla</code> commit the run benchmarked.
+    </p>
+    <div class="legend" id="legend-inference_1gpu"></div>
+    <p class="note" id="noise-inference_1gpu"></p>
+    <div id="grid-inference_1gpu"></div>
+  </section>
+
+  </div><!-- /view-inference_1gpu -->
 
   <div id="view-latency" role="tabpanel" aria-labelledby="tab-latency" hidden>
 
