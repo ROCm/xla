@@ -4,10 +4,10 @@
 # (`*/*/training` with num_partitions=1) for every model, via run_hlo_eval.sh.
 #
 # This is the fast, bounded first pass: single-device only, so no leaf needs the
-# Shardy / multi-GPU flags. The six MaxText LLMs dump training on 8 GPUs
-# (num_partitions=8, FSDP) and are skipped here; run them with the multi-GPU
-# path. Empty training leaves (alphafold3, colabfold - no public training path)
-# are skipped too.
+# Shardy / multi-GPU flags. The MaxText LLMs and their FP8 variants dump
+# training on 8 GPUs (num_partitions=8, FSDP) and are skipped here; run them
+# with the multi-GPU path. Empty training leaves (alphafold3, colabfold - no
+# public training path) are skipped too.
 #
 # Usage:
 #   run_training_1gpu.sh <hlo_runner_main> <out> [num_repeats]
