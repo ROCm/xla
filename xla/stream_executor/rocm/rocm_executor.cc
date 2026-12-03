@@ -1028,13 +1028,19 @@ RocmExecutor::CreateDeviceDescription(int device_ordinal) {
 #if HIP_VERSION >= 60200000
   {
     int32_t num_xccs = 0;
-    if (hipDeviceGetAttribute(&num_xccs, hipDeviceAttributeNumberOfXccs,
-                              static_cast<hipDevice_t>(device_ordinal)) ==
-            hipSuccess &&
-        num_xccs > 0) {
+    hipError_t status =
+        hipDeviceGetAttribute(&num_xccs, hipDeviceAttributeNumberOfXccs,
+                              static_cast<hipDevice_t>(device_ordinal));
+    if (status == hipSuccess && num_xccs > 0) {
       desc.set_num_accelerator_complex_dies(num_xccs);
     }
+    VLOG(1) << "hipDeviceAttributeNumberOfXccs: status=" << status
+            << " num_xccs=" << num_xccs << " -> num_accelerator_complex_dies="
+            << desc.num_accelerator_complex_dies();
   }
+#else
+  VLOG(1) << "hipDeviceAttributeNumberOfXccs unavailable, HIP_VERSION="
+          << HIP_VERSION;
 #endif
   {
     desc.set_fpus_per_core(GetFpusPerCore(desc.gpu_compute_capability()));

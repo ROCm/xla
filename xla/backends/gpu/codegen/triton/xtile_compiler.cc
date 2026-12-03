@@ -348,14 +348,18 @@ absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> TileAndEmitXTileModule(
         "Triton constraints violated during codegen: ", constraints.Explain()));
   }
   VLOG(4) << "tiled computation: " << tiled_computation.ToString();
-  const int num_l2_domains =
-      fusion.GetModule()
-                  ->config()
-                  .debug_options()
-                  .xla_gpu_experimental_xcd_aware_tile_order() &&
-              device_info.gpu_compute_capability().IsRocm()
-          ? device_info.num_accelerator_complex_dies()
-          : 0;
+  const bool xcd_tile_order = fusion.GetModule()
+                                  ->config()
+                                  .debug_options()
+                                  .xla_gpu_experimental_xcd_aware_tile_order();
+  const bool is_rocm = device_info.gpu_compute_capability().IsRocm();
+  const int num_l2_domains = xcd_tile_order && is_rocm
+                                 ? device_info.num_accelerator_complex_dies()
+                                 : 0;
+  VLOG(2) << "XCD-aware tile order: flag=" << xcd_tile_order
+          << " is_rocm=" << is_rocm << " num_accelerator_complex_dies="
+          << device_info.num_accelerator_complex_dies()
+          << " -> num_l2_domains=" << num_l2_domains;
   return xtile::EmitXTileModule(
       fn_name, fusion, tiled_computation, mlir_context, collective_spec,
       std::make_optional(device_info.gpu_compute_capability()),
