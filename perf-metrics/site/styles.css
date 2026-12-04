@@ -34,6 +34,9 @@
   --series-5: #e87ba4;
   --series-6: #008300;
   --series-7: #6250d6;
+
+  /* The hover lift under an overview cell. */
+  --lift: 0 4px 12px rgba(0, 0, 0, 0.12);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -56,6 +59,8 @@
     --series-5: #d55181;
     --series-6: #008300;
     --series-7: #9085e9;
+    /* Black is invisible on the dark surface: the lift gets a ring there. */
+    --lift: 0 4px 14px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
   }
 }
 
@@ -78,6 +83,8 @@
   --series-5: #d55181;
   --series-6: #008300;
   --series-7: #9085e9;
+  /* Black is invisible on the dark surface: the lift gets a ring there. */
+  --lift: 0 4px 14px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
 }
 
 * { box-sizing: border-box; }
@@ -692,6 +699,7 @@ tbody tr:hover { background: var(--plane); }
    target and the keyboard reaches it in order -- a chart you can only open with
    a mouse is a chart half the readers cannot open. */
 .ov-panel {
+  position: relative;
   display: block;
   width: 100%;
   min-width: 0;
@@ -703,21 +711,40 @@ tbody tr:hover { background: var(--plane); }
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: border-color 110ms ease, box-shadow 110ms ease;
+  transition: transform 110ms ease, box-shadow 110ms ease, border-color 110ms ease;
 }
 
-/* Hovering a cell pops its chart out full size, so the cell itself only has to
-   say which one is the source -- the border does that without moving anything.
-   No lift or scale: a cell that grows under the pointer nudges its neighbours
-   and the pointer ends up over a different one. */
-.ov-panel:hover {
+/* Hover lifts the cell a couple of pixels and puts a shadow under it, the way
+   a button does. That is all it does: the point is to say *which* cell the
+   pointer is on, and anything that redraws the chart or floats a panel over
+   the grid covers the neighbours this one is there to be compared against.
+
+   The lift is a `transform`, which does not take part in layout, so the cells
+   around it do not shift and the pointer stays over the one it started on. The
+   raised `z-index` only lets the shadow fall over them. */
+.ov-panel:hover,
+.ov-panel:focus-visible {
+  z-index: 1;
+  transform: translateY(-2px);
   border-color: var(--axis);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+  box-shadow: var(--lift);
 }
 
 .ov-panel:focus-visible {
   outline: 2px solid var(--series-1);
   outline-offset: 1px;
+}
+
+.ov-panel:active {
+  transform: translateY(0);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+/* The lift is decoration; the border and shadow already say which cell it is. */
+@media (prefers-reduced-motion: reduce) {
+  .ov-panel:hover,
+  .ov-panel:focus-visible,
+  .ov-panel:active { transform: none; }
 }
 
 .ov-panel-head {
@@ -759,51 +786,7 @@ tbody tr:hover { background: var(--plane); }
   white-space: nowrap;
 }
 
-.ov-panel .plot { display: block; overflow: visible; }
-
-/* The hover pop-out: the same chart at full size, floating over the grid.
-   Fixed to the viewport, because the grid cell it belongs to is in a scrolling
-   card and an absolutely-placed pop-out would be clipped by it. Never takes
-   the pointer -- see the comment on `showPopout` for why that matters. */
-.ov-pop {
-  position: fixed;
-  z-index: 20;
-  width: 560px;
-  max-width: calc(100vw - 20px);
-  padding: 10px 12px 6px;
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.17);
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 110ms ease;
-}
-
-.ov-pop.on { opacity: 1; }
-
-.ov-pop-head {
-  display: flex;
-  align-items: baseline;
-  gap: 9px;
-  margin-bottom: 4px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--border);
-}
-
-.ov-pop-title { font-size: 12.5px; font-weight: 650; color: var(--text-primary); }
-
-.ov-pop-sub {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
-  color: var(--text-muted);
-}
-
-.ov-pop-hint { margin-left: auto; font-size: 10.5px; color: var(--text-muted); }
-
-@media (prefers-reduced-motion: reduce) {
-  .ov-pop { transition: none; }
-}
+.ov-panel .plot { display: block; }
 
 /* The panel an overview thumbnail just opened, marked long enough to find
    after the scroll lands. Fades rather than blinks, and reduced-motion users

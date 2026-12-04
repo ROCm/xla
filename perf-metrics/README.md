@@ -218,24 +218,24 @@ kind of model, and a category that has gone soft reads as a block of panels that
 moved together rather than as a few scattered names. The latency row has no
 category headings: its panels are ROCm stacks, which are not models.
 
-**The cells are a grid, and hovering one pops its chart out full size.** A
-thumbnail is cut to what still reads at a quarter of the card's width -- two
-gridlines, the window's two end dates, no commit under them, the module id on
-its own line because five inference model names cover two modules each. That is
-small enough to fit forty-odd on a screen and too small to answer *when*, so it
-does not try: hover (or tab to) any cell and the same chart is redrawn at
-560px over the grid, with the full y ladder, a tick per run carrying that run's
-commit, and the latest figure labelled on each line.
+**The cells are a grid, and hovering one lifts it.** A thumbnail is cut to what
+still reads at a quarter of the card's width -- two gridlines, the window's two
+end dates, no commit under them, the module id on its own line because five
+inference model names cover two modules each. Hover (or tab to) a cell and it
+rises two pixels under a shadow, the way a button does, and nothing else
+happens.
 
-The pop-out **never takes the pointer** (`pointer-events: none`). One that could
-be hovered would steal the hover from the cell that opened it, which closes it,
-which gives the hover back -- a flicker loop. The cost is that the enlarged
-chart has no crosshair of its own, so the thumbnails are drawn without one
-either (`crosshair: false`) rather than putting two readouts under one pointer;
-the crosshair lives on the detail tabs, where the chart is real. The pop-out
-opens after a 90ms beat so sweeping across a row does not draw a chart for every
-cell it crosses, follows the anchor on scroll, and closes on leave, blur,
-Escape, a tab change or a redraw.
+That restraint is the point, and it replaced a hover pop-out that redrew the
+chart at full size over the grid. The pop-out covered the neighbouring cells --
+the very charts the hovered one is there to be compared against -- and being
+drawn in the same palette on the same surface, it read as the grid rearranging
+itself rather than as an overlay. The lift says *which cell* and leaves the
+grid alone; the full-size chart is one click away, where there is room for it.
+
+The lift is a `transform`, so it takes no part in layout: the cells around it do
+not shift and the pointer stays over the one it started on. The thumbnails carry
+no crosshair either (`crosshair: false`) -- a tooltip is wider than its cell and
+would float over the same neighbours for the same reason.
 
 **Click** any panel and its full-size chart opens on the tab that owns it,
 **scrolled to and briefly highlighted**; a row heading opens its tab at the top.
