@@ -1,0 +1,265 @@
+# Copyright 2026 The OpenXLA Authors. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
+
+name: ROCm RBE Metrics Nightly
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Collect the last N UTC days (ignored if since/until are set)'
+        default: '7'
+        required: false
+      since:
+        description: 'Backfill start, YYYY-MM-DD (inclusive, UTC)'
+        required: false
+      until:
+        description: 'Backfill end, YYYY-MM-DD (exclusive, UTC)'
+        required: false
+  schedule:
+    # 04:19 UTC daily - after the UTC day has rolled over, so the previous day
+    # is complete and gets finalised on this run. Deliberately off the hour and
+    # clear of the 03:47 ci-metrics and 02:00 perf jobs.
+    - cron: '19 4 * * *'
+  pull_request:
+    branches:
+      - rocm-dev-infra
+    paths:
+      - '.github/workflows/rocm_xla_rbe_metrics_nightly.yml'
+      # So that edits to the collector itself get exercised.
+      - 'rbe-metrics/**'
+
+concurrency:
+  # The nightly writes a branch, so never cancel one mid-push; PR dry-runs push
+  # nothing and are cheap to replace.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'nightly' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DATA_BRANCH: rbe-metrics-data
+  PORTAL: https://portal.bb-rbe.amd.com
+
+jobs:
+  collect:
+    name: Collect from the bb-rbe portal
+    # portal.bb-rbe.amd.com is reachable only from the AMD internal network -
+    # the same reachability as `--config=rocm_rbe_internal` - so this cannot run
+    # on a GitHub-hosted runner. Override with the RBE_METRICS_RUNNER repository
+    # variable if build-only-xla ever loses portal access; any runner on the AMD
+    # network will do, this job is an HTTP scrape and needs no GPU.
+    runs-on: ${{ vars.RBE_METRICS_RUNNER || 'build-only-xla' }}
+    outputs:
+      collected: ${{ steps.collect.outputs.collected }}
+    steps:
+      - name: Check out the collector
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # Only rbe-metrics/collect.py is needed here. The push happens in the
+          # publish job with its own token, so no stored credentials.
+          persist-credentials: false
+
+      - name: Check the portal is reachable
+        # Fail loudly and early: a runner that cannot see the portal otherwise
+        # produces an empty collection that looks like a quiet day.
+        run: |
+          set -euo pipefail
+          body="$(curl -sS --max-time 30 -X POST "$PORTAL/graphql" \
+            -H 'content-type: application/json' \
+            --data '{"query":"{__typename}"}')" || {
+              echo "::error::Cannot reach $PORTAL from runner '${{ runner.name }}'."
+              echo "::error::This job must run on the AMD internal network."
+              echo "::error::Set the RBE_METRICS_RUNNER repo variable to a runner that has access."
+              exit 1
+            }
+          echo "$body" | grep -q '"__typename":"Query"' || {
+            echo "::error::$PORTAL/graphql answered but not as expected: $body"
+            exit 1
+          }
+          echo "portal reachable"
+
+      - name: Fetch the existing ${{ env.DATA_BRANCH }} content
+        # collect.py rebuilds daily.tsv and summary.json from *every* day chunk
+        # on disk, so it needs the current branch as its base. Starting from an
+        # empty directory when the branch exists would publish indexes covering
+        # only the newly collected days and silently truncate the history -
+        # hence the hard failure below rather than a fallback.
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/branch"
+          rm -rf "$base" "$RUNNER_TEMP/clone"
+          mkdir -p "$base"
+          url="${{ github.server_url }}/${{ github.repository }}.git"
+          if git ls-remote --exit-code --heads "$url" "$DATA_BRANCH" >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch "$DATA_BRANCH" "$url" "$RUNNER_TEMP/clone" || {
+              echo "::error::$DATA_BRANCH exists but could not be cloned; refusing to"
+              echo "::error::collect against an empty base, which would truncate the indexes."
+              exit 1
+            }
+            rm -rf "$RUNNER_TEMP/clone/.git"
+            shopt -s dotglob
+            mv "$RUNNER_TEMP/clone"/* "$base"/
+            echo "base: $(ls "$base/data" 2>/dev/null | wc -l) existing day chunk(s)"
+          else
+            echo "$DATA_BRANCH does not exist yet; starting a new branch"
+          fi
+
+      - name: Collect
+        id: collect
+        env:
+          IN_DAYS: ${{ inputs.days }}
+          IN_SINCE: ${{ inputs.since }}
+          IN_UNTIL: ${{ inputs.until }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/branch"
+          args=()
+          if [ -n "${IN_SINCE:-}" ] || [ -n "${IN_UNTIL:-}" ]; then
+            [ -n "${IN_SINCE:-}" ] && args+=(--since "$IN_SINCE")
+            [ -n "${IN_UNTIL:-}" ] && args+=(--until "$IN_UNTIL")
+          else
+            # A 7-day window re-collects the past week every night, so a missed
+            # run or a late-arriving BEP upload heals itself without a backfill.
+            args+=(--days "${IN_DAYS:-7}")
+          fi
+          python3 rbe-metrics/collect.py --out "$base" --portal "$PORTAL" "${args[@]}"
+          test -f "$base/summary.json"
+          days="$(ls "$base/data" | wc -l)"
+          echo "collected=$days" >> "$GITHUB_OUTPUT"
+
+      - name: Summarise
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/branch"
+          python3 - "$base" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          base = sys.argv[1]
+          s = json.load(open(f"{base}/summary.json"))
+          r = json.load(open(f"{base}/run.json"))
+          print("### RBE metrics\n")
+          print(f"Collected **{r['invocations_collected']}** invocations into "
+                f"**{len(r['days_written'])}** day chunk(s) "
+                f"(window `{r['window_since'] or 'all-retained'}` .. `{r['window_until'] or 'now'}`).\n")
+          print("| Branch total | |")
+          print("|---|---|")
+          print(f"| Days | {s['days']} ({s['first_day']} .. {s['last_day']}) |")
+          print(f"| Invocations | {s['invocations']:,} |")
+          print(f"| Remote cache hit rate | {s['hit_rate_pct']}% |")
+          print(f"| Wall p50 / p90 | {s['wall_p50_s']}s / {s['wall_p90_s']}s |")
+          print(f"| Builds lost to cache eviction | {s['cache_evicted_invocations']} |")
+          PY
+
+      - name: Upload the branch content
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rbe-metrics-branch
+          path: ${{ runner.temp }}/branch
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    # The `env` context is not available in a job name, so the branch is spelled
+    # out here; it is defined once in the workflow-level `env` above.
+    name: Push to rbe-metrics-data
+    needs: collect
+    # PR runs collect and validate but never push - the branch is production
+    # data, not a test fixture.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      # Needed to push the data branch back to this repository.
+      contents: write
+      # Needed to delete the transport artifact once the push has landed.
+      actions: write
+    steps:
+      - name: Download the collected branch content
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: rbe-metrics-branch
+          path: ${{ runner.temp }}/branch
+
+      - name: Push to the ${{ env.DATA_BRANCH }} branch
+        id: push
+        env:
+          PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/branch"
+          work="$RUNNER_TEMP/publish"
+
+          # Three attempts, each re-fetching the branch first, so a manual
+          # dispatch overlapping the schedule loses the race rather than the
+          # data. Re-applying the artifact is idempotent: collect.py only ever
+          # adds or rewrites day chunks, never deletes them.
+          for attempt in 1 2 3; do
+            rm -rf "$work" && mkdir -p "$work" && cd "$work"
+            git init -q
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git remote add origin \
+              "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            if git fetch -q --depth 1 origin "$DATA_BRANCH" 2>/dev/null; then
+              git checkout -q -b "$DATA_BRANCH" FETCH_HEAD
+            else
+              echo "$DATA_BRANCH does not exist yet; creating it"
+              git checkout -q -b "$DATA_BRANCH"
+            fi
+
+            cp -a "$src"/. .
+            git add -A
+
+            # run.json carries the collection timestamp and so changes on every
+            # run. Everything else is deterministic, so if only run.json moved,
+            # nothing actually happened - skip the commit instead of growing the
+            # branch by an empty snapshot every night.
+            if git diff --cached --quiet -- data daily.tsv summary.json; then
+              echo "no data change; nothing to commit"
+              echo "pushed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+            first="$(ls data | head -1)"
+            last="$(ls data | tail -1)"
+            ndays="$(ls data | wc -l)"
+            ninv="$(python3 -c 'import json;print(json.load(open("summary.json"))["invocations"])')"
+            git commit -q -m "rbe-metrics data ${stamp} (${first}..${last}, ${ndays} days, ${ninv} invocations)"
+
+            if git push -q origin "$DATA_BRANCH"; then
+              echo "pushed $(git rev-parse --short HEAD) to $DATA_BRANCH"
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "push rejected (attempt $attempt/3); refetching and retrying"
+            sleep $((attempt * 5))
+          done
+          echo "::error::Could not push to $DATA_BRANCH after 3 attempts."
+          exit 1
+
+      - name: Delete the transport artifact
+        # Only once the data is safely on the branch; if the push failed the
+        # artifact is worth keeping for the retention window.
+        if: steps.push.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[] | select(.name=="rbe-metrics-branch") | .id' \
+          | while read -r id; do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" || true
+            done

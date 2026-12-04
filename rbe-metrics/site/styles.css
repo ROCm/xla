@@ -1,0 +1,520 @@
+/* ROCm RBE metrics.
+ *
+ * Written for this view rather than inherited from its siblings. ci-metrics and
+ * perf-metrics are analysis tools -- you arrive with a question about a module
+ * or a lane and go looking. This is a monitoring view: you arrive to find out
+ * whether anything broke, and if it did, which builds. That difference drives
+ * three things the sibling sheets have no reason to do:
+ *
+ *   1. A status register, not a KPI row. One tile is a health statement about
+ *      the cluster, not a figure -- so it is allowed to go red, and it is the
+ *      only thing on the page that can.
+ *   2. A table built for forensics. 135 rows grouped into day blocks, a numeric
+ *      spine that aligns down the page, and identifiers in mono because they
+ *      get copied into a portal URL or a grep.
+ *   3. Tighter vertical rhythm throughout. This page is scanned, not studied.
+ *
+ * What is deliberately NOT bespoke: the palette. The four dashboards share one
+ * deployment and sit one click apart, so blue has to mean the same thing on all
+ * of them. The tokens below are the house values, and the categorical set in
+ * use here (series 1-4 plus the status red) was validated as a group against
+ * both surfaces -- worst adjacent CVD dE 9.1 light / 8.4 dark, normal-vision
+ * 22.9 / 16.9. Changing a hue means re-running that check.
+ */
+
+/* ---- tokens -------------------------------------------------------------- */
+
+.viz-root {
+  color-scheme: light;
+
+  --surface-1: #fcfcfb;
+  --plane: #f9f9f7;
+  --text-primary: #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted: #898781;
+  --grid: #e1e0d9;
+  --axis: #c3c2b7;
+  --border: rgba(11, 11, 11, 0.10);
+
+  --good: #006300;
+  --critical: #d03b3b;
+  /* The wash behind an alerting tile: the status hue at the weight of a
+     surface, so the tile reads as changed state rather than as a coloured box. */
+  --critical-wash: rgba(208, 59, 59, 0.07);
+
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+
+  --mono: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", monospace;
+  --radius: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-1: #1a1a19;
+    --plane: #0d0d0d;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #898781;
+    --grid: #2c2c2a;
+    --axis: #383835;
+    --border: rgba(255, 255, 255, 0.10);
+    --good: #0ca30c;
+    --critical: #d03b3b;
+    --critical-wash: rgba(208, 59, 59, 0.12);
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+  }
+}
+
+/* The toggle must beat the OS setting both ways, so the dark values are
+   declared under both scopes. */
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-1: #1a1a19;
+  --plane: #0d0d0d;
+  --text-primary: #f0efec;
+  --text-secondary: #c3c2b7;
+  --text-muted: #898781;
+  --grid: #2c2c2a;
+  --axis: #383835;
+  --border: rgba(255, 255, 255, 0.10);
+  --good: #0ca30c;
+  --critical: #d03b3b;
+  --critical-wash: rgba(208, 59, 59, 0.12);
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+}
+
+/* ---- base ---------------------------------------------------------------- */
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+
+.viz-root {
+  background: var(--plane);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 100vh;
+  padding: 30px 26px 56px;
+  max-width: 1320px;
+  margin: 0 auto;
+}
+
+a { color: var(--text-primary); text-decoration-color: var(--axis); text-underline-offset: 2px; }
+a:hover { text-decoration-color: currentColor; }
+
+button { font: inherit; cursor: pointer; }
+
+.muted { color: var(--text-muted); }
+
+/* ---- header -------------------------------------------------------------- */
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+/* Lets the title block shrink instead of pushing the theme button off a narrow
+   screen -- a flex item's default min-width is its content. */
+.head-main { min-width: 0; }
+.page-head h1 {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  margin: 0;
+}
+.sub {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  margin: 5px 0 0;
+}
+.lede {
+  color: var(--text-secondary);
+  max-width: 76ch;
+  font-size: 13.5px;
+  margin: 14px 0 0;
+}
+.lede strong { color: var(--text-primary); font-weight: 600; }
+
+.ghost {
+  color: var(--text-secondary);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12.5px;
+  padding: 6px 12px;
+  min-height: 30px;
+  white-space: nowrap;
+}
+.ghost:hover { color: var(--text-primary); border-color: var(--axis); }
+.ghost:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+
+/* ---- tabs ---------------------------------------------------------------- */
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  margin: 26px 0 0;
+  border-bottom: 1px solid var(--border);
+}
+.tab {
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-size: 13.5px;
+  padding: 9px 15px;
+  margin-bottom: -1px;
+  min-height: 36px;
+}
+.tab:hover { color: var(--text-primary); }
+.tab.on { color: var(--text-primary); font-weight: 600; border-bottom-color: var(--series-1); }
+.tab:focus-visible { outline: 2px solid var(--series-1); outline-offset: -3px; border-radius: 4px 4px 0 0; }
+
+/* ---- filter row ---------------------------------------------------------- */
+/* One row, above everything it scopes. Flat rather than carded: it is a control
+   strip under the tabs, not a panel of its own. */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  padding: 14px 2px 18px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 22px;
+}
+.filter { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.filter[hidden] { display: none; }
+.filter.grow { margin-left: auto; min-width: 0; }
+.filter.grow .sub { margin: 0; }
+
+.filter-label {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip {
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12.5px;
+  padding: 4px 13px;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.chip:hover { color: var(--text-primary); border-color: var(--axis); }
+.chip.on {
+  color: var(--text-primary);
+  font-weight: 600;
+  border-color: var(--axis);
+  background: var(--surface-1);
+}
+.chip:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+
+/* The colour always sits in a swatch beside the label, never on the text. */
+.swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--c, var(--text-muted));
+  flex: none;
+}
+
+/* ---- status register ----------------------------------------------------- */
+/* Not a KPI row: the last tile is a health statement about the cluster and is
+   allowed to change state. Nothing else on the page may go red. */
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 22px;
+}
+/* Hairline dividers come from the 1px grid gap showing the container through,
+   so the register reads as one instrument rather than four cards. */
+.kpi {
+  background: var(--surface-1);
+  padding: 14px 16px 15px;
+}
+.kpi.alert { background: var(--critical-wash); }
+
+.kpi-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin-bottom: 7px;
+}
+.kpi.alert .kpi-label::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--critical);
+  flex: none;
+}
+.kpi-value {
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  /* Proportional figures: tabular-nums reads loose at display sizes. */
+}
+.kpi-value .muted { font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.kpi .sub { font-size: 11.5px; margin-top: 6px; }
+
+/* ---- cards & charts ------------------------------------------------------ */
+
+.card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 17px 19px 15px;
+  margin-bottom: 16px;
+}
+.card h2 { font-size: 14.5px; font-weight: 650; margin: 0; }
+.note {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  margin: 5px 0 13px;
+  max-width: 82ch;
+}
+.note .hl { color: var(--text-primary); font-weight: 600; }
+.note strong { color: var(--text-primary); }
+.note.empty {
+  border: 1px dashed var(--axis);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin: 0;
+  max-width: none;
+}
+
+.legend { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 0 0 12px; }
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.plot { position: relative; width: 100%; }
+.plot svg { display: block; width: 100%; overflow: visible; }
+.plot text {
+  font-size: 11px;
+  fill: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.plot text.dlabel { fill: var(--text-secondary); font-size: 11.5px; }
+
+/* ---- tooltip ------------------------------------------------------------- */
+
+.tip {
+  position: absolute;
+  /* Anchored, not static: otherwise the hidden tooltip sits after the SVG in
+     flow and adds its own height to every plot. */
+  top: 0;
+  left: 0;
+  z-index: 5;
+  pointer-events: none;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  padding: 9px 11px;
+  min-width: 190px;
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+.tip-head {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 6px;
+}
+/* Value leads, label follows: the reader already has the series and wants the
+   number, which is the legend's hierarchy inverted. */
+.tip-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.tip-row .swatch { align-self: center; }
+.tip-row b {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  min-width: 58px;
+  text-align: right;
+}
+.tip-row span { color: var(--text-secondary); }
+
+/* ---- tables -------------------------------------------------------------- */
+/* Two very different tables share these rules: the small per-chart data view,
+   and the 135-row forensic tail. Both are read down a numeric spine, so figures
+   are tabular and right-aligned and only the identity columns are left. */
+
+.table-wrap { overflow-x: auto; }
+
+/* The per-chart data view is a two-column reading of the same series, so it is
+   capped and left to its natural width -- stretched across the card, its one
+   value column ends up a screen away from the date it belongs to. */
+.table-wrap:not(.tall) {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-top: 12px;
+  /* Hug the table rather than the card, or the border frames mostly emptiness. */
+  width: max-content;
+  max-width: 100%;
+}
+.table-wrap:not(.tall) table { width: auto; min-width: min(100%, 420px); }
+.table-wrap:not(.tall) th:not(.lead), .table-wrap:not(.tall) td:not(.lead) { min-width: 92px; }
+
+.table-wrap.tall {
+  max-height: 64vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+th, td {
+  text-align: right;
+  padding: 7px 11px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--grid);
+}
+th {
+  color: var(--text-muted);
+  font-weight: 650;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom-color: var(--axis);
+}
+th.lead, td.lead { text-align: left; font-variant-numeric: normal; }
+/* Headings that are statistical terms, not words: p90 is lowercase by
+   convention and "×P90" reads as a different thing. */
+th.nocaps { text-transform: none; letter-spacing: 0.02em; font-size: 11.5px; }
+tbody tr:last-child td { border-bottom: 0; }
+
+/* Sticky header in both: these tables are read by scrolling, and the column a
+   figure belongs to must never leave the screen. */
+.table-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-1);
+}
+tbody tr:hover td { background: var(--plane); }
+
+/* The day block is the unit of scanning. The rule above each block does the
+   grouping, so the rows inside it can stay hairline-light. */
+tbody tr.block-start td { border-top: 1px solid var(--axis); }
+tbody tr.block-start:first-child td { border-top: 0; }
+
+td.day-cell {
+  vertical-align: top;
+  padding-top: 9px;
+  padding-right: 16px;
+  border-right: 1px solid var(--grid);
+  background: var(--surface-1);
+}
+td.day-cell .day-name {
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+td.day-cell .day-sub {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Identifiers are forensic: they get copied into a portal URL or a grep, so
+   they are mono, selectable, and carry their full value in a title. */
+a.inv {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  border-bottom: 1px solid var(--axis);
+  user-select: all;
+}
+a.inv:hover { color: var(--text-primary); border-bottom-color: currentColor; }
+a.inv:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+
+td.code { font-family: var(--mono); font-size: 11.5px; }
+
+/* How far past the day's own p90 a build sat -- the one number in the table
+   that is a judgement rather than a measurement. Past 2x, "it was a slow day"
+   has stopped explaining it, and the colour is backed by the figure itself and
+   by the outcome column beside it, never carrying the meaning alone. */
+td.xp90 { font-weight: 650; color: var(--text-primary); }
+td.xp90.far { color: var(--critical); }
+
+/* Runner names are long enough to force a horizontal scroll on their own. */
+td.who {
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+}
+
+td .swatch { display: inline-block; vertical-align: baseline; margin-right: 7px; }
+
+/* ---- footer -------------------------------------------------------------- */
+
+.page-foot {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.65;
+  margin-top: 26px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  max-width: 100ch;
+}
+.page-foot code { font-family: var(--mono); color: var(--text-secondary); }
+
+/* ---- narrow -------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  .viz-root { padding: 22px 16px 40px; }
+  .filter.grow { margin-left: 0; flex-basis: 100%; }
+  .kpis { grid-template-columns: 1fr 1fr; }
+}
