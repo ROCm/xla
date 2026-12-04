@@ -49,11 +49,12 @@ limitations under the License.
 #include "rocm/include/rocprofiler-sdk/marker.h"
 #include "rocm/include/rocprofiler-sdk/registration.h"
 #include "rocm/include/rocprofiler-sdk/rocprofiler.h"
-#include "tsl/platform/abi.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
+#include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/profiler/backends/cpu/annotation_stack.h"
+#include "tsl/platform/abi.h"
 
 namespace xla {
 namespace profiler {
@@ -214,7 +215,7 @@ void RocmTracer::HipApiEvent(const rocprofiler_record_header_t* hdr,
       annotation_map()->LookUpRoctxRange(trace_event->correlation_id);
   trace_event->scope_range_id =
       annotation_map()->LookUpScopeRangeId(trace_event->correlation_id);
-  trace_event->thread_id = rec.thread_id;
+  trace_event->thread_id = HostThreadId(rec.thread_id);
   trace_event->stream_id = RocmTracerEvent::kInvalidStreamId;
   trace_event->kernel_info = KernelDetails{};
 
@@ -417,7 +418,9 @@ void RocmTracer::MarkerCallback(
   const auto* data =
       static_cast<const rocprofiler_callback_tracing_marker_api_data_t*>(
           record.payload);
-  const uint64_t tid = record.thread_id;
+  // Runs on the marking thread, so this is the id that thread's TraceMe and
+  // HIP API events use.
+  const uint64_t tid = tsl::Env::Default()->GetCurrentThreadId();
 
   if (record.operation == ROCPROFILER_MARKER_CORE_API_ID_roctxRangePushA &&
       record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER) {
@@ -477,6 +480,46 @@ absl::string_view RocmTracer::GetCurrentRoctxLabel() {
     return {};
   }
   return frame.message;
+}
+
+void RocmTracer::HipApiCallback(
+    const rocprofiler_callback_tracing_record_t& record) {
+  if (record.phase != ROCPROFILER_CALLBACK_PHASE_ENTER) {
+    return;
+  }
+  RecordHostThreadId(record.thread_id);
+  const std::string& annotation = tsl::profiler::AnnotationStack::Get();
+  // Aliases the thread_local roctx frame. Safe to hold across Add(): this
+  // callback runs synchronously on the thread that owns the stack, so nothing
+  // can pop it in between, and Add() interns a copy.
+  absl::string_view roctx = GetCurrentRoctxLabel();
+  // Store when either field is non-empty: annotation populates kTfOp on kernel
+  // events; roctx populates kNVTXRange.
+  if (!annotation.empty() || !roctx.empty()) {
+    absl::Span<const int64_t> range_ids =
+        tsl::profiler::AnnotationStack::GetScopeRangeIds();
+    annotation_map()->Add(record.correlation_id.internal, annotation, roctx,
+                          range_ids);
+  }
+}
+
+void RocmTracer::RecordHostThreadId(uint64_t os_tid) {
+  // Runs on every HIP call: after a thread's first call this is one
+  // thread_local compare, with no lock.
+  thread_local const RocmTracer* recorded_for = nullptr;
+  if (recorded_for == this) {
+    return;
+  }
+  recorded_for = this;
+  const uint64_t tsl_tid = tsl::Env::Default()->GetCurrentThreadId();
+  absl::MutexLock lock(host_thread_ids_mutex_);
+  host_thread_ids_[os_tid] = tsl_tid;
+}
+
+uint64_t RocmTracer::HostThreadId(uint64_t os_tid) {
+  absl::MutexLock lock(host_thread_ids_mutex_);
+  auto it = host_thread_ids_.find(os_tid);
+  return it == host_thread_ids_.end() ? os_tid : it->second;
 }
 
 void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
@@ -717,24 +760,7 @@ absl::Status RocmTracer::InitProfiling(void* tool_data) {
             hip_ops_count,
             [](rocprofiler_callback_tracing_record_t record,
                rocprofiler_user_data_t*, void*) {
-              if (record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER) {
-                auto& tracer = RocmTracer::GetRocmTracerSingleton();
-                const std::string& annotation =
-                    tsl::profiler::AnnotationStack::Get();
-                // Aliases the thread_local roctx frame. Safe to hold across
-                // Add(): this callback runs synchronously on the thread that
-                // owns the stack, so nothing can pop it in between, and Add()
-                // interns a copy.
-                absl::string_view roctx = tracer.GetCurrentRoctxLabel();
-                // Store when either field is non-empty: annotation populates
-                // kTfOp on kernel events; roctx populates kNVTXRange.
-                if (!annotation.empty() || !roctx.empty()) {
-                  absl::Span<const int64_t> range_ids =
-                      tsl::profiler::AnnotationStack::GetScopeRangeIds();
-                  tracer.annotation_map()->Add(record.correlation_id.internal,
-                                               annotation, roctx, range_ids);
-                }
-              }
+              RocmTracer::GetRocmTracerSingleton().HipApiCallback(record);
             },
             nullptr)));
   }

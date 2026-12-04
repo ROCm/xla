@@ -20,6 +20,7 @@ limitations under the License.
 #include <cstdint>
 #include <string>
 
+#include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
@@ -68,6 +69,10 @@ class RocmTracer {
   void CodeObjectCallback(rocprofiler_callback_tracing_record_t record,
                           void* callback_data);
 
+  // Called from the HIP_RUNTIME_API callback, synchronously on the thread that
+  // makes the HIP call.
+  void HipApiCallback(const rocprofiler_callback_tracing_record_t& record);
+
   // Called from the MARKER_CORE_API callback. Handles roctxRangePushA,
   // roctxRangePop, and roctxMarkA, emitting RocmTracerEvent(Generic) for each
   // completed range or instantaneous mark.
@@ -105,6 +110,15 @@ class RocmTracer {
  private:
   absl::Status InitProfiling(void* tool_data);
 
+  // TraceMe keys host lines by tsl::Env::GetCurrentThreadId(), and XProf groups
+  // a HIP launch into a step only when it shares the step's line. Buffered
+  // rocprofiler records carry only the OS thread id, so HipApiCallback records
+  // each calling thread's TSL id and HipApiEvent maps the OS id back to it. The
+  // ids differ on builds where TSL falls back to hashing std::thread::id
+  // instead of calling gettid.
+  void RecordHostThreadId(uint64_t os_tid);
+  uint64_t HostThreadId(uint64_t os_tid);
+
   uint32_t num_gpus_{0};
   RocmTraceCollector* collector_{nullptr};
   absl::Mutex collector_mutex_;
@@ -113,6 +127,13 @@ class RocmTracer {
   bool activity_tracing_enabled_{false};
 
   AnnotationMap annotation_map_;
+
+  absl::Mutex host_thread_ids_mutex_;
+  // One entry per thread, never cleared. The kernel reuses OS thread ids, so a
+  // dead thread's still-buffered records may be relabelled if its id is reused
+  // before the buffer is flushed.
+  absl::flat_hash_map<uint64_t, uint64_t> host_thread_ids_
+      ABSL_GUARDED_BY(host_thread_ids_mutex_);
 
   // ROCTX range state lives in a thread_local stack in rocm_tracer.cc, not
   // here. roctx pushes and pops are thread-local by definition and the
