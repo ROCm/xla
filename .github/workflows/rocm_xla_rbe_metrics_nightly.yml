@@ -154,10 +154,13 @@ jobs:
           print(f"Collected **{r['invocations_collected']}** invocations into "
                 f"**{len(r['days_written'])}** day chunk(s) "
                 f"(window `{r['window_since'] or 'all-retained'}` .. `{r['window_until'] or 'now'}`).\n")
+          succ = s["invocations_by_exit_code"].get("SUCCESS", 0)
+          pct = (succ / s["invocations"] * 100) if s["invocations"] else 0
           print("| Branch total | |")
           print("|---|---|")
           print(f"| Days | {s['days']} ({s['first_day']} .. {s['last_day']}) |")
           print(f"| Invocations | {s['invocations']:,} |")
+          print(f"| Successful invocations | {succ:,} ({pct:.1f}%) |")
           print(f"| Remote cache hit rate | {s['hit_rate_pct']}% |")
           print(f"| Wall p50 / p90 | {s['wall_p50_s']}s / {s['wall_p90_s']}s |")
           print(f"| Builds lost to cache eviction | {s['cache_evicted_invocations']} |")
