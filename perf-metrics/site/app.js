@@ -246,6 +246,10 @@ function markIndices(values, dense) {
  * in all of them. `height` shrinks a panel; `directLabels` is dropped there,
  * since end labels from a neighbouring panel's lines have nowhere to go.
  *
+ * `crosshair` false drops the hover layer. The overview's thumbnails set it:
+ * hovering one pops out this same chart at full size (see `showPopout`), and a
+ * tooltip under the pop-out would be two readouts fighting over one pointer.
+ *
  * `compact` is the overview's thumbnail: a third of a column wide, so the axis
  * furniture is cut to what still reads at that size -- two gridlines instead of
  * a ladder, the window's two end dates instead of a tick per run, and no commit
@@ -255,7 +259,7 @@ function markIndices(values, dense) {
  */
 function lineChart(host, {
   series, fmt, zeroBased = true, directLabels = true, height = 252, range = null,
-  compact = false,
+  compact = false, crosshair = true,
 }) {
   const runs = state.data.runs;
   host.textContent = '';
@@ -417,6 +421,11 @@ function lineChart(host, {
       t.textContent = fmt(e.v);
       g.append(t);
     }
+  }
+
+  if (!crosshair) {
+    host.append(root);
+    return;
   }
 
   // Crosshair + tooltip layer.
@@ -1057,6 +1066,139 @@ function renderLatencyTable(host) {
   }));
 }
 
+/* ---- hover pop-out ------------------------------------------------------- */
+
+/*
+ * Hovering a thumbnail pops the same chart out at full size.
+ *
+ * The thumbnail is cut down to fit a grid cell -- two gridlines, two end dates,
+ * no commit ticks, no end labels -- which is what makes forty-odd of them fit
+ * on a screen, and also what stops any of them from answering "when?". The
+ * pop-out gives all of it back for the one under the pointer, without the trip
+ * to another tab: the full y ladder, a tick per run with the commit under it,
+ * and the latest figure labelled on each line. Click still opens the real
+ * panel; this is the look before the click.
+ *
+ * It never takes the pointer (`pointer-events: none`). A pop-out that could be
+ * hovered would steal the hover from the thumbnail that opened it, which closes
+ * the pop-out, which gives the hover back -- a flicker loop. The cost is that
+ * the enlarged chart has no crosshair of its own, so the thumbnails are drawn
+ * without one too rather than having two readouts under one pointer.
+ */
+
+const POPOUT_DELAY_MS = 90;
+const POPOUT_WIDTH = 560;
+
+let popTimer = null;
+let popNode = null;
+let popOwner = null;
+let popFrame = null;
+
+function hidePopout() {
+  clearTimeout(popTimer);
+  popTimer = null;
+  popOwner = null;
+  if (popFrame) {
+    cancelAnimationFrame(popFrame);
+    popFrame = null;
+  }
+  if (popNode) {
+    popNode.remove();
+    popNode = null;
+  }
+}
+
+/**
+ * Place the pop-out beside its thumbnail, inside the viewport.
+ *
+ * Below by default, flipped above when the space below is too short, and
+ * clamped horizontally -- a panel in the last grid column is near the right
+ * edge, and 560px centred on it would hang off the screen.
+ */
+function placePopout(node, panel) {
+  const r = panel.getBoundingClientRect();
+  const w = node.offsetWidth;
+  const h = node.offsetHeight;
+  const pad = 10;
+  const left = Math.min(
+    Math.max(r.left + r.width / 2 - w / 2, pad),
+    Math.max(window.innerWidth - w - pad, pad));
+  const below = r.bottom + 8;
+  const top = below + h + pad <= window.innerHeight
+    ? below
+    : Math.max(r.top - h - 8, pad);
+  node.style.left = `${Math.round(left)}px`;
+  node.style.top = `${Math.round(top)}px`;
+}
+
+function showPopout(panel) {
+  const spec = panel._chart;
+  if (!spec) return;
+  hidePopout();
+  popOwner = panel;
+
+  const node = el('div', { class: 'ov-pop', 'aria-hidden': 'true' });
+  node.append(el('div', { class: 'ov-pop-head' }, [
+    el('span', { class: 'ov-pop-title', text: spec.title }),
+    spec.sub ? el('span', { class: 'ov-pop-sub', text: spec.sub }) : null,
+    el('span', { class: 'ov-pop-hint', text: 'click to open' }),
+  ]));
+  const plot = el('div', { class: 'plot' });
+  node.append(plot);
+  // In the DOM before the chart is drawn: `lineChart` sizes itself from the
+  // host's measured width, which is zero until the node is laid out.
+  document.body.append(node);
+  popNode = node;
+  lineChart(plot, {
+    series: spec.series, fmt: spec.fmt, range: spec.range,
+    zeroBased: false, height: 236, crosshair: false,
+  });
+  placePopout(node, panel);
+  // Shown only once it is both drawn and placed, so it never appears at the
+  // wrong corner for a frame.
+  node.classList.add('on');
+}
+
+/** Hover (after a beat) and keyboard focus (at once) both open the pop-out. */
+function wirePopout(panel) {
+  const canHover = window.matchMedia('(hover: hover)').matches;
+  if (canHover) {
+    panel.addEventListener('mouseenter', () => {
+      // A beat, so sweeping the pointer across a row of thumbnails on the way
+      // somewhere else does not draw a chart for every one it crosses.
+      clearTimeout(popTimer);
+      popTimer = setTimeout(() => showPopout(panel), POPOUT_DELAY_MS);
+    });
+    panel.addEventListener('mouseleave', () => {
+      if (popOwner === panel || popTimer) hidePopout();
+    });
+  }
+  panel.addEventListener('focus', () => showPopout(panel));
+  panel.addEventListener('blur', hidePopout);
+}
+
+/*
+ * The pop-out is fixed to the viewport, so a scroll moves its anchor out from
+ * under it. It follows rather than closing: scrolling with the pointer resting
+ * on a cell is how you read down the grid, and a pop-out that vanished there
+ * would not come back until the pointer moved. An anchor that has been scrolled
+ * off screen, or detached by a redraw, has nothing left to point at.
+ */
+function trackPopout() {
+  if (!popNode || !popOwner || popFrame) return;
+  popFrame = requestAnimationFrame(() => {
+    popFrame = null;
+    if (!popNode || !popOwner) return;
+    const r = popOwner.getBoundingClientRect();
+    if (!popOwner.isConnected || r.bottom < 0 || r.top > window.innerHeight) hidePopout();
+    else placePopout(popNode, popOwner);
+  });
+}
+
+window.addEventListener('scroll', trackPopout, { passive: true, capture: true });
+window.addEventListener('resize', hidePopout);
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePopout(); });
+
 /* ---- overview tab -------------------------------------------------------- */
 
 /*
@@ -1108,11 +1250,15 @@ function latestOf(series) {
  * measured while its grid is still being filled reports a width the grid has
  * not settled on.
  */
-function overviewPanel(grid, { title, sub, value, hint, onOpen }) {
+function overviewPanel(grid, { title, sub, value, hint, chart, onOpen }) {
   const panel = el('button', {
     type: 'button', class: 'ov-panel',
     title: `${hint || `${title}${sub ? ` ${sub}` : ''}`} — open the full-size chart`,
   });
+  // What the hover pop-out redraws at full size. Parked on the element rather
+  // than in a lookup keyed by name: two inference modules share a model name,
+  // and the panel itself is the only thing that is certainly unique.
+  panel._chart = { ...chart, title, sub: sub && sub.trim() ? sub : '' };
   panel.append(el('span', { class: 'ov-panel-head' }, [
     el('span', { class: 'ov-panel-title', text: title }),
     el('span', { class: 'ov-panel-value', text: value }),
@@ -1125,7 +1271,9 @@ function overviewPanel(grid, { title, sub, value, hint, onOpen }) {
   if (sub) panel.append(el('span', { class: 'ov-panel-sub', text: sub }));
   const plot = el('span', { class: 'plot' });
   panel.append(plot);
-  panel.addEventListener('click', onOpen);
+  // The pop-out is a preview of what the click opens, so the click closes it.
+  panel.addEventListener('click', () => { hidePopout(); onOpen(); });
+  wirePopout(panel);
   grid.append(panel);
   return plot;
 }
@@ -1161,6 +1309,9 @@ function overviewGrid(row, label, count) {
 
 function renderOverview() {
   const host = document.getElementById('overview-rows');
+  // Every thumbnail is about to be replaced, including whichever one the
+  // pop-out is anchored to.
+  hidePopout();
   host.textContent = '';
   const plots = [];
   const groupLabels = Object.fromEntries(
@@ -1188,6 +1339,7 @@ function renderOverview() {
       }
       const series = moduleSeries(m.key);
       const plot = overviewPanel(grid, {
+        chart: { series, fmt: fmtMs, range: null },
         title: shortModel(m),
         // A module that is its model's only one has no id to print, but it
         // still holds the line: without it that panel's chart starts higher
@@ -1218,6 +1370,7 @@ function renderOverview() {
     for (const m of modes) {
       const series = latencyLinesByGpu(m.key);
       const plot = overviewPanel(grid, {
+        chart: { series, fmt, range },
         title: m.label,
         value: fmt(latestOf(series)),
         hint: `${m.label}${hipOf(m.key) ? ` (HIP ${hipOf(m.key)})` : ''}`,
@@ -1232,7 +1385,10 @@ function renderOverview() {
     return;
   }
   for (const [plot, series, fmt, range] of plots) {
-    lineChart(plot, { series, fmt, range, zeroBased: false, compact: true, height: 84 });
+    lineChart(plot, {
+      series, fmt, range, zeroBased: false, compact: true, height: 84,
+      crosshair: false,
+    });
   }
 }
 
@@ -1333,6 +1489,7 @@ function buildGpuChips() {
 
 /** Show one tab's panel, and only the filters that scope it. */
 function showTab(tab) {
+  hidePopout();
   state.tab = tab;
   for (const b of document.querySelectorAll('.tab')) {
     const on = b.dataset.tab === tab;
