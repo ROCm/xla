@@ -82,9 +82,20 @@ jobs:
           - name: "asan"
             configs:
               - "--config=asan"
+            excludes: []
           - name: "tsan"
             configs:
               - "--config=tsan"
+            # Excluded: these shards repeatedly ran 2-5h (some still running
+            # when the job had to be cancelled after 15h+), or consistently
+            # took ~80min/shard across dozens of shards under TSAN.
+            excludes:
+              - "-//xla/tests:convolution_autotune_disabled_test_amdgpu_any"
+              - "-//xla/tests:dynamic_ops_test_amdgpu_any"
+              - "-//xla/pjrt/gpu:se_gpu_pjrt_client_test_amdgpu_any"
+              - "-//xla/tools:matmul_perf_table_gen_test_amdgpu_any"
+              - "-//xla/backends/gpu/codegen/triton/tests:fusion_emitter_device_test_amdgpu_any"
+              - "-//xla/backends/gpu/codegen/triton:triton_gemm_fusion_test_amdgpu_any"
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
 
@@ -109,7 +120,7 @@ jobs:
             --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu \
             --bes_keywords=single_gpu \
             -- \
-            //xla/...
+            //xla/... ${{ join(matrix.mode.excludes, ' ') }}
 
       - name: Test XLA [${{ matrix.mode.name }}] [multi_gpu]
         if: always() && !cancelled()
@@ -122,7 +133,7 @@ jobs:
             --local_test_jobs=1 \
             --bes_keywords=multi_gpu \
             -- \
-            //xla/...
+            //xla/... ${{ join(matrix.mode.excludes, ' ') }}
 
       - name: Test XLA [${{ matrix.mode.name }}] [rocm_cpu]
         timeout-minutes: 460
@@ -135,4 +146,5 @@ jobs:
             --local_test_jobs=20 \
             --bes_keywords=cpu \
             -- \
-            //xla/...
+            //xla/... \
+            ${{ join(matrix.mode.excludes, ' ') }}
