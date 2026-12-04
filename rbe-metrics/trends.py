@@ -93,13 +93,21 @@ def main():
         return 1
 
     rows, tail, walls = [], [], []
-    hits = tot = evicted = nbytes = ninv = 0
+    hits = tot = evicted = nbytes = ninv = nsucc = 0
     for day in days:
         summary, recs = read_day(a.data, day)
+        inv = summary["invocations"]
+        succ = summary["outcomes"].get("SUCCESS", 0)
         rows.append({
             "day": day,
             "complete": summary.get("complete", True),
-            "invocations": summary["invocations"],
+            "invocations": inv,
+            # Promoted out of `outcomes` because it is the headline health
+            # figure, not just one slice of the mix. Denominator is every
+            # invocation of the day, including the ~13% that emit no
+            # BuildMetrics -- a build that reported nothing did not succeed.
+            "success": succ,
+            "success_pct": round(succ / inv * 100, 2) if inv else None,
             "actions_total": summary["actions_total"],
             "remote_cache_hits": summary["remote_cache_hits"],
             "hit_rate_pct": summary["hit_rate_pct"],
@@ -116,7 +124,8 @@ def main():
         tot += summary["actions_total"]
         evicted += summary["cache_evicted_invocations"]
         nbytes += summary["output_bytes"]
-        ninv += summary["invocations"]
+        ninv += inv
+        nsucc += succ
 
     walls.sort()
     out = {
@@ -129,6 +138,11 @@ def main():
             "first_day": rows[0]["day"],
             "last_day": rows[-1]["day"],
             "invocations": ninv,
+            # Invocation-weighted across the window, not a mean of the daily
+            # rates: a day with 192 invocations must not count the same as a
+            # day with 14.
+            "success_invocations": nsucc,
+            "success_pct": round(nsucc / ninv * 100, 2) if ninv else None,
             "actions_total": tot,
             "remote_cache_hits": hits,
             "hit_rate_pct": round(hits / tot * 100, 2) if tot else None,
@@ -148,6 +162,7 @@ def main():
         f.write("\n")
     s = out["summary"]
     print(f"wrote {a.out}: {s['days']} days, {s['invocations']} invocations, "
+          f"{s['success_invocations']} successful ({s['success_pct']}%), "
           f"{s['hit_rate_pct']}% hit rate, {len(tail)} tail day(s)", flush=True)
     return 0
 

@@ -412,6 +412,21 @@ const CHARTS = [
     ytick: (t) => nf(t, 0) + 'm',
   },
   {
+    el: 'c-success', kind: 'line',
+    /* Blue, matching SUCCESS's slot in the stacked chart directly below: this
+     * line is that segment normalised, so sharing the hue is the point. The
+     * status green is deliberately not used — it is reserved for state, and a
+     * rate is a measurement. */
+    title: 'Invocation success rate',
+    note: 'Share of each day\'s invocations that exited SUCCESS. The denominator is every '
+        + 'invocation, including the ~13% that emit no BuildMetrics at all — a build that '
+        + 'reported nothing did not succeed. Most of the remainder is TESTS_FAILED, which is a '
+        + 'statement about the tests, not about RBE; the stack below separates them.',
+    series: [{ name: 'Success rate', color: '--series-1', get: (r) => r.success_pct }],
+    fmt: (v) => (v == null ? '—' : nf(v, 1) + '%'),
+    ytick: (t) => nf(t, 0) + '%',
+  },
+  {
     el: 'c-outcome', kind: 'stack',
     title: 'Invocation outcome mix',
     note: 'Daily invocation count split by Bazel exit code. Infrastructure trouble shows up here '
@@ -514,6 +529,9 @@ function renderKpis() {
   const hits = rows.reduce((a, r) => a + (r.remote_cache_hits || 0), 0);
   const tot = rows.reduce((a, r) => a + (r.actions_total || 0), 0);
   const inv = rows.reduce((a, r) => a + r.invocations, 0);
+  /* Invocation-weighted over the range, not a mean of the daily rates: a day
+     with 192 invocations must not count the same as a day with 14. */
+  const succ = rows.reduce((a, r) => a + (r.success || 0), 0);
   const ev = rows.reduce((a, r) => a + (r.outcomes.REMOTE_CACHE_EVICTED || 0), 0);
   const out = rows.reduce((a, r) => a + (r.output_bytes || 0), 0);
   const p50 = rows.map((r) => r.wall_p50_s).filter((v) => v != null).sort((a, b) => a - b);
@@ -524,6 +542,9 @@ function renderKpis() {
   k.textContent = '';
   k.appendChild(kpi('Invocations', nf(inv), '',
     `${rows.length} days · ${rows[0].day} → ${rows[rows.length - 1].day}`));
+  k.appendChild(kpi('Successful invocations', nf(succ),
+    ' · ' + nf(inv ? (succ / inv) * 100 : 0, 1) + '%',
+    `exited SUCCESS, of ${nf(inv)} in range`));
   k.appendChild(kpi('Remote cache hit rate', nf(tot ? (hits / tot) * 100 : 0, 1), '%',
     `${nf(hits)} of ${nf(tot)} actions served from cache`));
   k.appendChild(kpi('Median daily p50 / p90', dur(med(p50)), ' / ' + dur(med(p90)),
@@ -600,6 +621,7 @@ function init(data) {
   document.getElementById('foot').textContent =
     `Source: portal.bb-rbe.amd.com via the rbe-metrics-data branch · `
     + `${nf(sum.invocations)} invocations, ${sum.days} days · `
+    + `${nf(sum.success_invocations)} successful (${sum.success_pct}%) · `
     + `branch hit rate ${sum.hit_rate_pct}%, p50 ${dur(sum.wall_p50_s)}, `
     + `p90 ${dur(sum.wall_p90_s)}, p99 ${dur(sum.wall_p99_s)} · `
     + `${sum.cache_evicted_invocations} invocations lost to cache eviction. `
