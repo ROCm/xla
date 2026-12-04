@@ -57,6 +57,11 @@ One backend config, or none, selects where it runs:
 
 `--config=rocm_rbe_dynamic` can be added to any backend, as CI does.
 
+On RBE the script adds the `DOCKER_CACHEBUSTER` and `DOCKER_HOST_CACHEBUSTER`
+action envs that CI gets from its image's `/etc/bazel.bazelrc`, so actions hit
+CI's remote cache. If the CI image changes, update them from a nightly's
+`xla-bep-*` artifact (grep `CACHEBUSTER`).
+
 The ROCm tarball defaults to the checkout's
 `third_party/gpus/rocm/rocm_redist.bzl`. Override it, or any other ROCm
 setting, with `--repo_env=<VAR>=<value>`; the variables are documented in

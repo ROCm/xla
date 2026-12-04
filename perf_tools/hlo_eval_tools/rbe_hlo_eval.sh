@@ -165,8 +165,11 @@ EOF
 done
 [ "${#TARGETS[@]}" -gt 0 ] || die "nothing to run"
 
-TEST_ENV=(--test_env=HLO_EVAL_REPEATS="$REPEATS" --test_env=STAT="$STAT")
-for v in CMD_BUFFER ARG_MODE SETTLE_SEC XLA_FLAGS REQUIRE_PARTITION; do
+# XLA_FLAGS is always set for the test: the build's --action_env=XLA_FLAGS below
+# would otherwise reach it.
+TEST_ENV=(--test_env=HLO_EVAL_REPEATS="$REPEATS" --test_env=STAT="$STAT"
+          --test_env=XLA_FLAGS="${XLA_FLAGS:-}")
+for v in CMD_BUFFER ARG_MODE SETTLE_SEC REQUIRE_PARTITION; do
   [ -z "${!v+x}" ] || TEST_ENV+=(--test_env="$v=${!v}")
 done
 RESULTS_DIR=$(realpath -m "${RESULTS_DIR:-hlo_eval_results/$XLA_SHA-${MODELS//,/+}-$(date +%Y%m%d-%H%M%S)}")
@@ -178,6 +181,15 @@ printf 'rbe_hlo_eval.sh: %s leaves (%s skipped: no modules or > MAX_GPUS=%s GPUs
   "${#TARGETS[@]}" "$skipped" "$MAX_GPUS" "$REPEATS" "$STAT" "$XLA_DIR" "$XLA_SHA" "$DISTRO_URL" "$OUTPUT_BASE" >&2
 
 cd "$XLA_DIR"
+# Action envs CI adds and this script would not: the cache busters from the
+# /etc/bazel.bazelrc of CI's jax-build-ubu24.rocmless@sha256:68854ed30b80 image
+# and the checkout's run_xla_ci_build.sh XLA_FLAGS. They are in every action
+# key, so runs without them miss CI's remote cache.
+CI_ACTION_ENV=(--action_env=DOCKER_CACHEBUSTER=1785421083634790774
+               --host_action_env=DOCKER_HOST_CACHEBUSTER=1785421083906975395)
+CI_XLA_FLAGS=$(sed -n 's/.*--action_env=XLA_FLAGS="\([^"]*\)".*/\1/p' \
+  build_tools/rocm/run_xla_ci_build.sh | head -1)
+[ -z "$CI_XLA_FLAGS" ] || CI_ACTION_ENV+=(--action_env=XLA_FLAGS="$CI_XLA_FLAGS")
 run_bazel() {
   bazel --output_base="$OUTPUT_BASE" --bazelrc=build_tools/rocm/rocm_xla_ci.bazelrc test \
     --config=rocm_ci_hermetic --config=ci_single_gpu --config="${RBE:-rocm_rbe_dev}" \
@@ -192,7 +204,7 @@ run_bazel() {
     --repo_env=TF_ROCM_AMDGPU_TARGETS="$GPU_TARGET" \
     --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL="$GPU_POOL" \
     --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL="$MULTI_GPU_POOL" \
-    "$@" "${TARGETS_TO_RUN[@]}" 8>&- 9>&-
+    "${CI_ACTION_ENV[@]}" "$@" "${TARGETS_TO_RUN[@]}" 8>&- 9>&-
 }
 # Copy the targets' test logs to $RESULTS_DIR/<model>/<leaf>/attempts/<round>/.
 # Only logs written by this round count: Bazel keeps the previous run's logs of

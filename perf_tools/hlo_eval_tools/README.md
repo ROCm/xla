@@ -469,7 +469,11 @@ and runs all of them in one uncached `bazel test`, so they run concurrently as
 pool capacity allows. The ROCm tarball, RBE container image, GPU target and
 single-GPU pool are the ones the checkout's ROCm CI pins in
 `.github/workflows/rocm_ci.yml`; the tarball falls back to the `rocm_redist.bzl`
-default. Runs with the same ROCm tarball share one Bazel output base, even from
+default. The build also gets the action envs CI adds, so it hits CI's remote
+cache: the `DOCKER_CACHEBUSTER`s from CI's image (update them from a nightly's
+`xla-bep-*` artifact if the image changes) and the `XLA_FLAGS` of the
+checkout's `run_xla_ci_build.sh`. The test itself sees only your `XLA_FLAGS`.
+Runs with the same ROCm tarball share one Bazel output base, even from
 different checkouts, so the script allows one run at a time per output base and
 per XLA checkout and refuses a second one. To run in parallel, use another
 checkout and set `XLA_OUTPUT_BASE`.
