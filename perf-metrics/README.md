@@ -218,14 +218,30 @@ kind of model, and a category that has gone soft reads as a block of panels that
 moved together rather than as a few scattered names. The latency row has no
 category headings: its panels are ROCm stacks, which are not models.
 
-**A thumbnail is a pointer, not a chart to read.** It is cut to what still reads
-at a quarter of the card's width -- two gridlines, the window's two end dates, no
-commit under them, the module id on its own line because five inference model
-names cover two modules each. Click any panel and its full-size chart opens on
-the tab that owns it, **scrolled to and briefly highlighted**; a row heading
-opens its tab at the top. Both are real `<button>`s, so the keyboard reaches
-them in order. The table toggle is hidden here for the same reason the axes are
-thin -- each of the other three tabs carries the table for its own charts.
+**The cells are a grid, and hovering one pops its chart out full size.** A
+thumbnail is cut to what still reads at a quarter of the card's width -- two
+gridlines, the window's two end dates, no commit under them, the module id on
+its own line because five inference model names cover two modules each. That is
+small enough to fit forty-odd on a screen and too small to answer *when*, so it
+does not try: hover (or tab to) any cell and the same chart is redrawn at
+560px over the grid, with the full y ladder, a tick per run carrying that run's
+commit, and the latest figure labelled on each line.
+
+The pop-out **never takes the pointer** (`pointer-events: none`). One that could
+be hovered would steal the hover from the cell that opened it, which closes it,
+which gives the hover back -- a flicker loop. The cost is that the enlarged
+chart has no crosshair of its own, so the thumbnails are drawn without one
+either (`crosshair: false`) rather than putting two readouts under one pointer;
+the crosshair lives on the detail tabs, where the chart is real. The pop-out
+opens after a 90ms beat so sweeping across a row does not draw a chart for every
+cell it crosses, follows the anchor on scroll, and closes on leave, blur,
+Escape, a tab change or a redraw.
+
+**Click** any panel and its full-size chart opens on the tab that owns it,
+**scrolled to and briefly highlighted**; a row heading opens its tab at the top.
+Both are real `<button>`s, so the keyboard reaches them in order. The table
+toggle is hidden here for the same reason the thumbnail axes are thin -- each of
+the other three tabs carries the table for its own charts.
 
 Grids here, one chart per row there, and the two are not in tension: a detail tab
 is *read* (one module across a month, with the axis and the commit under every

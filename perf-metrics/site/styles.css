@@ -678,33 +678,42 @@ tbody tr:hover { background: var(--plane); }
   font-variant-numeric: tabular-nums;
 }
 
-/* The thumbnails of one category. As many per row as fit; a panel narrower
-   than ~200px cannot hold its two end dates without them colliding. */
+/* The thumbnails of one category, as a grid of cells. As many per row as fit;
+   a panel narrower than ~200px cannot hold its two end dates without them
+   colliding. The gap is even on both axes so the ruled cells read as one grid
+   rather than as rows of separate cards. */
 .ov-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
-  gap: 4px 16px;
+  gap: 8px;
 }
 
-/* A thumbnail. A real <button>, so the whole panel is one hit target and the
-   keyboard reaches it in order -- a chart you can only open with a mouse is a
-   chart half the readers cannot open. */
+/* A thumbnail: a ruled cell, and a real <button>, so the whole panel is one hit
+   target and the keyboard reaches it in order -- a chart you can only open with
+   a mouse is a chart half the readers cannot open. */
 .ov-panel {
   display: block;
   width: 100%;
   min-width: 0;
   margin: 0;
-  padding: 7px 5px 3px;
-  background: none;
-  border: 0;
-  border-radius: 7px;
+  padding: 7px 7px 3px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 110ms ease;
+  transition: border-color 110ms ease, box-shadow 110ms ease;
 }
 
-.ov-panel:hover { background: var(--plane); }
+/* Hovering a cell pops its chart out full size, so the cell itself only has to
+   say which one is the source -- the border does that without moving anything.
+   No lift or scale: a cell that grows under the pointer nudges its neighbours
+   and the pointer ends up over a different one. */
+.ov-panel:hover {
+  border-color: var(--axis);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+}
 
 .ov-panel:focus-visible {
   outline: 2px solid var(--series-1);
@@ -750,10 +759,51 @@ tbody tr:hover { background: var(--plane); }
   white-space: nowrap;
 }
 
-/* A thumbnail's tooltip is wider than the thumbnail, so it floats over its
-   neighbours instead of being clipped by the grid cell. */
 .ov-panel .plot { display: block; overflow: visible; }
-.ov-panel .tip { min-width: 0; z-index: 7; }
+
+/* The hover pop-out: the same chart at full size, floating over the grid.
+   Fixed to the viewport, because the grid cell it belongs to is in a scrolling
+   card and an absolutely-placed pop-out would be clipped by it. Never takes
+   the pointer -- see the comment on `showPopout` for why that matters. */
+.ov-pop {
+  position: fixed;
+  z-index: 20;
+  width: 560px;
+  max-width: calc(100vw - 20px);
+  padding: 10px 12px 6px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.17);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.ov-pop.on { opacity: 1; }
+
+.ov-pop-head {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin-bottom: 4px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ov-pop-title { font-size: 12.5px; font-weight: 650; color: var(--text-primary); }
+
+.ov-pop-sub {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ov-pop-hint { margin-left: auto; font-size: 10.5px; color: var(--text-muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ov-pop { transition: none; }
+}
 
 /* The panel an overview thumbnail just opened, marked long enough to find
    after the scroll lands. Fades rather than blinks, and reduced-motion users
