@@ -91,6 +91,31 @@ std::vector<hipGraphNode_t> ToHipGraphHandles(
 GraphNodeHandle FromHipGraphHandle(hipGraphNode_t handle) {
   return absl::bit_cast<GpuCommandBuffer::GraphNodeHandle>(handle);
 }
+
+// Sets the cluster dimensions launch attribute on a kernel node. A 1x1x1
+// cluster is launched as a regular kernel, like in RocmStream.
+absl::Status SetKernelNodeClusterDims(
+    hipGraphNode_t node, const std::optional<ClusterDim>& cluster_dims) {
+  if (!cluster_dims.has_value() ||
+      (cluster_dims->x == 1 && cluster_dims->y == 1 && cluster_dims->z == 1)) {
+    return absl::OkStatus();
+  }
+  // The HIP 7.2 headers don't define hipLaunchAttributeClusterDimension;
+  // HIP 7.16 is the oldest release known to have it.
+#if HIP_VERSION >= 71600000
+  hipKernelNodeAttrValue value{};
+  value.clusterDim.x = static_cast<unsigned int>(cluster_dims->x);
+  value.clusterDim.y = static_cast<unsigned int>(cluster_dims->y);
+  value.clusterDim.z = static_cast<unsigned int>(cluster_dims->z);
+  return ToStatus(hipGraphKernelNodeSetAttribute(
+                      node, hipLaunchAttributeClusterDimension, &value),
+                  "Failed to set kernel node cluster dimensions");
+#else
+  return absl::UnimplementedError(
+      "HIP graph kernel nodes with cluster dimensions require HIP 7.16 or "
+      "newer");
+#endif
+}
 }  // namespace
 
 absl::StatusOr<std::unique_ptr<RocmCommandBuffer>> RocmCommandBuffer::Create(
@@ -379,6 +404,7 @@ absl::StatusOr<GraphNodeHandle> RocmCommandBuffer::CreateKernelNode(
       ToStatus(hipGraphAddKernelNode(&node_handle, graph_, deps.data(),
                                      deps.size(), &params),
                "Failed to add kernel node to a HIP graph"));
+  ABSL_RETURN_IF_ERROR(SetKernelNodeClusterDims(node_handle, cluster_dims));
 
   return FromHipGraphHandle(node_handle);
 }
@@ -429,6 +455,8 @@ absl::Status RocmCommandBuffer::UpdateKernelNode(
   params.kernelParams = const_cast<void**>(args.argument_addresses().data());
   params.extra = nullptr;
 
+  ABSL_RETURN_IF_ERROR(
+      SetKernelNodeClusterDims(ToHipGraphHandle(node_handle), cluster_dims));
   return ToStatus(hipGraphExecKernelNodeSetParams(
                       exec_, ToHipGraphHandle(node_handle), &params),
                   "Failed to set HIP graph kernel node params");
