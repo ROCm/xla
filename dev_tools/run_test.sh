@@ -46,6 +46,13 @@ case "$RBE:$CI_CONFIG" in local:ci_rocm_cpu|rocm_rbe*) ;; *) ARGS+=(--local_test
 ARGS+=(--repo_env=ROCM_PATH= --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multi4)
 
+# CI runs bazel in the jax-build-ubu24.rocmless@sha256:68854ed30b80 image, whose
+# /etc/bazel.bazelrc adds these action envs; they are in every action key, so
+# runs without them miss CI's remote cache.
+[ "$RBE" = local ] ||
+  ARGS+=(--action_env=DOCKER_CACHEBUSTER=1785421083634790774
+         --host_action_env=DOCKER_HOST_CACHEBUSTER=1785421083906975395)
+
 SHA=$(git rev-parse --short=10 HEAD 2>/dev/null || echo nogit)
 git diff --quiet HEAD 2>/dev/null || SHA+=-dirty
 ROCM="rocm_redist.bzl default"
