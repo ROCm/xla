@@ -46,7 +46,13 @@ limitations under the License.
 #include "rocm/include/rocprofiler-sdk/marker.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
+#include "xla/stream_executor/rocm/rocm_memory_bandwidth.h"
 #include "xla/tsl/platform/env_time.h"
+#include "xla/tsl/profiler/utils/tf_xplane_visitor.h"
+#include "xla/tsl/profiler/utils/xplane_builder.h"
+#include "xla/tsl/profiler/utils/xplane_schema.h"
+#include "xla/tsl/profiler/utils/xplane_visitor.h"
 #include "tsl/profiler/protobuf/xplane.pb.h"
 
 namespace xla {
@@ -57,6 +63,7 @@ using ::testing::AllOf;
 using ::testing::Each;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::Optional;
 using tsl::profiler::XSpace;
 
 // Minimal mock collector implementation based on RocmTraceCollectorImpl.
@@ -168,6 +175,61 @@ TEST(RocmTracerTest, GpuAgentDataMatchesHipDeviceProperties) {
   EXPECT_EQ(static_cast<uint64_t>(vram_clock_mhz) * 1000,
             static_cast<uint64_t>(props.memoryClockRate));
   EXPECT_EQ(vram_bus_width, static_cast<uint32_t>(props.memoryBusWidth));
+}
+
+// The peak bandwidth the profiler puts on the agent's device plane.
+std::optional<int64_t> ProfilerMemoryBandwidth(
+    const rocprofiler_agent_v0_t& agent) {
+  tsl::profiler::XPlane plane;
+  tsl::profiler::XPlaneBuilder builder(&plane);
+  PerDeviceCollector().GetDeviceCapabilities(agent, &builder);
+  tsl::profiler::XPlaneVisitor visitor =
+      tsl::profiler::CreateTfXPlaneVisitor(&plane);
+  std::optional<tsl::profiler::XStatVisitor> stat =
+      visitor.GetStat(tsl::profiler::StatType::kDevCapMemoryBandwidth);
+  if (!stat.has_value()) {
+    return std::nullopt;
+  }
+  return stat->IntOrUintValue();
+}
+
+// The profiler's peak bandwidth feeds XProf's roofline, so it must be the
+// value the compiler's DeviceDescription holds for the same device: SMI's
+// firmware peak for its PCI address, else a per-gfx peak, else the formula.
+TEST(RocmTracerTest, MemoryBandwidthMatchesDeviceDescription) {
+  const auto& agents = RocmTracer::GetRocmTracerSingleton().GpuAgents();
+  ASSERT_GT(agents.size(), 0u);
+  hipDeviceProp_t props;
+  ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+  char pci_bus_id[64] = {};
+  ASSERT_EQ(hipDeviceGetPCIBusId(pci_bus_id, sizeof(pci_bus_id), 0),
+            hipSuccess);
+  // The call ROCm's StreamExecutor makes to fill DeviceDescription.
+  auto device_description_bandwidth = [&](absl::string_view pci,
+                                          std::string arch) {
+    return stream_executor::gpu::GetRocmMemoryBandwidth(
+        pci, stream_executor::RocmComputeCapability(std::move(arch)),
+        props.memoryBusWidth, props.memoryClockRate);
+  };
+
+  rocprofiler_agent_v0_t agent = agents[0];
+  EXPECT_THAT(
+      ProfilerMemoryBandwidth(agent),
+      Optional(device_description_bandwidth(pci_bus_id, props.gcnArchName)));
+  // SMI's peak for the agent's PCI address outranks the per-gfx one, as on a
+  // gfx942 with HBM3e.
+  agent.name = "gfx942";
+  EXPECT_THAT(ProfilerMemoryBandwidth(agent),
+              Optional(device_description_bandwidth(pci_bus_id, "gfx942")));
+  // No SMI device has domain ffff, so the agent's arch picks the per-gfx
+  // peak...
+  agent.domain = 0xffff;
+  EXPECT_THAT(ProfilerMemoryBandwidth(agent),
+              Optional(device_description_bandwidth("ffff:00:00.0", "gfx942")));
+  // ...or, for an arch without one, the formula on the agent's clock and width.
+  agent.name = "gfx90a";
+  EXPECT_THAT(ProfilerMemoryBandwidth(agent),
+              Optional(device_description_bandwidth("ffff:00:00.0", "gfx90a")));
 }
 
 TEST(RocmTracerTest, InitialStateIsAvailable) {
