@@ -29,21 +29,24 @@ limitations under the License.
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "rocm/include/hip/hip_runtime.h"
 #include "rocm/include/rocprofiler-sdk/fwd.h"
 #include "rocm/include/rocprofiler-sdk/rocprofiler.h"
-#include "tsl/platform/abi.h"
-#include "tsl/profiler/protobuf/xplane.pb.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
+#include "xla/stream_executor/rocm/rocm_memory_bandwidth.h"
 #include "xla/tsl/platform/status.h"
 #include "xla/tsl/profiler/utils/parse_annotation.h"
 #include "xla/tsl/profiler/utils/trace_utils.h"
 #include "xla/tsl/profiler/utils/xplane_builder.h"
 #include "xla/tsl/profiler/utils/xplane_schema.h"
 #include "xla/tsl/profiler/utils/xplane_utils.h"
+#include "tsl/platform/abi.h"
+#include "tsl/profiler/protobuf/xplane.pb.h"
 
 namespace xla {
 namespace profiler {
@@ -145,6 +148,21 @@ uint64_t get_timestamp() {
     return 0;
   }
   return ts;
+}
+
+// Peak memory bandwidth in bytes/s, resolved as for the compiler's
+// DeviceDescription. KFD reports the memory-controller clock, so
+// `2 * clock * width` alone undercounts HBM3 and HBM3e.
+uint64_t PeakMemoryBandwidth(const rocprofiler_agent_v0_t& agent,
+                             uint32_t bus_width_bits, uint32_t clock_mhz) {
+  const PciAddress pci = PciAddressOfLocation(agent.domain, agent.location_id);
+  const std::string pci_bus_id = absl::StrFormat(
+      "%04x:%02x:%02x.%x", pci.domain, pci.bus, pci.device, pci.function);
+  return static_cast<uint64_t>(stream_executor::gpu::GetRocmMemoryBandwidth(
+      pci_bus_id,
+      stream_executor::RocmComputeCapability(
+          std::string(absl::NullSafeStringView(agent.name))),
+      bus_width_bits, int64_t{clock_mhz} * 1000));
 }
 }  // namespace
 
@@ -504,16 +522,10 @@ void PerDeviceCollector::GetDeviceCapabilities(
     }
 
     if (vram_clock_mhz && vram_bus_width_bits) {
-      // Agent mem_clk_max is in MHz; multiply by 10^6 to get Hz.
-      // Times 2 because HBM is DDR memory; it gets two data bits per each
-      // data lane.
-      auto memory_bandwidth = uint64_t{2} *
-                              static_cast<uint64_t>(vram_clock_mhz) * 1000 *
-                              1000 * vram_bus_width_bits / 8;
       device_plane->AddStatValue(
           *device_plane->GetOrCreateStatMetadata(
               GetStatTypeStr(StatType::kDevCapMemoryBandwidth)),
-          memory_bandwidth);
+          PeakMemoryBandwidth(agent, vram_bus_width_bits, vram_clock_mhz));
     }
 
     if (total_memory) {
