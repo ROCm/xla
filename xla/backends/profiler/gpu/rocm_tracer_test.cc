@@ -15,18 +15,18 @@ limitations under the License.
 
 #include "xla/backends/profiler/gpu/rocm_tracer.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>  // NOLINT(build/c++11)
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
@@ -40,19 +40,26 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "rocm/include/hip/hip_runtime.h"
 #include "rocm/include/rocprofiler-sdk-roctx/roctx.h"
+#include "rocm/include/rocprofiler-sdk/buffer_tracing.h"
 #include "rocm/include/rocprofiler-sdk/callback_tracing.h"
 #include "rocm/include/rocprofiler-sdk/context.h"
 #include "rocm/include/rocprofiler-sdk/fwd.h"
+#include "rocm/include/rocprofiler-sdk/hip/runtime_api_id.h"
 #include "rocm/include/rocprofiler-sdk/marker.h"
-#include "tsl/profiler/protobuf/xplane.pb.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
+#include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/env_time.h"
+#include "tsl/profiler/protobuf/xplane.pb.h"
 
 namespace xla {
 namespace profiler {
 namespace {
 
+using ::testing::_;
+using ::testing::Contains;
+using ::testing::Field;
+using ::testing::Pair;
 using tsl::profiler::XSpace;
 
 // Minimal mock collector implementation based on RocmTraceCollectorImpl.
@@ -483,7 +490,8 @@ TEST(RocmTracerTest, MarkerCallbackPushPopEmitsRoctxRange) {
   EXPECT_EQ(e.name, label);
   EXPECT_TRUE(e.roctx_range.empty())
       << "marker events must not carry a roctx_range view";
-  EXPECT_EQ(e.thread_id, tid);
+  // The marking thread's TraceMe id, not the record's OS thread id.
+  EXPECT_EQ(e.thread_id, tsl::Env::Default()->GetCurrentThreadId());
   // GE, not GT: both timestamps come from rocprofiler_get_timestamp and a
   // zero-length range is legal, so strict inequality is a flake tail.
   EXPECT_GE(e.end_time_ns, e.start_time_ns);
@@ -517,7 +525,7 @@ TEST(RocmTracerTest, MarkerCallbackMarkEmitsInstantaneousEvent) {
   EXPECT_EQ(e.type, RocmTracerEventType::Generic);
   EXPECT_EQ(e.name, label);
   EXPECT_TRUE(e.roctx_range.empty());
-  EXPECT_EQ(e.thread_id, tid);
+  EXPECT_EQ(e.thread_id, tsl::Env::Default()->GetCurrentThreadId());
   EXPECT_EQ(e.start_time_ns, e.end_time_ns)
       << "roctxMarkA produces an instantaneous event (start == end)";
 }
@@ -933,6 +941,100 @@ TEST(RocmTracerTest, GetCurrentRoctxLabelViewIsValidUntilNextRoctxCall) {
       << "Stack must be empty after pop";
 
   tracer.Disable();
+}
+
+// Keeps each HIP API event, keyed by correlation id.
+class HipApiEventCollector : public EventCapturingCollector {
+ public:
+  void AddEvent(RocmTracerEvent&& event, bool) override {
+    if (event.domain != RocmTracerEventDomain::HIP_API) {
+      return;
+    }
+    absl::MutexLock lock(mu_);
+    events_[event.correlation_id] = std::move(event);
+  }
+
+  absl::flat_hash_map<uint64_t, RocmTracerEvent> events() {
+    absl::MutexLock lock(mu_);
+    return events_;
+  }
+
+ private:
+  absl::Mutex mu_;
+  absl::flat_hash_map<uint64_t, RocmTracerEvent> events_ ABSL_GUARDED_BY(mu_);
+};
+
+// XProf groups a HIP launch into a step only when it shares a host line with
+// the step's TraceMe, which is keyed by tsl::Env::GetCurrentThreadId().
+// rocprofiler stamps records with the OS thread id instead. The two differ
+// where TSL hashes std::thread::id, so the test injects a distinct OS id.
+TEST(RocmTracerTest, HipApiEventsUseTheCallingThreadsTraceMeId) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  ASSERT_TRUE(tracer.IsAvailable());
+  // Above Linux's pid_max, so no real thread has these ids.
+  constexpr uint64_t kOsTid = uint64_t{1} << 40;
+  constexpr uint64_t kUnseenOsTid = kOsTid + 1;
+  constexpr uint64_t kCallId = uint64_t{1} << 62;
+  constexpr uint64_t kUnseenCallId = kCallId + 1;
+
+  // Delivers a buffered HIP API record, as rocprofiler's callback thread does.
+  auto deliver = [&tracer](uint64_t correlation_id, uint64_t os_tid) {
+    rocprofiler_buffer_tracing_hip_api_record_t record{};
+    record.size = sizeof(record);
+    record.kind = ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API;
+    record.operation = ROCPROFILER_HIP_RUNTIME_API_ID_hipLaunchKernel;
+    record.correlation_id.internal = correlation_id;
+    record.thread_id = os_tid;
+    rocprofiler_record_header_t header{};
+    header.category = ROCPROFILER_BUFFER_CATEGORY_TRACING;
+    header.kind = ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API;
+    header.payload = &record;
+    rocprofiler_record_header_t* headers[] = {&header};
+    tracer.TracingCallback(tracer.context_, tracer.buffer_, headers, 1,
+                           /*drop_count=*/0);
+  };
+
+  HipApiEventCollector collector;
+  ASSERT_OK(tracer.Enable(&collector));
+  // The ENTER callback runs on the thread making the HIP call.
+  uint64_t tsl_tid = 0;
+  std::thread([&] {
+    rocprofiler_callback_tracing_record_t enter{};
+    enter.kind = ROCPROFILER_CALLBACK_TRACING_HIP_RUNTIME_API;
+    enter.phase = ROCPROFILER_CALLBACK_PHASE_ENTER;
+    enter.thread_id = kOsTid;
+    enter.correlation_id.internal = kCallId;
+    tracer.HipApiCallback(enter);
+    tsl_tid = tsl::Env::Default()->GetCurrentThreadId();
+  }).join();
+  deliver(kCallId, kOsTid);
+  deliver(kUnseenCallId, kUnseenOsTid);
+  tracer.Disable();
+
+  absl::flat_hash_map<uint64_t, RocmTracerEvent> events = collector.events();
+  EXPECT_THAT(
+      events,
+      Contains(Pair(kCallId, Field(&RocmTracerEvent::thread_id, tsl_tid))));
+  // A record whose ENTER callback the tracer never saw keeps its OS id.
+  EXPECT_THAT(events,
+              Contains(Pair(kUnseenCallId,
+                            Field(&RocmTracerEvent::thread_id, kUnseenOsTid))));
+}
+
+// The ENTER callback tags a HIP call with the innermost ROCTX range around it.
+TEST(RocmTracerTest, HipApiEventCarriesTheEnclosingRoctxRange) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  ASSERT_TRUE(tracer.IsAvailable());
+  HipApiEventCollector collector;
+  ASSERT_OK(tracer.Enable(&collector));
+  EXPECT_GE(roctxRangePushA("enclosing_range"), 0);
+  EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+  roctxRangePop();
+  tracer.Disable();
+
+  EXPECT_THAT(collector.events(),
+              Contains(Pair(
+                  _, Field(&RocmTracerEvent::roctx_range, "enclosing_range"))));
 }
 
 }  // namespace
