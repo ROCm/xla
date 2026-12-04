@@ -58,6 +58,7 @@ using ::testing::IsEmpty;
 using ::testing::Le;
 using ::testing::Lt;
 using ::testing::SizeIs;
+using ::testing::UnorderedElementsAre;
 
 // Returns a matcher that verifies that each container element that matches
 // `filter` also matches `matcher`, and that there is at least one such element.
@@ -525,6 +526,21 @@ TEST_F(DotSearchSpaceTest, RestrictsConfigsToHints) {
       ElementsAre(matching_hint));
 }
 
+TEST_F(DotSearchSpaceTest, HintFilterIsExactWithoutTheExperimentFlag) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  TritonGemmConfig hint = {/*block_m=*/32,  /*block_n=*/32,
+                           /*block_k=*/32,  /*num_stages=*/1,
+                           /*num_warps=*/4, /*num_ctas=*/1};
+  TritonGemmConfig swizzled = hint;
+  swizzled.group_size = 8;
+
+  EXPECT_THAT(search_space.OptimizeConfigSet({hint, swizzled}, {hint}),
+              ElementsAre(hint));
+}
+
 TEST_F(DotSearchSpaceTest, ReturnsNonEmptySetForUnusualHints) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
                        GetDefaultDotModule(/*lhs_parallel_dim=*/4096,
@@ -719,6 +735,29 @@ TEST_F(DotSearchSpaceTest, CudaDoesNotGetGroupSizeConfigs) {
 
   EXPECT_THAT(search_space.GenerateConfigs(),
               AllOf(Not(IsEmpty()), Each(GroupSizeIs(Eq(1)))));
+}
+
+TEST_F(RocmDotSearchSpaceTest, HintFilterKeepsSwizzledVariantsOfAHintedTile) {
+  // The hint tables carry no group_size. Without normalising it away, every
+  // swizzled variant is filtered out and the default (non-exhaustive) path
+  // can never use the XCD-aware order.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  EnableXcdAwareTileOrder(module.get());
+  device_description_.set_num_accelerator_complex_dies(8);
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  TritonGemmConfig hint = {/*block_m=*/32,  /*block_n=*/32,
+                           /*block_k=*/32,  /*num_stages=*/1,
+                           /*num_warps=*/4, /*num_ctas=*/1};
+  TritonGemmConfig swizzled = hint;
+  swizzled.group_size = 8;
+  TritonGemmConfig other_tile = hint;
+  other_tile.block_n = 64;
+
+  EXPECT_THAT(
+      search_space.OptimizeConfigSet({hint, swizzled, other_tile}, {hint}),
+      UnorderedElementsAre(hint, swizzled));
 }
 
 }  // namespace

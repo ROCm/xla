@@ -209,13 +209,23 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::OptimizeConfigSet(
         std::clamp(config.block_k, min_contracting_tile_size_,
                    GetMaxContractingTileSize({config.block_m, config.block_n}));
 
+    // The hint tables carry no group_size, so matching on it would drop every
+    // swizzled variant and leave the default path unable to use the XCD-aware
+    // order at all. Compare on the tile only and let both variants through.
+    if (xcd_aware_tile_order_) {
+      config.group_size = 1;
+    }
     VLOG(10) << "Adding config to hint filter: " << config.ToString();
     filter.insert(config);
   }
 
   std::vector<TritonGemmConfig> result_configs;
   for (const TritonGemmConfig& config : configs) {
-    if (!filter.contains(config)) {
+    TritonGemmConfig key = config;
+    if (xcd_aware_tile_order_) {
+      key.group_size = 1;
+    }
+    if (!filter.contains(key)) {
       continue;
     }
     VLOG(10) << "Filtering out configs based on hints: surviving config = "
