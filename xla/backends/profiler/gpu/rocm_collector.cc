@@ -156,8 +156,8 @@ uint64_t get_timestamp() {
 uint64_t PeakMemoryBandwidth(const rocprofiler_agent_v0_t& agent,
                              uint32_t bus_width_bits, uint32_t clock_mhz) {
   const PciAddress pci = PciAddressOfLocation(agent.domain, agent.location_id);
-  std::string pci_bus_id = absl::StrFormat("%04x:%02x:%02x.%x", pci.domain,
-                                           pci.bus, pci.device, pci.function);
+  const std::string pci_bus_id = absl::StrFormat(
+      "%04x:%02x:%02x.%x", pci.domain, pci.bus, pci.device, pci.function);
   return static_cast<uint64_t>(stream_executor::gpu::GetRocmMemoryBandwidth(
       pci_bus_id,
       stream_executor::RocmComputeCapability(
