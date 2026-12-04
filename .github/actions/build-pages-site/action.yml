@@ -2,21 +2,23 @@
 #
 # GitHub Pages serves one deployment per repository, and a deployment replaces
 # the whole site. Any workflow that deploys must therefore publish *every*
-# section, or it deletes the ones it left out. All three Pages workflows call
+# section, or it deletes the ones it left out. All four Pages workflows call
 # this action so that each one produces a complete site and none can clobber
 # the others:
 #
 #   _pages/scaling-book   the scaling book (Jekyll)
 #   _pages/ci-metrics     presubmit CI health, from the ci-metrics-data branch
 #   _pages/perf-metrics   benchmark results, from the perf-metrics-data branch
+#   _pages/rbe-metrics    Buildbarn RBE health, from the rbe-metrics-data branch
 #
-# The two dashboards are different measurements, not two views of one:
-# ci-metrics tracks how long CI takes to answer a pull request, perf-metrics
-# tracks how fast the code it built runs. They share a layout and nothing else.
+# The dashboards are different measurements, not views of one: ci-metrics tracks
+# how long CI takes to answer a pull request, perf-metrics tracks how fast the
+# code it built runs, rbe-metrics tracks what the remote cache and executors did
+# for the builds in between. They share a layout and nothing else.
 #
-# Keeping the steps here rather than copied into all three workflows is what
+# Keeping the steps here rather than copied into all four workflows is what
 # stops them from drifting apart -- a copy that is updated in one file but not
-# the others would quietly start publishing a stale third of the site.
+# the others would quietly start publishing a stale quarter of the site.
 #
 # The caller must have checked out the repository already, and must run
 # actions/configure-pages before this, to supply base_path.
@@ -36,6 +38,10 @@ inputs:
     description: Branch holding the published perf-metrics runs.
     required: false
     default: perf-metrics-data
+  rbe_data_branch:
+    description: Branch holding the published rbe-metrics day chunks.
+    required: false
+    default: rbe-metrics-data
 
 runs:
   using: composite
@@ -140,3 +146,64 @@ runs:
            perf-metrics/site/app.js \
            perf-metrics/site/styles.css \
            _pages/perf-metrics/
+
+    # ---- RBE metrics trends ------------------------------------------------
+    #
+    # What the Buildbarn cluster did for the builds the other two sections
+    # measure: remote cache hit rate, wall-clock percentiles, outcome mix, and
+    # the slowest invocations of each day. Built from the rbe-metrics-data
+    # branch's per-day chunks by rbe-metrics/trends.py, standard library only.
+
+    - name: Does the ${{ inputs.rbe_data_branch }} branch exist yet?
+      # A Pages deployment is all-or-nothing: an `actions/checkout` against a
+      # branch that does not exist would fail the build and take the whole site
+      # -- scaling book included -- down with it. The section is new, so it asks
+      # first and publishes a placeholder rather than betting the deploy on it.
+      id: rbe_branch
+      shell: bash
+      run: |
+        set -euo pipefail
+        url="${{ github.server_url }}/${{ github.repository }}.git"
+        if git ls-remote --exit-code --heads "$url" "${{ inputs.rbe_data_branch }}" >/dev/null 2>&1; then
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::${{ inputs.rbe_data_branch }} does not exist; /rbe-metrics will be a placeholder."
+        fi
+
+    - name: Check out the ${{ inputs.rbe_data_branch }} branch
+      if: steps.rbe_branch.outputs.exists == 'true'
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ inputs.rbe_data_branch }}
+        path: rbe-metrics-data
+        # Only the day chunks are needed, and only at their latest state.
+        sparse-checkout: data
+        fetch-depth: 1
+        persist-credentials: false
+
+    - name: Build the RBE trend series
+      shell: bash
+      # No pip install: rbe-metrics/trends.py reads the published chunks
+      # directly and imports nothing outside the standard library.
+      run: |
+        set -euo pipefail
+        out="$GITHUB_WORKSPACE/_pages/rbe-metrics"
+        mkdir -p "$out"
+        if [ "${{ steps.rbe_branch.outputs.exists }}" != "true" ]; then
+          printf '%s\n' \
+            '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' \
+            '<title>ROCm RBE metrics</title></head><body>' \
+            '<h1>ROCm RBE metrics</h1>' \
+            '<p>No data published yet. The <code>rbe-metrics-data</code> branch is' \
+            ' written by the RBE metrics nightly; this page fills in after its' \
+            ' first successful run.</p></body></html>' > "$out/index.html"
+          exit 0
+        fi
+        python3 rbe-metrics/trends.py \
+          --data "$GITHUB_WORKSPACE/rbe-metrics-data/data" \
+          --out  "$out/trends.json"
+        cp rbe-metrics/site/index.html \
+           rbe-metrics/site/app.js \
+           rbe-metrics/site/styles.css \
+           "$out/"

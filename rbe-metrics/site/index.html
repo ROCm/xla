@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ROCm RBE metrics &mdash; Buildbarn</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="viz-root">
+
+  <header class="page-head">
+    <div class="head-main">
+      <h1>ROCm RBE metrics</h1>
+      <p class="sub" id="subtitle">Loading&hellip;</p>
+    </div>
+    <button type="button" id="theme" class="ghost" aria-label="Switch colour theme">Theme</button>
+  </header>
+
+  <p class="lede">
+    What the Buildbarn RBE cluster did for us, day by day: how much of each build came
+    out of the remote cache, how long invocations took, and what they exited with.
+    Collected from the <a href="https://portal.bb-rbe.amd.com">bb-rbe portal</a> by the
+    <a href="https://github.com/ROCm/xla/blob/rocm-dev-infra/.github/workflows/rocm_xla_rbe_metrics_nightly.yml">RBE
+    metrics nightly</a> and archived on the
+    <a href="https://github.com/ROCm/xla/tree/rbe-metrics-data">rbe-metrics-data</a> branch.
+    Every figure here is <strong>client-reported by Bazel</strong> through the build event
+    protocol &mdash; the portal holds no server-side CAS size, usage or eviction counters,
+    so none are shown.
+    The sibling views are <a href="../ci-metrics/">ci-metrics</a> and
+    <a href="../perf-metrics/">perf-metrics</a>.
+  </p>
+
+  <!-- Two views of the same window: the shape of the days, and the specific
+       invocations that made the tail of each one. The range filter below
+       scopes both. -->
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button type="button" class="tab on" id="tab-trends" role="tab"
+            aria-selected="true" aria-controls="view-trends" data-tab="trends">Trends</button>
+    <button type="button" class="tab" id="tab-tail" role="tab"
+            aria-selected="false" aria-controls="view-tail" data-tab="tail">p90 tail</button>
+  </div>
+
+  <!-- One filter row, above everything it scopes. -->
+  <div class="filters" role="group" aria-label="Filters">
+    <div class="filter">
+      <span class="filter-label" id="range-label">Range</span>
+      <div class="chips" id="range-chips" role="group" aria-labelledby="range-label"></div>
+    </div>
+    <div class="filter grow">
+      <span class="sub" id="range-note"></span>
+    </div>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div id="view-trends" role="tabpanel" aria-labelledby="tab-trends">
+    <section class="card" id="c-hit"></section>
+    <section class="card" id="c-evict"></section>
+    <section class="card" id="c-wall"></section>
+    <section class="card" id="c-outcome"></section>
+  </div>
+
+  <div id="view-tail" role="tabpanel" aria-labelledby="tab-tail" hidden>
+    <section class="card">
+      <h2>The slowest invocations of each day</h2>
+      <p class="note">
+        For every day, the <span class="hl" id="topn">three</span> longest invocations
+        that sat <span class="hl">at or above that day's p90 wall time</span> &mdash; the
+        same p90 drawn on the trends tab, so the two cannot disagree.
+        <strong>&times;p90</strong> is how many times the day's p90 a build actually took;
+        a build at exactly the p90 reads 1.0.
+        Each id links to its invocation on the bb-rbe portal, which is reachable only
+        from the AMD internal network.
+      </p>
+      <div class="table-wrap tall" id="tail-table"></div>
+    </section>
+  </div>
+
+  <footer class="page-foot" id="foot"></footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

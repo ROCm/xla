@@ -6,17 +6,18 @@
 #
 # A Pages deployment replaces the entire site, so this builds every section,
 # not just this dashboard -- otherwise each nightly would delete /scaling-book
-# and /perf-metrics. The build itself lives in the composite action all three
+# and /perf-metrics. The build itself lives in the composite action all four
 # Pages workflows share; see .github/actions/build-pages-site/action.yml.
 #
 # The companion workflows, scaling_book_pages.yml and perf_metrics_pages.yml,
-# are the same deployment driven from their own sides. All three are serialised
+# are the same deployment driven from their own sides. All four are serialised
 # by the `pages` concurrency group, so whichever runs last simply republishes
 # the same complete site.
 #
 #   rocm.github.io/xla/scaling-book
 #   rocm.github.io/xla/ci-metrics
 #   rocm.github.io/xla/perf-metrics
+#   rocm.github.io/xla/rbe-metrics
 
 name: Deploy CI metrics dashboard
 
