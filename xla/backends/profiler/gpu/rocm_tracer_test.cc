@@ -15,9 +15,6 @@ limitations under the License.
 
 #include "xla/backends/profiler/gpu/rocm_tracer.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -27,12 +24,15 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/match.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -44,10 +44,14 @@ limitations under the License.
 #include "rocm/include/rocprofiler-sdk/context.h"
 #include "rocm/include/rocprofiler-sdk/fwd.h"
 #include "rocm/include/rocprofiler-sdk/marker.h"
-#include "tsl/profiler/protobuf/xplane.pb.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
 #include "xla/tsl/platform/env_time.h"
+#include "xla/tsl/profiler/utils/tf_xplane_visitor.h"
+#include "xla/tsl/profiler/utils/xplane_schema.h"
+#include "xla/tsl/profiler/utils/xplane_utils.h"
+#include "xla/tsl/profiler/utils/xplane_visitor.h"
+#include "tsl/profiler/protobuf/xplane.pb.h"
 
 namespace xla {
 namespace profiler {
@@ -117,18 +121,17 @@ TEST(RocmTracerTest, GpuAgentDataMatchesHipDeviceProperties) {
   ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
   const auto& agent = agents[0];
 
-  if (props.major >= 10) {
-    // GPUs of GFX >= 10.0 may use workgroup mode, which makes HIP API report CU
-    // count as half of a real count. Since HIP API doesn't have a runtime call
-    // to determine whether we are in WGP mode or not, and since WGP mode is the
-    // default one for Radeon GPUs, we want to match any of 2 possible values
-    // here.
+  // agent.cu_count counts physical CUs. HIP counts WGPs (half the CUs) on
+  // gfx10+ in WGP mode, so the two are only guaranteed equal before gfx10.
+  if (props.major < 10) {
+    EXPECT_EQ(agent.cu_count, static_cast<uint32_t>(props.multiProcessorCount));
+  } else {
+    // A sanity check on the agent data only; DevicePlaneCoreCountMatchesHip
+    // checks the core count the profiler reports.
     EXPECT_THAT(
         agent.cu_count,
         ::testing::AnyOf(static_cast<uint32_t>(props.multiProcessorCount),
                          2 * static_cast<uint32_t>(props.multiProcessorCount)));
-  } else {
-    EXPECT_EQ(agent.cu_count, static_cast<uint32_t>(props.multiProcessorCount));
   }
   // Agent clocks are in MHz, hipDeviceProp_t clocks are in KHz.
   EXPECT_EQ(static_cast<uint64_t>(agent.max_engine_clk_fcompute) * 1000,
@@ -156,6 +159,57 @@ TEST(RocmTracerTest, GpuAgentDataMatchesHipDeviceProperties) {
   EXPECT_EQ(static_cast<uint64_t>(vram_clock_mhz) * 1000,
             static_cast<uint64_t>(props.memoryClockRate));
   EXPECT_EQ(vram_bus_width, static_cast<uint32_t>(props.memoryBusWidth));
+}
+
+// The profiler's core count must equal the compiler's (HIP's
+// multiProcessorCount) on every GPU, including gfx10+ in WGP mode, where HIP
+// counts WGPs rather than CUs.
+TEST(RocmTracerTest, DevicePlaneCoreCountMatchesHip) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  const std::vector<rocprofiler_agent_v0_t>& agents = tracer.GpuAgents();
+  ASSERT_GT(agents.size(), 0u);
+
+  RocmTraceCollectorOptions options;
+  options.num_gpus = agents.size();
+  RocmTraceCollectorImpl collector(options, /*start_walltime_ns=*/0,
+                                   /*start_gputime_ns=*/0);
+  collector.SetGpuAgents(agents);
+  XSpace space;
+  collector.Export(&space);
+
+  int checked = 0;
+  for (int id = 0; id < static_cast<int>(agents.size()); ++id) {
+    const rocprofiler_agent_v0_t& agent = agents[id];
+    std::string bus_id = absl::StrFormat(
+        "%04x:%02x:%02x.%x", agent.domain, agent.location_id >> 8,
+        (agent.location_id >> 3) & 0x1f, agent.location_id & 0x7);
+    const tsl::profiler::XPlane* plane = tsl::profiler::FindPlaneWithName(
+        space, tsl::profiler::GpuPlaneName(id));
+    ASSERT_NE(plane, nullptr) << "no plane for GPU " << id;
+    std::optional<tsl::profiler::XStatVisitor> stat =
+        tsl::profiler::CreateTfXPlaneVisitor(plane).GetStat(
+            tsl::profiler::StatType::kDevCapCoreCount);
+    ASSERT_TRUE(stat.has_value()) << "no core count on plane " << id;
+
+    int hip_device = -1;
+    if (hipDeviceGetByPCIBusId(&hip_device, bus_id.c_str()) != hipSuccess) {
+      // An agent HIP does not see; clear the error this lookup left.
+      (void)hipGetLastError();
+      EXPECT_EQ(stat->IntOrUintValue(), agent.cu_count)
+          << "plane " << id << " (" << bus_id << ", not visible to HIP)";
+      continue;
+    }
+    int hip_core_count = 0;
+    ASSERT_EQ(
+        hipDeviceGetAttribute(
+            &hip_core_count, hipDeviceAttributeMultiprocessorCount, hip_device),
+        hipSuccess);
+    EXPECT_EQ(stat->IntOrUintValue(), static_cast<uint64_t>(hip_core_count))
+        << "plane " << id << " (" << bus_id << ", HIP device " << hip_device
+        << ", agent cu_count " << agent.cu_count << ")";
+    ++checked;
+  }
+  EXPECT_GT(checked, 0) << "no agent matched a HIP device";
 }
 
 TEST(RocmTracerTest, InitialStateIsAvailable) {
