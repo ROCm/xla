@@ -35,6 +35,12 @@ limitations under the License.
 #include "absl/strings/str_join.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+#include "rocm/rocm_config.h"
+
+#if TF_ROCM_VERSION < 100200
+#error "The Origami cost model needs the headers ROCm ships from 10.2"
+#endif
+
 #include "origami/gemm.hpp"
 #include "origami/hardware.hpp"
 #include "origami/origami.hpp"

@@ -544,6 +544,15 @@ rocm_lib_import(
     ],
 )
 
+# ROCm 10.2 and newer ship Origami's headers; earlier releases only carry the
+# library as a private dependency of hipBLASLt.
+rocm_lib_import(
+    name = "origami",
+    data = glob([rocm_path("lib/liborigami.so*")]),
+    interface_library = rocm_path("lib/liborigami.so"),
+    deps = [":hip_runtime_libs"],
+)
+
 filegroup(
     name = "system_libs_data",
     srcs = glob(

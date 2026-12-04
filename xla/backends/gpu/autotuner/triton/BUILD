@@ -18,7 +18,12 @@
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_test")
-load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_is_configured")
+load(
+    "@local_config_rocm//rocm:build_defs.bzl",
+    "if_rocm_is_configured",
+    "is_rocm_configured",
+    "rocm_version_number",
+)
 load("//xla/tsl:tsl.bzl", "if_google")
 load("//xla/tsl:tsl.default.bzl", "get_compatible_with_portable")
 load("//xla/tsl/util:cc_embed_data.bzl", "cc_embed_data")
@@ -140,12 +145,12 @@ xla_cc_test(
     ],
 )
 
+# Origami's headers are only installed from ROCm 10.2.
+_HAS_ORIGAMI = is_rocm_configured() and rocm_version_number() >= 100200
+
 cc_library(
     name = "origami_cost_model",
-    srcs = if_rocm_is_configured(
-        ["origami_cost_model_rocm.cc"],
-        ["origami_cost_model_stub.cc"],
-    ),
+    srcs = ["origami_cost_model_rocm.cc"] if _HAS_ORIGAMI else ["origami_cost_model_stub.cc"],
     hdrs = ["origami_cost_model.h"],
     deps = [
         "//xla:shape_util",
@@ -162,15 +167,16 @@ cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
-    ] + if_rocm_is_configured([
-        "@origami//:origami",
-    ]),
+    ] + ([
+        "@local_config_rocm//rocm:origami",
+        "@local_config_rocm//rocm:rocm_config",
+    ] if _HAS_ORIGAMI else []),
 )
 
 xla_cc_test(
     name = "origami_cost_model_test",
     srcs = ["origami_cost_model_test.cc"],
-    tags = ["rocm-only"],
+    tags = ["rocm-only"] + ([] if _HAS_ORIGAMI else ["manual"]),
     deps = [
         ":origami_cost_model",
         "//xla/hlo/ir:hlo",

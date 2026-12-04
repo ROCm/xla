@@ -29,7 +29,7 @@ limitations under the License.
 namespace xla::gpu {
 namespace {
 absl::Status NotBuilt() {
-  return absl::UnimplementedError("XLA was not built with Origami support");
+  return absl::UnimplementedError("Origami cost model needs XLA built against ROCm 10.2 or newer");
 }
 }  // namespace
 
