@@ -21,9 +21,10 @@ limitations under the License.
 
 #include <atomic>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,6 +35,7 @@ limitations under the License.
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -160,34 +162,39 @@ bool RocmTracer::IsAvailable() const {
   return ts;
 }
 
-void RocmTracer::SortAgentsByHipDevice() {
+absl::Status RocmTracer::SortAgentsByHipDevice() {
   absl::call_once(hip_order_once_, [this] {
     int count = 0;
     if (hipGetDeviceCount(&count) != hipSuccess) {
       count = 0;
     }
-    // The agent at each HIP device's PCI address, in HIP order. A device with
-    // no agent there (never seen) gets no entry, so later devices shift down.
-    std::vector<rocprofiler_agent_v0_t> sorted;
+    // Only the bus-id string has the PCI function, which tells the partitions
+    // of one GPU apart.
+    std::vector<std::optional<PciAddress>> hip(count);
     for (int k = 0; k < count; ++k) {
-      // Only the bus-id string has the PCI function, which tells the
-      // partitions of one GPU apart.
       char bus_id[64];
-      unsigned int dom, bus, dev, fn;
-      if (hipDeviceGetPCIBusId(bus_id, sizeof(bus_id), k) != hipSuccess ||
-          std::sscanf(bus_id, "%x:%x:%x.%x", &dom, &bus, &dev, &fn) != 4) {
-        continue;
-      }
-      const uint32_t location_id = bus << 8 | dev << 3 | fn;
-      for (const rocprofiler_agent_v0_t& agent : gpu_agents_) {
-        if (agent.domain == dom && agent.location_id == location_id) {
-          sorted.push_back(agent);
-          break;
-        }
+      if (hipDeviceGetPCIBusId(bus_id, sizeof(bus_id), k) == hipSuccess) {
+        hip[k] = ParsePciBusId(bus_id);
       }
     }
+    std::vector<PciAddress> agents;
+    for (const rocprofiler_agent_v0_t& agent : gpu_agents_) {
+      agents.push_back(PciAddressOfLocation(agent.domain, agent.location_id));
+    }
+    absl::StatusOr<std::vector<size_t>> order =
+        MatchAgentsToHipDevices(agents, hip);
+    std::vector<rocprofiler_agent_v0_t> sorted;
+    if (order.ok()) {
+      for (size_t i : *order) {
+        sorted.push_back(gpu_agents_[i]);
+      }
+    } else {
+      LOG(ERROR) << "No GPU trace rows: " << order.status();
+    }
     gpu_agents_ = std::move(sorted);
+    hip_order_status_ = order.status();
   });
+  return hip_order_status_;
 }
 
 uint32_t RocmTracer::HipDeviceOf(rocprofiler_agent_id_t agent) const {
@@ -202,7 +209,7 @@ uint32_t RocmTracer::HipDeviceOf(rocprofiler_agent_id_t agent) const {
 absl::Status RocmTracer::Enable(RocmTraceCollector* collector) {
   // Before rocprofiler_start_context: the record callbacks read gpu_agents_,
   // which never changes after this.
-  SortAgentsByHipDevice();
+  ABSL_RETURN_IF_ERROR(SortAgentsByHipDevice());
   absl::MutexLock lock(collector_mutex_);
   if (collector_ != nullptr) {
     return absl::AlreadyExistsError("ROCM tracer is already running");
@@ -363,7 +370,7 @@ void RocmTracer::MemcpyEvent(const rocprofiler_record_header_t* hdr,
   trace_event->stream_id = rec.correlation_id.external.value;
   trace_event->memcpy_info = MemcpyDetails{
       .num_bytes = rec.bytes,
-      .destination = trace_event->device_id,  // As CUPTI does for copies.
+      .destination = trace_event->device_id,  // As CUPTI does for host copies.
       .async = false,
   };
 

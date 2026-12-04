@@ -53,10 +53,11 @@ class RocmTracer {
 
   static uint64_t GetTimestamp();
   // GPU k is HIP device k. The first call of NumGpus(), GpuAgents() or
-  // Enable() sorts the agents into HIP order, so it makes HIP calls.
+  // Enable() sorts the agents into HIP order, so it makes HIP calls. If a HIP
+  // device has no agent of its own, there are no GPUs and Enable() fails.
   uint32_t NumGpus() { return GpuAgents().size(); }
   const std::vector<rocprofiler_agent_v0_t>& GpuAgents() {
-    SortAgentsByHipDevice();
+    SortAgentsByHipDevice().IgnoreError();  // Enable() returns it.
     return gpu_agents_;
   }
   RocmTraceCollector* collector() { return collector_; }
@@ -108,13 +109,17 @@ class RocmTracer {
 
  private:
   absl::Status InitProfiling(void* tool_data);
-  // Keeps the SDK's GPU agents that HIP sees, in HIP order. Only the first
-  // call does the work.
-  void SortAgentsByHipDevice();
+  // Keeps the SDK's GPU agents that HIP sees, in HIP order, or none if a HIP
+  // device has no agent of its own. Only the first call does the work.
+  absl::Status SortAgentsByHipDevice();
   // The HIP device number of `agent`, or kInvalidDeviceId.
   uint32_t HipDeviceOf(rocprofiler_agent_id_t agent) const;
 
   absl::once_flag hip_order_once_;
+  absl::Status hip_order_status_;
+  // Written by InitProfiling() and the sort only; record callbacks read it
+  // without a lock.
+  std::vector<rocprofiler_agent_v0_t> gpu_agents_;
   RocmTraceCollector* collector_{nullptr};
   absl::Mutex collector_mutex_;
 
@@ -167,7 +172,6 @@ class RocmTracer {
   absl::Mutex kernel_lock_;
 
   callback_name_info name_info_;
-  std::vector<rocprofiler_agent_v0_t> gpu_agents_;
 
  public:
   // Disable copy and move.

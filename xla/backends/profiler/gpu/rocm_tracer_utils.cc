@@ -15,13 +15,24 @@ limitations under the License.
 
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
+#include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
+#include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
@@ -168,6 +179,62 @@ void AnnotationMap::Reset(uint64_t max_annotation_strings) {
   map_.scope_range_id_tree.clear();
   map_.annotations.clear();
   max_annotation_strings_ = max_annotation_strings;
+}
+
+namespace {
+
+// SimpleHexAtoi alone also accepts whitespace, a sign and a "0x" prefix.
+bool ParseHexField(absl::string_view field, uint32_t* value) {
+  return absl::c_all_of(field, absl::ascii_isxdigit) &&
+         absl::SimpleHexAtoi(field, value);
+}
+
+}  // namespace
+
+std::optional<PciAddress> ParsePciBusId(absl::string_view bus_id) {
+  const std::vector<absl::string_view> fields = absl::StrSplit(bus_id, ':');
+  if (fields.size() != 3) {
+    return std::nullopt;
+  }
+  const std::vector<absl::string_view> device_function =
+      absl::StrSplit(fields[2], '.');
+  PciAddress pci;
+  if (device_function.size() != 2 || !ParseHexField(fields[0], &pci.domain) ||
+      !ParseHexField(fields[1], &pci.bus) ||
+      !ParseHexField(device_function[0], &pci.device) ||
+      !ParseHexField(device_function[1], &pci.function)) {
+    return std::nullopt;
+  }
+  return pci;
+}
+
+PciAddress PciAddressOfLocation(uint32_t domain, uint32_t location_id) {
+  return {domain, (location_id >> 8) & 0xff, (location_id >> 3) & 0x1f,
+          location_id & 0x7};
+}
+
+absl::StatusOr<std::vector<size_t>> MatchAgentsToHipDevices(
+    absl::Span<const PciAddress> agents,
+    absl::Span<const std::optional<PciAddress>> hip) {
+  std::vector<size_t> order;
+  for (size_t k = 0; k < hip.size(); ++k) {
+    if (!hip[k].has_value()) {
+      return absl::FailedPreconditionError(
+          absl::StrCat("HIP device ", k, " has no PCI address"));
+    }
+    const PciAddress& pci = *hip[k];
+    const int64_t num_agents = absl::c_count(agents, pci);
+    const int64_t num_devices = absl::c_count(hip, hip[k]);
+    if (num_agents != 1 || num_devices != 1) {
+      return absl::FailedPreconditionError(absl::StrFormat(
+          "HIP device %d at PCI address %04x:%02x:%02x.%x: %d GPU agents and "
+          "%d HIP devices there, need exactly one of each",
+          k, pci.domain, pci.bus, pci.device, pci.function, num_agents,
+          num_devices));
+    }
+    order.push_back(absl::c_find(agents, pci) - agents.begin());
+  }
+  return order;
 }
 
 }  // namespace profiler

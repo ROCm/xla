@@ -22,10 +22,12 @@ limitations under the License.
 #include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/node_hash_set.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
@@ -255,6 +257,33 @@ class AnnotationMap {
   AnnotationMap(const AnnotationMap&) = delete;
   AnnotationMap& operator=(const AnnotationMap&) = delete;
 };
+
+// HIP and rocprofiler-sdk both give each GPU's PCI address, which ties an SDK
+// agent to its HIP device.
+struct PciAddress {
+  uint32_t domain = 0;
+  uint32_t bus = 0;
+  uint32_t device = 0;
+  uint32_t function = 0;
+
+  bool operator==(const PciAddress&) const = default;
+};
+
+// Parses "dddd:bb:dd.f" in hex, as hipDeviceGetPCIBusId prints it. The domain
+// can have more than 4 digits.
+std::optional<PciAddress> ParsePciBusId(absl::string_view bus_id);
+
+// Decodes a KFD location_id as rocprofiler-sdk does: bus << 8 | device << 3 |
+// function in bits [15:0].
+PciAddress PciAddressOfLocation(uint32_t domain, uint32_t location_id);
+
+// agents[i] is the address of the SDK's GPU agent i, and hip[k] the one HIP
+// gave for device k, if any. Returns the agent index of each HIP device, in
+// HIP order. Fails unless every HIP device has an address of its own with
+// exactly one agent there.
+absl::StatusOr<std::vector<size_t>> MatchAgentsToHipDevices(
+    absl::Span<const PciAddress> agents,
+    absl::Span<const std::optional<PciAddress>> hip);
 
 }  // namespace profiler
 }  // namespace xla
