@@ -294,8 +294,8 @@ xla::Future<std::unique_ptr<CollectiveKernelThunk>> EmitCollectiveKernelThunk(
             fused_module =
                 std::move(fused_module)](TritonFusion::EmitResult result) {
         return make_thunk(result.entry.kernel_name, result.entry.shmem_bytes,
-                          result.entry.launch_dimensions,
-                          *result.entry.binary, result.entry.use_pdl);
+                          result.entry.launch_dimensions, *result.entry.binary,
+                          result.entry.use_pdl);
       });
 }
 
@@ -1324,13 +1324,14 @@ AsyncThunkSequence ThunkEmitter::EmitTritonCustomCall(
                     launch_dimensions = std::move(launch_dimensions),
                     tma_metadata = result.tma_metadata,
                     kernel_name](const std::vector<uint8_t>& cubin) {
-                return KernelReuseCache::Entry{kernel_name,
-                                               launch_dimensions,
-                                               /*cluster_dim=*/std::nullopt,
-                                               shmem_bytes,
-                                               std::make_shared<const std::vector<uint8_t>>(cubin),
-                                               tma_metadata,
-                                               use_pdl};
+                return KernelReuseCache::Entry{
+                    kernel_name,
+                    launch_dimensions,
+                    /*cluster_dim=*/std::nullopt,
+                    shmem_bytes,
+                    std::make_shared<const std::vector<uint8_t>>(cubin),
+                    tma_metadata,
+                    use_pdl};
               });
         });
   };
@@ -1352,13 +1353,13 @@ AsyncThunkSequence ThunkEmitter::EmitTritonCustomCall(
        call_zeroed_outputs =
            std::move(call_zeroed_outputs)](const KernelReuseCache::Entry& entry)
           -> absl::StatusOr<ThunkSequence> {
-        ASSIGN_OR_RETURN(CustomKernel custom_kernel,
-                         kernel::CreateSharedCubinCustomKernel(
-                             entry.kernel_name, entry.binary,
-                             kernel_arguments.args().size(),
-                             entry.launch_dimensions.block_counts(),
-                             entry.launch_dimensions.thread_counts_per_block(),
-                             entry.shmem_bytes));
+        ASSIGN_OR_RETURN(
+            CustomKernel custom_kernel,
+            kernel::CreateSharedCubinCustomKernel(
+                entry.kernel_name, entry.binary, kernel_arguments.args().size(),
+                entry.launch_dimensions.block_counts(),
+                entry.launch_dimensions.thread_counts_per_block(),
+                entry.shmem_bytes));
         return ThunkSequence::Of(std::make_unique<CustomKernelThunk>(
             thunk_info, std::move(custom_kernel), kernel_arguments,
             entry.use_pdl, call_zeroed_outputs, entry.tma_metadata));
