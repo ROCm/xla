@@ -209,7 +209,7 @@ class GpuExecutableThunkPassBufferAllocator : public ThunkPassBufferAllocator {
       BufferAllocation::Index start_idx)
       : next_idx_(start_idx) {}
 
-  absl::StatusOr<BufferAllocation* absl_nonnull> NewEmptyAllocation(
+  absl::StatusOr<BufferAllocation * absl_nonnull> NewEmptyAllocation(
       int64_t size) override {
     allocations_.push_back(BufferAllocation(next_idx_++, size, /*color=*/0));
     return &allocations_.back();
@@ -436,8 +436,8 @@ absl::StatusOr<std::unique_ptr<GpuExecutable>> GpuExecutable::Create(
       std::move(allocator.MutableAllocations()), std::move(params.alias_info),
       std::move(params.debug_options), std::move(params.constants),
       std::move(params.output_info), params.enable_debug_info_manager,
-      std::move(params.module_stats), std::move(thunk_sequence_proto), std::move(kernel_spec_table),
-      std::move(params.executable_abi_version),
+      std::move(params.module_stats), std::move(thunk_sequence_proto),
+      std::move(kernel_spec_table), std::move(params.executable_abi_version),
       std::move(params.cpu_target_machine_options),
       std::move(params.buffer_assignment_proto)));
 }
@@ -2117,12 +2117,12 @@ absl::StatusOr<std::unique_ptr<GpuExecutable>> GpuExecutable::FromProto(
       KernelSpecTable kernel_spec_table,
       KernelSpecTable::FromProto(proto.kernel_spec_table(), symbol_resolver));
 
-  ASSIGN_OR_RETURN(
-      ThunkSequence thunk_sequence,
-      DeserializeThunkSequenceProto(
-          thunk_sequence_proto, params.mlir_allocations.value(),
-          params.debug_module.get(), platform_name, gpu_compute_capability,
-          symbol_resolver, params.cpu_target_machine_options, &kernel_spec_table));
+  ASSIGN_OR_RETURN(ThunkSequence thunk_sequence,
+                   DeserializeThunkSequenceProto(
+                       thunk_sequence_proto, params.mlir_allocations.value(),
+                       params.debug_module.get(), platform_name,
+                       gpu_compute_capability, symbol_resolver,
+                       params.cpu_target_machine_options, &kernel_spec_table));
 
   params.executable =
       std::make_unique<ThunkExecutor>(std::move(thunk_sequence));
