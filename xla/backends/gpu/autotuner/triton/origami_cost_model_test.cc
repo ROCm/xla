@@ -215,6 +215,21 @@ TEST_F(OrigamiDotCostModelTest, LargeAccumulatorLimitsOccupancy) {
   EXPECT_THAT(estimates, Not(IsEmpty()));
 }
 
+TEST_F(OrigamiDotCostModelTest, PrefersTritonBlasKnobsWithinATie) {
+  // Same tile, same occupancy, same wave group: Origami cannot separate these,
+  // so the tritonBLAS pinning decides, by less than any real difference.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  TritonGemmConfig pinned = Config(128, 128, 64, /*stages=*/2, /*warps=*/8);
+  TritonGemmConfig other = pinned;
+  other.is_tma_allowed = true;
+  std::vector<TritonGemmConfig> configs = {other, pinned};
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 2);
+  EXPECT_LT(estimates.at(pinned), estimates.at(other));
+  EXPECT_LT(estimates.at(other) - estimates.at(pinned), absl::Nanoseconds(10));
+}
+
 TEST_F(OrigamiDotCostModelTest, NumStagesReachesOrigamiThroughOccupancy) {
   // 32KB at 2 stages, 64KB at 3: on MI300's 64KB LDS that is 2 resident
   // workgroups per CU versus 1. Origami sees only the derived occupancy.

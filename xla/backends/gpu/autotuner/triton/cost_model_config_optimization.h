@@ -89,6 +89,9 @@ struct CostModelGemmTilingOptions {
   std::optional<float> filter;
   // Maximum number of configs with the same M N K block sizes in mixin.
   std::optional<int> mixin_max_same_mnk;
+  // Same cap for the top selection. Needed when the estimator cannot separate
+  // configs that share a tile, or the whole budget goes to one tile's knobs.
+  std::optional<int> top_max_same_mnk;
   // If true, mixin configs must be faster than all configs in the base set.
   bool mixin_only_faster = false;
 

@@ -15,21 +15,21 @@ limitations under the License.
 
 #include "xla/backends/gpu/autotuner/triton/cost_model_config_optimization.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/status/status_matchers.h"
 #include "absl/time/time.h"
-#include "google/protobuf/map.h"
 #include "mlir/IR/MLIRContext.h"
+#include "google/protobuf/map.h"
 #include "xla/autotuning.pb.h"
 #include "xla/hlo/analysis/symbolic_expr.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
@@ -476,6 +476,39 @@ TEST_F(CostModelConfigOptimizationHloTest, OrigamiRespectsMaxSameMnk) {
   for (const auto& [shape, count] : per_shape) {
     EXPECT_EQ(count, 1);
   }
+}
+
+TEST_F(CostModelConfigOptimizationHloTest, TopRespectsMaxSameMnk) {
+  const se::DeviceDescription mi300 = TestGpuDeviceInfo::AMDMI300DeviceInfo();
+  auto [module, dot] = GetHloModuleAndDot_F32_1024_1024_1024();
+
+  // Origami rates knob variants of a tile almost equally, so without a cap the
+  // whole budget lands on one shape.
+  std::vector<TritonGemmConfig> all_configs = {
+      TritonGemmConfig(128, 128, 32, 2, 4, 1, false),
+      TritonGemmConfig(128, 128, 32, 3, 8, 1, false),
+      TritonGemmConfig(64, 64, 32, 2, 4, 1, false),
+      TritonGemmConfig(64, 64, 32, 3, 8, 1, false),
+  };
+
+  DebugOptions debug_options = module->config().debug_options();
+  debug_options.set_xla_gpu_experimental_use_origami_cost_model(true);
+  auto& opts =
+      *debug_options
+           .mutable_xla_gpu_experimental_cost_model_gemm_tiling_options();
+  opts["top"] = "2";
+  opts["top_max_same_mnk"] = "1";
+
+  ASSERT_OK_AND_ASSIGN(
+      std::vector<TritonGemmConfig> optimized,
+      OptimizeConfigsWithCostModel(dot, all_configs, /*optimized_configs=*/{},
+                                   mi300, debug_options, &mlir_context_));
+
+  ASSERT_EQ(optimized.size(), 2);
+  EXPECT_NE(std::make_tuple(optimized[0].block_m, optimized[0].block_n,
+                            optimized[0].block_k),
+            std::make_tuple(optimized[1].block_m, optimized[1].block_n,
+                            optimized[1].block_k));
 }
 
 TEST_F(CostModelConfigOptimizationHloTest, OrigamiFallsBackOnCudaTarget) {

@@ -82,8 +82,18 @@ OrigamiKey KeyOfOrigamiConfig(const config_t& c) {
           t.wave_group_n};
 }
 
-// Separates Origami's rank within a tie; well below any real estimate.
-constexpr absl::Duration kRankEpsilon = absl::Nanoseconds(1);
+// Separates Origami's rank, and within one rank the knob preference below.
+// Both are far below any real estimate.
+constexpr absl::Duration kRankEpsilon = absl::Nanoseconds(4);
+constexpr absl::Duration kKnobPenalty = absl::Nanoseconds(1);
+
+// Origami cannot separate configs that share a tile, occupancy and wave group,
+// so something has to order them. tritonBLAS pins these values rather than
+// searching them, which is a better guess than input order.
+bool HasPreferredKnobs(const TritonGemmConfig& c) {
+  return c.num_stages == 2 && c.num_warps == 8 && !c.is_tma_allowed &&
+         !c.is_warp_specialization_allowed;
+}
 
 // Why MakeOrigamiConfig turned a config down, aggregated per dot.
 struct RejectionCounts {
@@ -452,7 +462,10 @@ class OrigamiDotCostModel::Impl {
     estimates.reserve(runnable.size());
     for (const auto& [config, key] : runnable) {
       auto it = priced.find(key);
-      if (it != priced.end()) estimates.emplace(config, it->second);
+      if (it == priced.end()) continue;
+      estimates.emplace(
+          config, it->second + (HasPreferredKnobs(config) ? absl::ZeroDuration()
+                                                          : kKnobPenalty));
     }
     if (estimates.empty()) {
       return absl::NotFoundError("Origami priced none of the configs");

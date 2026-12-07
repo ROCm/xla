@@ -229,6 +229,9 @@ std::string CostModelGemmTilingOptions::ToString() const {
   std::string s = "CostModelGemmTilingOptions {";
   if (top.has_value()) {
     absl::StrAppend(&s, " top: ", *top);
+    if (top_max_same_mnk.has_value()) {
+      absl::StrAppend(&s, " top_max_same_mnk: ", *top_max_same_mnk);
+    }
     absl::StrAppend(&s, " top_from_default: ", top_from_default);
   }
   if (mixin.has_value()) {
@@ -272,6 +275,14 @@ absl::StatusOr<CostModelGemmTilingOptions> ParseCostModelGemmTilingOptions(
       } else {
         return absl::InvalidArgumentError(
             absl::StrCat("Could not parse 'mixin' value: ", value));
+      }
+    } else if (key == "top_max_same_mnk") {
+      int val = 0;
+      if (absl::SimpleAtoi(value, &val) && val > 0) {
+        parsed_options.top_max_same_mnk = val;
+      } else {
+        return absl::InvalidArgumentError(
+            absl::StrCat("Could not parse 'top_max_same_mnk' value: ", value));
       }
     } else if (key == "mixin_max_same_mnk") {
       int val = 0;
@@ -445,8 +456,9 @@ absl::StatusOr<std::vector<TritonGemmConfig>> OptimizeConfigsWithCostModel(
     VLOG(1) << "Cost Model: Selecting top " << *options.top << " configs from "
             << (options.top_from_default ? "default" : "exhaustive") << " set";
 
-    current_set =
-        detail::GetTopEstimatedConfigs(base_config_set, *options.top, nullptr);
+    current_set = detail::GetTopEstimatedConfigs(base_config_set, *options.top,
+                                                 /*configs_to_skip=*/nullptr,
+                                                 options.top_max_same_mnk);
 
     // We're overriding the original set, so we can drop original configs.
     must_keep_original_configs = false;
