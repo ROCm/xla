@@ -1,11 +1,15 @@
 ---
 name: patch-handoff
-description: Protocol for handing off a confirmed code fix to a deterministic workflow step - capture it as a patch file, base branch, PR title and body, since the agent itself never commits, pushes, or opens the PR. Read and followed by respond-to-mention and respond-to-issue once they have a change in the working tree they're confident belongs in a PR - not meant to be invoked standalone.
+description: Protocol for handing off a confirmed code fix to a deterministic workflow step - capture it as a patch file, base branch, PR title and body, since the agent itself never commits, pushes, or opens the PR. Read and followed by respond-to-mention and respond-to-issue once they have a change in the working tree they're confident belongs in a PR - not meant to be invoked standalone. Step 1 alone (the patch-capture commands) is also the single source of truth for analyze-and-propose-fix's own `claude_fix.patch`, which that skill follows without the rest of this protocol (it has its own Output-contract-driven PR title/body/base-branch handling).
 ---
 
 # Patch handoff protocol
 
-<!-- used by: respond-to-mention, respond-to-issue (the only two task skills that can end with a code change) -->
+<!-- used in full by: respond-to-mention, respond-to-issue (the only two
+task skills that can end with a code change via this protocol). Step 1
+alone (patch capture) is also followed by analyze-and-propose-fix, which
+has its own differently-shaped Output contract for everything after that -
+see its own Step 2/Step 5. -->
 
 Assumes you already have a confirmed fix applied, unstaged, in the working
 tree. Not meant to run standalone; read and follow it from the task skill
@@ -30,53 +34,36 @@ whatever you leave at the fixed paths below as an artifact, which the apply
 job then downloads. None of that is your concern; you only need to write
 the files.
 
-1. **Capture the fix as a patch**, nothing else. List every path your fix
-   touched (modified, created, or deleted) explicitly - **never a bare
-   `git diff` with no pathspec, and never `git add -A`:**
+1. **Capture the fix as a patch**, nothing else - run:
    ```
-   git add -N -- <any brand-new file(s) your fix created>
-   git diff -- <every path your fix touched: modified, created, deleted>
-   git reset -- <any brand-new file(s) from the first line>
+   build_tools/rocm/capture_fix_patch.sh diff /tmp/claude_git_baseline.txt /tmp/claude_fix.patch
    ```
-   (skip the `add -N`/`reset` lines entirely if your fix created no new
-   files - just `git diff -- <touched paths> > /tmp/claude_fix.patch`.)
+   **Never capture it by hand** (`git add -A`, or a bare `git diff` with no
+   pathspec) **and never pass this script anything other than those two
+   fixed paths.** Every job that runs this skill works in a checkout that
+   has more already changed in the working tree than just your fix: this
+   pipeline's own `rocm-dev-infra` tooling overlaid on top as untracked
+   files (`.github/workflows/...`, `build_tools/rocm/...`, `ci-metrics/`,
+   `debug_tools/`, `perf-metrics/`, `perf_tools/`, `scaling_book/`), and
+   `claude_issue_triage.yml`'s own `.claude/` restore replacing the tracked
+   `.claude/skills` **symlink** with a real directory (Git sees that as a
+   deletion). None of that is your fix, and hand-capturing it - even while
+   carefully listing paths - has twice let some of it leak into
+   `claude_fix.patch` in production anyway (ROCm/xla#1720): `git apply
+   --check` then fails wherever those files already exist, or (for a
+   `main`-targeted fix from the manual paths) the opened PR deletes
+   `AGENTS.md`/adds the whole tooling tree.
 
-   **Do not use `git add -A`.** Every job that runs this skill works in a
-   checkout that also has this pipeline's own `rocm-dev-infra` tooling
-   overlaid on top as untracked, non-ignored files (`.github/workflows/...`,
-   `build_tools/rocm/...`, `ci-metrics/`, `debug_tools/`, `perf-metrics/`,
-   `perf_tools/`, `scaling_book/`, plus a restored `.claude/`) - see
-   `claude_issue_triage.yml`'s overlay step. None of that is your fix. A
-   bare `git add -A` stages all of it too, so `claude_fix.patch` ends up
-   adding the whole pipeline tree as new files on top of the real fix.
-
-   **Do not use a bare `git diff` with no pathspec either - not even after
-   avoiding `-A`.** Two problems, both confirmed in production
-   (ROCm/xla#1720):
-   - It only shows changes to files Git already tracks, so it silently
-     omits any brand-new file your fix created, and the patch then can't
-     recreate that file wherever it's applied. `git add -N` (intent-to-add)
-     marks just the path(s) you name as tracked, without staging their
-     content - enough for `git diff` to include them as new-file additions.
-   - The checkout has more already changed in the working tree than just
-     your fix, independent of the overlay above: `claude_issue_triage.yml`
-     restores `.claude/` from this pipeline's own branch, which replaces
-     the tracked `.claude/skills` **symlink** with a real directory - Git
-     sees that as a deletion of the symlink. `AGENTS.md` is also missing
-     from the working tree in these jobs. A bare `git diff`, with no
-     pathspec, picks up both of these as part of "your" patch even though
-     you never touched either file - and `validate_solution`'s later
-     `git apply --check` then fails, or (for a `main`-targeted fix from the
-     manual paths) the opened PR deletes `AGENTS.md`.
-
-   Naming only the paths you actually touched in the `git diff --`
-   invocation itself avoids all of this, deterministically, regardless of
-   whatever else is sitting in the working tree. `git reset -- <those
-   paths>` immediately un-marks any `-N`'d new files again, leaving the
-   working tree exactly as it was - still just the fix applied, nothing
-   staged or committed. The working tree should have exactly the fix
-   applied and nothing else touched at this point, so this is exactly the
-   fix, no more - don't `git commit`/`git checkout -b` anything.
+   `claude_issue_triage.yml` already wrote `/tmp/claude_git_baseline.txt`
+   as a `git status` snapshot before Claude Code even started (right after
+   its own checkout + overlay steps) - the script diffs the current working
+   tree against that baseline to isolate exactly what your fix touched,
+   with no path-listing on your part at all. It marks any brand-new file
+   with `git add -N` so it's captured too (a plain `git diff` alone misses
+   untracked files), then un-marks it again - the working tree is left
+   exactly as it was when you ran this, still just the fix applied, nothing
+   staged or committed. Don't `git commit`/`git checkout -b` anything
+   either.
 
 2. **If (and only if) your skill's patches can target more than one base
    branch** (`respond-to-issue` - the overlaid `rocm-dev-infra` tooling vs.

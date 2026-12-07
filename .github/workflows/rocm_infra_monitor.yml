@@ -512,8 +512,31 @@ jobs:
             exit 0
           fi
 
+          # Builds the marker/category/outcome header and (for a genuinely
+          # resolved outcome) the RESOLVED banner deterministically, rather
+          # than asking analyze-and-propose-fix to hand-compose this exact
+          # structure in every run - mechanical string formatting has no
+          # need for model judgment, and building it here means a malformed
+          # marker (which collect_claude_debug_targets.sh's Phase 2, and
+          # any later @claude follow-up, depend on to avoid re-analyzing
+          # this same failure) can never slip through a bad agent turn.
+          OUTCOME=$(cat /tmp/claude_outcome.txt)
+          MARKER="<!-- rocm-nightly-claude-debug:${{ matrix.job_name }} / ${{ matrix.step_name }} -->"
+          {
+            if [ "$OUTCOME" = "Fix found" ] || [ "$OUTCOME" = "Already fixed upstream" ]; then
+              echo "> **RESOLVED** — $(head -n1 /tmp/claude_issue_title.txt 2>/dev/null)"
+              echo "> React 👍 if you want this dropped, or just ignore it - it's done."
+              echo
+            fi
+            echo "$MARKER"
+            echo "**Category:** ${{ matrix.category }}"
+            echo "**Outcome:** $OUTCOME"
+            echo
+            cat /tmp/claude_report_comment.txt
+          } > /tmp/claude_final_comment.txt
+
           gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla \
-            --body-file /tmp/claude_report_comment.txt
+            --body-file /tmp/claude_final_comment.txt
 
           if [ -s /tmp/claude_issue_title.txt ]; then
             # Truncate to GitHub's 256-char issue title limit (the model

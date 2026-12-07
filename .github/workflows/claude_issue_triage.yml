@@ -218,6 +218,19 @@ jobs:
             | tar -x -C "$overlay_dir"
           cp -rn "$overlay_dir"/. ./
 
+      # Deterministic baseline for build_tools/rocm/capture_fix_patch.sh:
+      # taken right after the overlay above and before Claude Code even
+      # starts, so it captures everything already in the working tree for
+      # reasons unrelated to any fix (the untracked overlay files just
+      # populated, the `.claude/skills` symlink the restore above just
+      # replaced with a real directory, ...). patch-handoff/SKILL.md,
+      # analyze-and-propose-fix, and respond-to-mention all diff against
+      # this instead of asking the agent to enumerate touched paths by
+      # hand - see that script's own header for why (ROCm/xla#1720).
+      - name: Snapshot working tree before any fix is applied
+        if: steps.already_handled.outputs.skip != 'true'
+        run: build_tools/rocm/capture_fix_patch.sh snapshot /tmp/claude_git_baseline.txt
+
       # Only the actual bazel/run_xla_ci_build.sh invocations a skill runs
       # need the rocmless toolchain - start it here as a long-lived sidecar
       # reached via `docker exec rocmless-debug <command>`. The workspace

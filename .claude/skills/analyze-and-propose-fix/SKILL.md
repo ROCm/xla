@@ -90,7 +90,7 @@ else).
 | `claude_issue_title.txt` | always | exactly one line - see Step 5b |
 | `claude_report_comment.txt` | always | the entire final-report comment body - see Step 5 |
 | `claude_repro_command.json` | always (Step 1 always extracts one) | the exact original invocation, structured - see Step 1 |
-| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | `git diff -- <touched paths>` output (explicit pathspec, never a bare `git diff`), with any brand-new file(s) first marked via `git add -N` (never `git add -A` - see Step 2), nothing else |
+| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | captured per `.claude/skills/patch-handoff/SKILL.md` step 1 - see Step 2 |
 | `claude_pr_title.txt` / `claude_pr_body.txt` | whenever `claude_fix.patch` is written | see Step 2's PR-draft note |
 
 ## Step 1 — Understand what actually failed
@@ -223,38 +223,13 @@ directly:
   describing it in prose, with no patch file, in a genuine
   budget-exhaustion case where writing the diff itself isn't feasible in
   the time left.
-  - **Capture it with `git diff -- <every path you touched> >
-    /tmp/claude_fix.patch`, after first `git add -N --` marking any
-    brand-new file(s) the fix created - never a bare `git diff` with no
-    pathspec, and never `git add -A`.**
-    - A plain `git diff` (no `-N`) only shows changes to files Git already
-      tracks - if your fix adds a brand-new file (a new ROCm-only code
-      path, a new BUILD target), that file is silently missing from the
-      patch and `validate_solution`'s `git apply` then can't recreate it,
-      so the whole validation silently no-ops instead of testing your
-      actual fix. `git add -N -- <new file(s)>` (intent-to-add) marks just
-      those paths as tracked without staging their content, which is
-      enough for `git diff` to include them as new-file additions.
-    - **Do not use `git add -A`**: this checkout also has the
-      `rocm-dev-infra` pipeline tooling overlaid on top as untracked,
-      non-ignored files (`.github/workflows/...`, `build_tools/rocm/...`,
-      `ci-metrics/`, `debug_tools/`, `perf-metrics/`, `perf_tools/`,
-      `scaling_book/`, plus a restored `.claude/`), and `-A` would stage
-      all of that too, polluting the patch with the whole pipeline tree.
-    - **Do not drop the `-- <touched paths>` pathspec from the `git diff`
-      itself, even after avoiding `-A`.** This checkout also has
-      `.claude/skills` (a tracked symlink on `main`) replaced by a real
-      directory, and `AGENTS.md` missing from the working tree - neither
-      caused by your fix. A bare `git diff` with no pathspec picks up both
-      as deletions anyway, which then makes `validate_solution`'s
-      `git apply --check` fail (`patch_apply_failed`, permanently not
-      retried) - confirmed in production (ROCm/xla#1720). Naming only the
-      paths you actually touched avoids this regardless of whatever else is
-      sitting in the working tree.
-
-    Follow with `git reset -- <new file(s)>` to un-mark any `-N`'d files
-    again so the working tree itself stays exactly as you left it (still
-    just the fix applied, nothing staged or committed).
+  - **Capture it by following `.claude/skills/patch-handoff/SKILL.md` step
+    1** - that's the single source of truth for how `/tmp/claude_fix.patch`
+    gets written (never capture it by hand: this checkout has both the
+    `rocm-dev-infra` overlay and a couple of unrelated tracked-file changes
+    sitting in the working tree alongside your fix, so a careless
+    `git add -A`/bare `git diff` pulls those in too - confirmed in
+    production, ROCm/xla#1720).
 - If nothing in the code is a clear enough candidate after a genuine read
   (don't force a conclusion from a shallow skim, but don't keep reading
   indefinitely either - see the self-limiting rule above), say so plainly
@@ -327,48 +302,21 @@ resolved`, matching which of the four shapes below you're about to write -
 get the literal string right, it's what the downstream workflow step and
 `validate_solution`'s own gate scan for.
 
-Write `claude_report_comment.txt` as:
+Write `claude_report_comment.txt` as **just the report body** below - no
+marker, no `**Category:**`/`**Outcome:**` header, no RESOLVED banner.
+`post_analysis_report` (the deterministic workflow step that posts this
+comment) builds all of that mechanically from `claude_outcome.txt`, the
+matrix's own `JOB_NAME`/`STEP_NAME`/`CATEGORY`, and `claude_issue_title.txt`
+(Step 5b, reused as the banner's one-line summary) - plain string
+formatting has no need for model judgment, and doing it outside this skill
+means a malformed marker or missing banner can never slip through a bad
+agent turn. (`collect_claude_debug_targets.sh`'s own Phase 2, and any later
+`@claude` follow-up, scan for that marker to know this failure was already
+analyzed - which is exactly why it's safer built deterministically.)
 
-```
-<RESOLVED banner here, ONLY if outcome is "Fix found" or "Already fixed
-upstream" - see below - omit this block entirely otherwise>
-
-<!-- rocm-nightly-claude-debug:JOB_NAME / STEP_NAME -->
-**Category:** <CATEGORY>
-**Outcome:** <outcome>
-
-<your actual report, as below>
-```
-
-For the marker and banner specifically:
-- `<!-- rocm-nightly-claude-debug:JOB_NAME / STEP_NAME -->` - substitute
-  the literal `JOB_NAME` and `STEP_NAME` values you were given, separated
-  by ` / ` with no other change to the text. `collect_claude_debug_targets.
-  sh`'s own Phase 2, and any later `@claude` follow-up, look for this
-  marker **anywhere** in this comment's body - it doesn't need to be the
-  first line, just present somewhere - so that this specific failure never
-  gets analyzed a second time. Leaving it off, or using the wrong
-  job/step text, would defeat that check.
-- **RESOLVED banner** - only when the outcome is `Fix found` or `Already
-  fixed upstream` (the failure is genuinely fixed, not merely suspected):
-  prepend this block, as the very first lines of the comment, so a human
-  scanning the issue's comment list sees it without opening anything:
-  ```
-  > **RESOLVED** — <one-line summary of the fix, matching your report
-  > below - reuse its own outcome heading verbatim where possible, don't
-  > write a new one from scratch. If Step 2A found a fixing commit,
-  > working a short reference to it into this same line reads better than
-  > a separate link line>
-  > React 👍 if you want this dropped, or just ignore it - it's done.
-
-  ```
-  (blank line after, before the marker/category/outcome block). For
-  `Possible fix (unverified)` or `Not resolved`, omit this block entirely
-  - the comment starts directly with the marker line.
-
-Keep the comment reasonably tight: GitHub caps a single comment body at
-65536 characters - trim log excerpts, diffs, and backtraces to the lines
-that actually matter rather than pasting whole blocks.
+Keep the comment reasonably tight regardless: GitHub caps a single comment
+body at 65536 characters - trim log excerpts, diffs, and backtraces to the
+lines that actually matter rather than pasting whole blocks.
 
 **Already fixed upstream** (found in Step 2A): report with:
 - The root cause, as understood from the fixing commit.
@@ -408,11 +356,9 @@ if Steps 2/3 actually ran and finished within budget): before reporting,
 re-run the exact originally-failing target/test case one more time and
 confirm it now passes. Then report with:
 - A short root-cause summary.
-- The fix as a diff, captured per Step 2's note (`git diff -- <touched
-  paths>`, with any brand-new file(s) first marked via `git add -N` - never
-  a bare `git diff` with no pathspec, and never `git add -A`), in a
-  \`\`\`diff fenced code block (also captured verbatim in `claude_fix.patch`
-  per the Output contract).
+- The fix as a diff, captured per Step 2's note (`.claude/skills/
+  patch-handoff/SKILL.md` step 1), in a \`\`\`diff fenced code block (also
+  captured verbatim in `claude_fix.patch` per the Output contract).
 - The command you used to confirm it passes, and its outcome.
 
 **Not resolved**: report with:
@@ -424,13 +370,6 @@ confirm it now passes. Then report with:
   the divergence point, or a kernel disassembly snippet - whichever applies.
 - A concrete, specific suggestion for the next debugging step. Never end
   with a vague "could not reproduce" with no supporting detail.
-
-Do **not** wrap anything in raw `~~strikethrough~~` for a resolved outcome
-- GFM strikethrough is an inline construct and doesn't reliably span
-headings or fenced code blocks, and the `Fix found` shape above has a
-mandatory \`\`\`diff fenced block that would get garbled by it. The
-RESOLVED banner above the comment already makes the resolution visible at
-a glance in the issue's comment list; nothing else needs to change.
 
 ## Step 5b — Write the new issue title
 
@@ -456,3 +395,8 @@ JOB_NAME / STEP_NAME -->` marker already sitting in the issue's body, never
 the title - so a retitle here cannot break anything downstream, including a
 later run finding this same issue again for a recurrence of the same
 signature.
+
+For a `Fix found`/`Already fixed upstream` outcome, `post_analysis_report`
+also reuses this same line verbatim as the one-line summary in the RESOLVED
+banner it prepends to your report comment (see Step 5) - no separate
+summary file needed, so write it with that dual use in mind.

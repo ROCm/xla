@@ -23,7 +23,7 @@ can themselves contain spaces, punctuation, and quotes, so do not split
 each value on its own labeled line; read the values from there.
 
 - `CI_REPO`: `ROCm/xla` - the repo the issue lives in, and the only repo
-  the patch you write in Step 5 is ever meant to land in (applied and
+  the patch you write in Step 3 is ever meant to land in (applied and
   turned into a PR by a later, deterministic workflow step - you don't
   push or open anything yourself), regardless of what `REPOSITORY` says
   (see below).
@@ -38,7 +38,7 @@ each value on its own labeled line; read the values from there.
   marker below.
 - `REPOSITORY` / `HEAD_SHA`: already checked out in the working directory -
   this is almost always `openxla/xla@<sha>`, **not** `ROCm/xla` (see the
-  PR-target rule in Step 5).
+  PR-target rule in Step 3).
 - `FAILURE_URL`: the original failing job, for re-fetching its log in Step
   1 if `analyze-and-propose-fix`'s report comment doesn't already spell out
   the exact command.
@@ -47,26 +47,27 @@ each value on its own labeled line; read the values from there.
   1. Follow it specifically; don't substitute your own idea of what would
   be useful.
 - `INSTRUCTIONS_HASH`: a short hash of `INSTRUCTIONS`, already computed for
-  you - use it verbatim in the Step 0/Step 6 marker, don't recompute it.
+  you - use it verbatim in the Step 0/Step 4 marker, don't recompute it.
 
 ## IMPORTANT: scope and safety
 
 - Invoke the `rocm-build-safety` skill
   (`.claude/skills/rocm-build-safety/SKILL.md`) and follow it for every
-  build/test invocation in this skill (Steps 2-4's reproduce/apply/revert
-  cycle, or whatever custom investigation `INSTRUCTIONS` calls for) - it
-  covers the rocmless container wrapping, the mandatory RBE strategy flag,
-  narrowing to a single target, the `rocm_rbe` EngFlow hostname override,
-  and scratch file cleanup.
+  build/test invocation in this skill outside of Step 2's
+  `validate_proposed_fix.sh` call (which already wraps itself in the
+  rocmless container and the mandatory RBE strategy/host-override flags) -
+  that covers whatever custom investigation `INSTRUCTIONS` calls for
+  instead of the default verify path, narrowing to a single target, and
+  scratch file cleanup.
 - **Step 1 (reading the instructions and deciding how to proceed, before
-  any build) is hard-capped at 30 minutes of wall-clock time.** The
-  build+test cycles in Steps 2-4 (or whatever custom investigation
-  `INSTRUCTIONS` calls for) don't count against that, but the whole run
-  still has to fit inside this step's own (much longer) job timeout.
+  any build) is hard-capped at 30 minutes of wall-clock time.** Step 2's
+  validation (or whatever custom investigation `INSTRUCTIONS` calls for)
+  doesn't count against that, but the whole run still has to fit inside
+  this step's own (much longer) job timeout.
 - Only act on this one signature, per `INSTRUCTIONS` specifically. Do not
   go looking for other red steps or other comments on the issue.
 - **You never run `git push`, `git commit`, or `gh pr create` yourself -
-  not as a shortcut, not even to "double check" something.** See Step 5 /
+  not as a shortcut, not even to "double check" something.** See Step 3 /
   `.claude/skills/patch-handoff/SKILL.md` for why and for what a
   deterministic workflow step does instead. That step only ever applies
   your patch to, and opens a PR against, `ROCm/xla`'s own default branch
@@ -77,22 +78,26 @@ each value on its own labeled line; read the values from there.
   than one PR to be opened, and the resulting PR is always a draft, never
   merged by anything in this pipeline.
 - The only other GitHub write is one new comment on the `ISSUE_NUMBER`
-  issue (Step 6, your findings) via `gh issue comment <ISSUE_NUMBER>
+  issue (Step 4, your findings) via `gh issue comment <ISSUE_NUMBER>
   --repo <CI_REPO> --body-file <file>`. **Never edit the issue body or an
   existing comment.** If Step 0 finds this exact instruction was already
   acted on, make no GitHub writes at all.
-- Use `--runs_per_test=20 --test_arg=--gtest_repeat=50
-  --nocache_test_results` (20 independent RBE sandboxes × 50 in-process
-  repeats = 1000 total executions) for every reproduce/verify attempt by
-  default - this is what rules out "it just happened to pass this run" on
-  inherently flaky nightly GPU CI. Only scale it down if the target is slow
-  enough that three cycles at this volume won't fit the job's timeout, and
-  say so plainly in the report (Step 6) if you do.
+- `validate_proposed_fix.sh` (Step 2) already uses
+  `--runs_per_test=20 --test_arg=--gtest_repeat=50 --nocache_test_results`
+  (20 independent RBE sandboxes × 50 in-process repeats = 1000 total
+  executions) for every validate attempt - this is what rules out "it just
+  happened to pass this run" on inherently flaky nightly GPU CI, and you
+  don't need to add these flags yourself for the default verify path. Only
+  for a custom investigation that doesn't go through the script: use the
+  same volume by default, and only scale it down if the target is slow
+  enough that three cycles at this volume won't fit the job's timeout - say
+  so plainly in the report (Step 4) if you do.
 - Never claim a fix is verified without having completed the full
   red→green→red cycle yourself in this run (not from the original issue's
-  own, earlier, unverified claim), and never write the Step 5 patch file
-  (which leads directly to a PR) without having personally observed it go
-  green.
+  own, earlier, unverified claim), and never write the Step 3 patch file
+  (which leads directly to a PR) without `validate_proposed_fix.sh` (or,
+  for a custom investigation, your own causality check) having confirmed
+  it.
 - If you bail out partway through (budget exhausted, build infra failure,
   etc.), leave the working tree exactly as Step 1 found it (no code
   changes applied) before reporting - a partial attempt with no code
@@ -115,17 +120,17 @@ fetched comments around - Step 1 reads them too.
 Read `INSTRUCTIONS` carefully - it governs everything that follows. Find
 `analyze-and-propose-fix`'s final-report comment among the ones Step 0 just
 fetched (the one with the `<!-- rocm-nightly-claude-debug:... -->` marker
-and a `**Outcome:**` line) - that comment's analysis is what Step 1-4
-below work from.
+and a `**Outcome:**` line) - that comment's analysis is what Step 2 below
+works from.
 
 - **If `INSTRUCTIONS` is simply asking you to verify/try the fix that
   report already proposes** (e.g. "verify this", "try the fix", "does this
   work?") and doesn't call for anything more specific: find its "Possible
   fix (quick estimate, unverified)" or "Fix found" section (whichever is
   present - `analyze-and-propose-fix` only ever writes one of the two), then
-  follow the default method in Steps 2-4 below.
+  follow Step 2 below with the exact original invocation (see just below).
   - **If it has a \`\`\`diff\`\`\` fenced block**: that's the fix. You'll
-    apply it with `git apply` in Step 3.
+    apply it with `git apply` in Step 2.
   - **If it's described in prose only** (the "Possible fix" shape allows
     this when the original analysis ran out of time to write the diff
     out): read the description and the file/function it points at, and
@@ -134,20 +139,24 @@ below work from.
   inspecting specific state, digging into a particular hypothesis, trying
   a different approach than what's in that report, re-deriving root cause,
   or anything else a human might reasonably ask for - follow those literal
-  instructions instead, not the default reproduce/apply/revert protocol.
-  `gdb`/`objdump` are available for this (e.g. `gdb --batch -ex 'break
-  <file>:<line>' -ex run -ex bt -ex quit --args <binary> <args>` inside
+  instructions instead of the default verify path. `gdb`/`objdump` are
+  available for this (e.g. `gdb --batch -ex 'break <file>:<line>' -ex run
+  -ex bt -ex quit --args <binary> <args>` inside
   `docker exec rocmless-debug ...`, or against a host-built binary if the
   investigation doesn't need the ROCm toolchain; see
   `.claude/skills/gpu-debugging/SKILL.md` for more involved
-  crash/hang/VLOG/disassembly patterns). This may end with no code
-  change at all (pure investigation - skip straight to Step 6 with your
-  findings), with a fix you then still need to validate causally (continue
-  into Steps 2-4, adapted to whatever you changed), or with something in
-  between. Use your judgment on how much of Steps 2-4's rigor still applies
-  - the heavy-repetition causality check matters most when you're about to
-  write a Step 5 patch and claim it's verified; it matters less for a
-  request that's purely investigative.
+  crash/hang/VLOG/disassembly patterns). This may end with no code change
+  at all (pure investigation - skip straight to Step 4 with your findings),
+  or with a fix you then still need to validate causally. For the latter,
+  Step 2's `validate_proposed_fix.sh` call works for any reproduction you
+  can express as one `claude_repro_command.json` (a different
+  `--test_filter`, a narrower target, extra flags, ...) - reuse it rather
+  than re-deriving the red→green→red cycle by hand; fall back to a manual
+  cycle only for something the script's single fixed invocation genuinely
+  can't express. Use your judgment on how much rigor still applies - the
+  heavy-repetition causality check matters most when you're about to write
+  a Step 3 patch and claim it's verified; it matters less for a request
+  that's purely investigative.
 
 Also recover the exact original invocation: the specific failing
 target/test case and the full `build_tools/rocm/run_xla_ci_build.sh`/
@@ -160,83 +169,94 @@ gh api --allow-escape-sequences "repos/<CI_REPO>/actions/jobs/<job-id-from-FAILU
 (the numeric job ID is the part after `/job/` in `FAILURE_URL`).
 
 Do not touch the working tree until you've decided your approach - Step 2
-(if you follow the default method) needs to reproduce the *original*,
+needs to capture a patch against, and then reproduce, the *original*,
 unmodified failure first.
 
-## Validate solution (reproduce → apply → revert)
-
-*(Steps 2-4 below are the validate-solution algorithm: reproduce the
-original failure red, apply the fix and confirm green, then revert the fix
-and confirm red again - a differential check that the fix, not noise, is
-responsible.)*
-
-## Step 2 — Reproduce red (baseline, fix not yet applied)
+## Step 2 — Apply, capture, and validate the fix deterministically
 
 *(Default method, used when Step 1 determined `INSTRUCTIONS` is a plain
-verify ask. If you're following a custom investigation instead, adapt or
-skip this and the next two steps as appropriate, then go to Step 5/6.)*
+verify ask, or any custom investigation that ends with a candidate fix to
+validate causally. Skip straight to Step 4 for a purely investigative ask
+with no fix.)*
 
-Run the extracted command, narrowed to the single failing target, wrapped
-in `docker exec rocmless-debug ...`, with the heavy-repetition flags from
-the safety rules above added:
-```
-docker exec rocmless-debug \
-  build_tools/rocm/run_xla_ci_build.sh <...same flags as the failing step, with the rocm_rbe host override if applicable...> \
-  --strategy=TestRunner=remote,local \
-  --runs_per_test=20 --test_arg=--gtest_repeat=50 --nocache_test_results \
-  -- //path/to:failing_target
-```
+This delegates the reproduce→apply→revert differential causality check to
+`build_tools/rocm/validate_proposed_fix.sh` - the same deterministic script
+`rocm_infra_monitor.yml`'s own `validate_solution` job uses for the
+fully-automatic path - rather than restating that procedure by hand.
 
-- **If it reproduces red** (at least one failure across all those
-  repeats): proceed to Step 3.
-- **If it does not reproduce at all**, even at this volume: there's
-  nothing to differentially validate a fix against - the original failure
-  may already be gone, or was pure flakiness to begin with. Stop here, skip
-  straight to Step 6, and report "Not applicable - could not reproduce the
-  original failure even without the fix, across N repeats."
+1. **Apply the fix** to the clean working tree: `git apply` for a
+   \`\`\`diff\`\`\` block, or the `Edit`-based change from Step 1 for a
+   prose-only fix.
+2. **Capture it as a patch** - follow `.claude/skills/patch-handoff/SKILL.md`
+   step 1 (run `build_tools/rocm/capture_fix_patch.sh diff
+   /tmp/claude_git_baseline.txt /tmp/claude_fix.patch` - never capture it by
+   hand).
+3. **Revert the fix from the working tree** (`git apply -R
+   /tmp/claude_fix.patch`, or `git checkout -- <file>` for a hand-written
+   change) so the tree is the unmodified baseline again - the script needs
+   to reproduce the *original* failure first.
+4. **Write `/tmp/claude_repro_command.json`**, the same shape
+   `analyze-and-propose-fix`'s own Output contract uses, from the exact
+   original invocation you recovered above (or whatever different
+   invocation your own custom investigation actually used - name the real
+   target/flags you're testing, not necessarily the original nightly
+   failure's):
+   ```json
+   {"kind": "test|build",
+    "command": "bazel|build_tools/rocm/run_xla_ci_build.sh",
+    "target": "//path/to:failing_target",
+    "flags": ["--config=rocm_rbe", "--test_filter=FooTest.Bar"]}
+   ```
+   `flags` excludes `--strategy=TestRunner=remote,local` and the
+   `rocm_rbe` host-override flags - the script adds those itself,
+   unconditionally.
+5. **Run the validator**:
+   ```
+   build_tools/rocm/validate_proposed_fix.sh \
+     /tmp/claude_repro_command.json /tmp/claude_fix.patch /tmp/validate_outcome.txt
+   ```
+   - **Exit code 1**: a genuine infrastructure problem (RBE outage, docker
+     exec failure, malformed input, ...), not a verdict on the fix. Stop
+     here, skip straight to Step 4, and report it as such - don't guess an
+     outcome from a failed run.
+   - **Exit code 0**: read `/tmp/validate_outcome.txt` for exactly one of:
+     - `never_reproduced` - nothing to differentially validate against;
+       report "Not applicable - could not reproduce the original failure
+       even without the fix."
+     - `fix_insufficient` - still red with the fix applied; report "Not
+       applicable - the fix was applied but the target still failed under
+       the same repeated run." (working tree already clean - the script
+       reverts on this outcome)
+     - `not_caused_by_fix` - stayed green even after reverting; report "Not
+       applicable - still green even after reverting the fix, so the
+       earlier green wasn't caused by it (worker/cache noise, or the
+       original failure itself was flaky)." (working tree already clean)
+     - `patch_apply_failed` / `patch_out_of_scope` - the patch you just
+       captured either doesn't apply cleanly, or touches `AGENTS.md`/
+       `.claude/` (shouldn't happen for a patch captured fresh in step 2
+       above, but the script checks regardless) - report this plainly as
+       needing a human look; it points at a bug in how the patch was
+       captured, not in the fix itself.
+     - `verified` - full red→green→red confirmed; the fix is left
+       re-applied in the working tree, and `/tmp/claude_fix.patch` already
+       holds it - proceed to Step 3.
 
-## Step 3 — Apply the fix, confirm green
-
-Apply the diff (`git apply`) or the code change you wrote in Step 1, then
-re-run the **exact same** heavily-repeated command from Step 2.
-
-- **If it comes back fully green** (zero failures across every repeat):
-  proceed to Step 4.
-- **If it's still red at all** (even partially): the fix doesn't resolve
-  it. Revert whatever you applied (`git checkout -- <file>` or `git apply
-  -R`) so the tree is clean, then stop here, skip straight to Step 6, and
-  report "Not applicable - the fix was applied but the target still
-  failed (<M> of <N> repeats) under the same repeated run."
-
-## Step 4 — Revert the fix, confirm red again
-
-This is the causality check: a single green run could just be RBE
-worker/cache variance, not the fix. Revert exactly what Step 3 applied
-(`git checkout -- <file>` for a hand-written change, `git apply -R` for a
-diff), then re-run the same heavily-repeated command once more.
-
-- **If it comes back red again** (at least one failure): the fix is
-  verified. Re-apply it (undo this revert) and proceed to Step 5.
-- **If it stays green even without the fix**: the earlier green in Step 3
-  wasn't actually caused by the fix - don't trust it. Leave the fix
-  unapplied (working tree clean), stop here, skip straight to Step 6, and
-  report "Not applicable - still green even after reverting the fix, so
-  the green in Step 3 wasn't caused by it (worker/cache noise, or the
-  original failure itself was flaky)."
-
-## Step 5 — If you have a verified fix: write it out as a patch for the workflow to apply
+## Step 3 — If you have a verified fix: write it out as a patch for the workflow to apply
 
 Only reached if you end up with a code change you're confident actually
-fixes the problem - via the default Step 2-4 cycle confirming red→green→red,
-or via whatever causality check made sense for a custom investigation. Not
-reached at all for a purely investigative ask with no code change (go
-straight to Step 6 instead). The fix is currently applied in the working
-tree, and nothing has been committed.
+fixes the problem - via Step 2's `validate_proposed_fix.sh` call reporting
+`verified`, or via whatever causality check made sense for a custom
+investigation. Not reached at all for a purely investigative ask with no
+code change (go straight to Step 4 instead). The fix is currently applied
+in the working tree, and nothing has been committed.
 
 Invoke the `patch-handoff` skill (`.claude/skills/patch-handoff/SKILL.md`)
-and follow it - this skill has no base-branch-decision sub-step (skip it:
-your patches always target `ROCm/xla`'s own `main`). For the closing line
-in the PR body, use:
+and follow it, **skipping its own step 1** - `/tmp/claude_fix.patch` is
+already exactly what that step would produce, captured in Step 2 above,
+and the script leaves the working tree with the fix re-applied, matching
+step 1's own precondition. Also skip its base-branch-decision sub-step:
+your patches always target `ROCm/xla`'s own `main`. For the closing line in
+the PR body, use:
 ```
 Automatically verified by reproducing the original failure under heavy
 repetition, applying this fix (green), and reverting it (red again) to
@@ -254,7 +274,7 @@ to - `ROCm/xla` being a registered GitHub fork of `openxla/xla` is what
 makes that branch's history acceptable there) and opens the PR against
 `ROCm/xla`'s own `main`.
 
-## Step 6 — Report, as a new comment
+## Step 4 — Report, as a new comment
 
 Whether you end up with a verified fix, "not applicable", or just the
 findings from a custom investigation: post your report as a **new**
@@ -281,6 +301,9 @@ it (red again)", or "set a breakpoint at <file>:<line> and inspected
   comment will link to it once opened.
 - ❌ **Not applicable** — <the specific reason: never reproduced red /
   still red with the fix applied / stayed green after reverting it>
+- ⚠️ **Could not validate** — <patch didn't apply, or touched
+  `AGENTS.md`/`.claude/` (patch-capture bug, not a verdict on the fix), or
+  `validate_proposed_fix.sh` hit an infrastructure problem - say which>
 - 🔍 **Investigated, no fix proposed** — <findings from the custom
   investigation you were asked to do, with specific evidence: variable
   values at the breakpoint, a backtrace excerpt, whatever directly answers
