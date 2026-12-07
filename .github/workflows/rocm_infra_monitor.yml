@@ -520,9 +520,15 @@ jobs:
             # never checks this itself) and don't let a retitle failure
             # fail this entry's job - one bad title must not block
             # validate_solution/apply_auto_verified_patch for every other
-            # entry in the matrix.
+            # entry in the matrix. `head -n1` first: the contract is "exactly
+            # one line", but an errant multi-line file would otherwise pass
+            # embedded newlines straight into `--title`. `cut -c` counts
+            # bytes, not characters, so this can still split a multi-byte
+            # UTF-8 character at the boundary - acceptable here since the
+            # whole call is already non-fatal and this is just a length cap,
+            # not a correctness requirement.
             gh issue edit "${{ matrix.issue_number }}" --repo ROCm/xla \
-              --title "$(cut -c1-256 /tmp/claude_issue_title.txt)" \
+              --title "$(head -n1 /tmp/claude_issue_title.txt | cut -c1-256)" \
               || echo "Warning: could not retitle issue #${{ matrix.issue_number }}" >&2
           fi
 
@@ -550,9 +556,14 @@ jobs:
     # so one unrelated entry failing (e.g. an over-long issue title making
     # `gh issue edit` fail) would flip the *whole* job's result to
     # 'failure' and skip validate_solution for every entry, not just the
-    # bad one. !cancelled() plus classify's own output is enough; per-entry
-    # eligibility comes from the downloaded artifact below.
-    if: ${{ !cancelled() && needs.classify.outputs.analyzable_failures != '[]' }}
+    # bad one. needs.classify.result == 'success' is still required though
+    # (classify is a single, non-matrix job, so this doesn't reintroduce
+    # that problem): without it, a "nothing new this run" skip of
+    # check_duplicates/classify leaves analyzable_failures == '' (a skipped
+    # job's outputs are always empty), '' != '[]' is true, and
+    # fromJson('') below would fail the whole workflow run with an
+    # expression error.
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.analyzable_failures != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -574,6 +585,17 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # build-only-xla is a persistent self-hosted runner, same as
+      # claude_issue_triage.yml's own cleanup step (see there for the full
+      # rationale) - without this, a stale file left by a previous entry's
+      # run on this runner could get treated as this entry's own (wrong
+      # repro command, wrong PR title, or a stale claude_pr_body.txt that
+      # the "Post result" step below only ever appends to, never
+      # overwrites).
+      - name: Clean up stale /tmp/claude_* files from a previous run
+        if: steps.already_handled.outputs.skip != 'true'
+        run: rm -f /tmp/claude_* /tmp/validate_outcome.txt
 
       - name: Download analysis result, if any was produced
         id: download
@@ -599,6 +621,9 @@ jobs:
             echo "proceed=false" >> "$GITHUB_OUTPUT"
           elif [ ! -s /tmp/claude_fix.patch ]; then
             echo "No patch file - nothing to validate." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          elif [ ! -s /tmp/claude_repro_command.json ]; then
+            echo "No repro command file - nothing to validate against." >&2
             echo "proceed=false" >> "$GITHUB_OUTPUT"
           else
             echo "proceed=true" >> "$GITHUB_OUTPUT"
@@ -655,9 +680,26 @@ jobs:
           build_tools/rocm/validate_proposed_fix.sh \
             /tmp/claude_repro_command.json /tmp/claude_fix.patch /tmp/validate_outcome.txt
 
+      # Deliberately posted without the `:auto` marker (unlike "Post
+      # result" below): an infrastructure problem (RBE outage, docker exec
+      # failure, ...) is not a validation outcome, so this run must not be
+      # mistaken for a completed one - collect_claude_debug_targets.sh's
+      # Phase 2 never re-queues an entry once any `:auto` comment exists,
+      # and this job otherwise fails silently from a human's perspective
+      # (no comment at all), permanently stranding an otherwise-good fix
+      # until someone happens to notice the red job and asks `@claude
+      # verify this` by hand.
+      - name: Post infra-failure notice, if validation could not run
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && failure() && steps.validate.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla --body \
+            "⚠️ Automatic validation of the proposed fix hit an infrastructure problem (not a verdict on the fix itself) and could not complete. Post \`@claude verify this\` to retry it by hand."
+
       - name: Post result and prepare PR artifact
         id: result
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && steps.validate.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

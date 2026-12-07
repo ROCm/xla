@@ -143,16 +143,31 @@ if [ "$KIND" = "build" ]; then
     EXPECTED_FAILURE_CODE=1
 fi
 
-# Exit status: 0 = green, $EXPECTED_FAILURE_CODE = genuine red, anything
-# else = infrastructure problem (caller should fail the job, not record a
+# Exit status: 0 = green, $EXPECTED_FAILURE_CODE (or $1, if the caller
+# passed one - see Phase 2 below) = genuine red, anything else =
+# infrastructure problem (caller should fail the job, not record a
 # validation outcome).
+#
+# $1 (optional): an extra exit code to also treat as red, on top of
+# $EXPECTED_FAILURE_CODE. Only Phase 2 passes one (1, unconditionally) -
+# `bazel test` itself exits 1 for a compile/analysis error rather than 3,
+# so for kind=test this is otherwise indistinguishable from a genuine
+# infrastructure problem, and a fix that doesn't even compile is exactly
+# "fix_insufficient", not an infra failure. Phases 1 and 3 deliberately
+# don't pass this - there, exit 1 would mean the *original* checkout (sans
+# fix, or with the fix reverted) fails to build, which contradicts the
+# nightly run that produced this issue in the first place, so it's still
+# treated as an infra problem worth a hard failure rather than a result.
 run_once() {
+    local extra_red_code="${1:-}"
     docker exec rocmless-debug "$COMMAND" "${BAZEL_SUBCOMMAND[@]}" "${FLAGS[@]}" "${RBE_OVERRIDE[@]}" \
         --strategy=TestRunner=remote,local "${REPEAT_FLAGS[@]}" -- "$TARGET"
     local status=$?
     if [ "$status" -eq 0 ]; then
         return 0
     elif [ "$status" -eq "$EXPECTED_FAILURE_CODE" ]; then
+        return 1
+    elif [ -n "$extra_red_code" ] && [ "$status" -eq "$extra_red_code" ]; then
         return 1
     else
         echo "Error: ${COMMAND} exited ${status} (expected 0 or ${EXPECTED_FAILURE_CODE}) - infrastructure problem, not a verdict on the fix" >&2
@@ -178,7 +193,7 @@ if ! git apply --check "$PATCH_FILE" 2>/dev/null; then
 fi
 git apply "$PATCH_FILE"
 
-if ! run_once; then
+if ! run_once 1; then
     git apply -R "$PATCH_FILE"
     write_outcome "fix_insufficient"
     exit 0
