@@ -13,10 +13,13 @@
 # limitations under the License.
 # ============================================================================
 #
-# Shared by every caller of claude_issue_triage.yml that passes an
-# `artifact_name` (today: rocm_infra_agent.yml's `respond_to_mention` and
-# rocm_infra_monitor.yml's `auto_verify`): downloads whatever patch that
-# call produced (if any - most runs produce nothing, since most reports
+# Shared by every job whose artifact feeds this workflow: either a
+# claude_issue_triage.yml caller that passes an `artifact_name` (today:
+# rocm_infra_agent.yml's `respond_to_mention`), or rocm_infra_monitor.yml's
+# `validate_solution` - a plain-bash job, not itself a claude_issue_triage.yml
+# caller, but one that uploads a patch in the exact same artifact shape
+# directly. Downloads whatever patch that upstream job produced (if any - most
+# runs produce nothing, since most reports
 # are "not applicable" or purely investigative) and, only if one exists,
 # applies it to the exact commit it was generated against, pushes it to
 # ROCm/xla, and opens a draft PR. Deterministic, not agent-run: the skill
@@ -30,8 +33,8 @@
 # is one, rather than `github-actions[bot]` - both more honest attribution,
 # and what lets openxla/xla's CLA bot recognize the commit if the compare
 # link below (or a manual cherry-pick) ever turns into a real PR there.
-# `commenter_login` is empty for the fully-automatic `auto_verify` flow (no
-# human asked for that specific run), which keeps the bot identity.
+# `commenter_login` is empty for the fully-automatic `validate_solution`
+# flow (no human asked for that specific run), which keeps the bot identity.
 #
 # The posted comment also includes a plain GitHub compare URL across the
 # fork boundary (ROCm/xla is a registered fork of openxla/xla), so a human
@@ -48,15 +51,16 @@
 # all, so there is nothing sensible to compare there.
 #
 # `base_branch`: the `workflow_call` input is always "main" today (the
-# branch openxla/xla mirrors into) - ci_failure/auto_verify fixes always
-# target it, and it's also just the conservative default for a
+# branch openxla/xla mirrors into) - ci_failure/validate_solution fixes
+# always target it, and it's also just the conservative default for a
 # general-issue fix. For the latter, respond-to-issue decides the real
 # target itself (it knows exactly which file(s) it edited) and, if that's
 # `rocm-dev-infra` instead - ROCm/xla's own disjoint orphan branch, with no
 # shared history with `main`, carrying none of the actual XLA source tree
 # and only this pipeline's own files - overrides the input by writing
-# `/tmp/claude_pr_base.txt`, which the `apply` job below prefers whenever
-# present (see its own first step for the exact precedence).
+# `claude_result.json`'s own "pr_base" field, which the `apply` job below
+# prefers whenever present (see its own first step for the exact
+# precedence).
 
 name: Claude Apply Patch
 
@@ -80,17 +84,17 @@ on:
         required: true
         type: string
       commenter_login:
-        description: 'GitHub login of whoever asked for this, used to attribute the commit to them. Empty for the fully-automatic auto_verify flow, which has no human requester - keeps the github-actions[bot] commit identity (the upstream compare link is still posted either way).'
+        description: 'GitHub login of whoever asked for this, used to attribute the commit to them. Empty for the fully-automatic validate_solution flow, which has no human requester - keeps the github-actions[bot] commit identity (the upstream compare link is still posted either way).'
         required: true
         type: string
       base_branch:
-        description: 'Default branch in ROCm/xla to open the draft PR against - always "main" today. Overridden by a /tmp/claude_pr_base.txt in the downloaded artifact, if present (only respond-to-issue ever writes one, when it decides a fix actually belongs on rocm-dev-infra instead).'
+        description: 'Default branch in ROCm/xla to open the draft PR against - always "main" today. Overridden by claude_result.json''s own "pr_base" field in the downloaded artifact, if present (only respond-to-issue ever writes one, when it decides a fix actually belongs on rocm-dev-infra instead).'
         required: true
         type: string
 
 jobs:
   apply:
-    name: "Apply fix: ${{ inputs.artifact_name }}"
+    name: "Create PR: ${{ inputs.artifact_name }}"
     runs-on: ubuntu-latest
     # Needs to push a branch and open a draft PR - scoped here (the
     # calling job's own `permissions:` block), not at the workflow level,
@@ -109,7 +113,7 @@ jobs:
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           name: ${{ inputs.artifact_name }}
-          path: /tmp
+          path: ${{ runner.temp }}
 
       # The default GITHUB_TOKEN cannot push a brand-new branch into
       # ROCm/xla: creating a ref requires GitHub to validate whether it
@@ -167,14 +171,26 @@ jobs:
         run: |
           git config --global url."https://x-access-token:${{ steps.app-token.outputs.token }}@github.com/ROCm/xla.git".insteadOf "https://github.com/ROCm/xla.git"
 
-      - name: Apply verified patch and open PR
+      - name: Create PR
         id: open_pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          if [ ! -s /tmp/claude_fix.patch ]; then
+          if [ ! -s "$RUNNER_TEMP/claude_fix.patch" ]; then
             echo "No verified fix to apply - skipping."
+            exit 0
+          fi
+
+          # claude_result.json holds every small scalar field the proposing
+          # skill produced (pr_title always; pr_base only from
+          # respond-to-issue) - see claude_issue_triage.yml's own comment
+          # for why this is one small JSON manifest rather than one
+          # standalone file per field.
+          RESULT_JSON="$RUNNER_TEMP/claude_result.json"
+          PR_TITLE=$(jq -r '.pr_title // empty' "$RESULT_JSON" 2>/dev/null)
+          if [ -z "$PR_TITLE" ]; then
+            echo "::warning::claude_result.json missing or has no pr_title - skipping."
             exit 0
           fi
 
@@ -185,27 +201,28 @@ jobs:
           # (a disjoint orphan branch, no shared history with main) overlaid
           # into it too - see claude_issue_triage.yml - so it may have
           # edited one of those instead, and records that by writing
-          # /tmp/claude_pr_base.txt. When present, trust it over
-          # inputs.base_branch for BOTH the open-PR base and what gets
+          # claude_result.json's own "pr_base" field. When present, trust it
+          # over inputs.base_branch for BOTH the open-PR base and what gets
           # fetched below to apply onto - a rocm-dev-infra-only file
           # wouldn't even exist in a tree fetched at inputs.head_sha="main".
-          # Every other flow (ci_failure, auto_verify) never writes this
-          # file, so FETCH_REF/BASE_BRANCH stay exactly as before:
+          # Every other flow (ci_failure, validate_solution) never writes
+          # this field, so FETCH_REF/BASE_BRANCH stay exactly as before:
           # inputs.head_sha (the exact tested commit) and inputs.base_branch
           # ("main").
           FETCH_REF="${{ inputs.head_sha }}"
           BASE_BRANCH="${{ inputs.base_branch }}"
           FETCH_REPO="${{ inputs.repository }}"
-          if [ -s /tmp/claude_pr_base.txt ]; then
-            BASE_BRANCH=$(tr -d '[:space:]' < /tmp/claude_pr_base.txt)
+          PR_BASE=$(jq -r '.pr_base // empty' "$RESULT_JSON" 2>/dev/null)
+          if [ -n "$PR_BASE" ]; then
+            BASE_BRANCH="$PR_BASE"
             FETCH_REF="$BASE_BRANCH"
             if [ "$BASE_BRANCH" != "main" ] && [ "$BASE_BRANCH" != "rocm-dev-infra" ]; then
-              echo "::warning::claude_pr_base.txt contained an unexpected value ('${BASE_BRANCH}') - refusing to guess, skipping."
+              echo "::warning::claude_result.json's pr_base contained an unexpected value ('${BASE_BRANCH}') - refusing to guess, skipping."
               exit 0
             fi
             # rocm-dev-infra is ROCm/xla's own disjoint orphan branch - it
             # has no shared history with main and does not exist in
-            # inputs.repository at all for a ci_failure/auto_verify-style
+            # inputs.repository at all for a ci_failure/validate_solution-style
             # caller (almost always openxla/xla). Fetching "rocm-dev-infra"
             # from there 404s outright, so once the override resolves to it,
             # always fetch from ROCm/xla instead, regardless of what
@@ -235,12 +252,12 @@ jobs:
           # its own branch and its own draft PR, full stop - no retry ever
           # needs to reconcile with a previous attempt's leftover state.
           SHA_SHORT=$(echo "$FETCH_REF" | cut -c1-7)
-          PATCH_HASH=$(sha256sum /tmp/claude_fix.patch | cut -c1-8)
+          PATCH_HASH=$(sha256sum "$RUNNER_TEMP/claude_fix.patch" | cut -c1-8)
           BRANCH="claude/verify-fix/${SHA_SHORT}-${PATCH_HASH}-${{ github.run_id }}"
 
           # Base the fix on the exact commit/branch the skill that produced
           # this patch actually worked from (FETCH_REPO@FETCH_REF - for a
-          # ci_failure/auto_verify fix, inputs.repository (almost always
+          # ci_failure/validate_solution fix, inputs.repository (almost always
           # openxla/xla) at the same commit claude_issue_triage.yml's
           # "Checkout the commit that failed" step checked out; for a
           # general-issue fix targeting rocm-dev-infra, always ROCm/xla,
@@ -260,11 +277,35 @@ jobs:
           git -C "$WORKDIR" fetch -q --depth=1 upstream "$FETCH_REF"
           git -C "$WORKDIR" checkout -q -b "$BRANCH" FETCH_HEAD
 
-          if ! git -C "$WORKDIR" apply --check /tmp/claude_fix.patch; then
+          if ! git -C "$WORKDIR" apply --check "$RUNNER_TEMP/claude_fix.patch"; then
             echo "::warning::Verified patch no longer applies cleanly to ${FETCH_REF} - needs a manual rebase"
             exit 0
           fi
-          git -C "$WORKDIR" apply /tmp/claude_fix.patch
+
+          # Deterministic backstop, independent of whatever the proposing
+          # skill's own capture instructions say: a `main`-targeted patch
+          # has no legitimate reason to touch this pipeline's own
+          # `.claude/` tooling or `AGENTS.md` - both only end up in a
+          # checkout that ran this pipeline because of the rocm-dev-infra
+          # overlay, never because of a real fix. Confirmed in production
+          # (ROCm/xla#1720): an overly broad patch capture once added
+          # `.claude/skills` (a symlink on `main`, replaced by a real
+          # directory from the overlay) and `AGENTS.md` as unrelated
+          # deletions - which this would otherwise have silently merged
+          # into a draft PR against `main`. Not a concern for
+          # `rocm-dev-infra` itself, which legitimately owns those paths.
+          # Matches both a git-format hunk header (`diff --git a/...`) and
+          # the plain `--- a/...` header capture_fix_patch.sh's own
+          # overlay-edit/deletion hunks use (no shared history to diff
+          # against via the index) - a patch built only from those would
+          # otherwise slip past a check that only looked for the
+          # git-format line.
+          if [ "$BASE_BRANCH" = "main" ] && grep -qE '^(diff --git a/|--- a/)(AGENTS\.md|\.claude/)' "$RUNNER_TEMP/claude_fix.patch"; then
+            echo "::warning::Patch touches AGENTS.md or .claude/ on a main-targeted fix - out of scope, needs a human look"
+            exit 0
+          fi
+
+          git -C "$WORKDIR" apply "$RUNNER_TEMP/claude_fix.patch"
 
           COMMIT_NAME="github-actions[bot]"
           COMMIT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
@@ -293,7 +334,7 @@ jobs:
           git -C "$WORKDIR" \
             -c user.name="$COMMIT_NAME" \
             -c user.email="$COMMIT_EMAIL" \
-            commit -aq -F /tmp/claude_pr_title.txt
+            commit -aq -m "$PR_TITLE"
 
           git -C "$WORKDIR" remote add origin https://github.com/ROCm/xla.git
           if ! git -C "$WORKDIR" push -q origin "HEAD:refs/heads/${BRANCH}"; then
@@ -302,8 +343,8 @@ jobs:
           fi
 
           PR_URL=$(gh pr create --repo ROCm/xla --draft \
-            --title "$(head -1 /tmp/claude_pr_title.txt)" \
-            --body-file /tmp/claude_pr_body.txt \
+            --title "$PR_TITLE" \
+            --body-file "$RUNNER_TEMP/claude_pr_body.txt" \
             --base "$BASE_BRANCH" --head "$BRANCH") || {
             echo "::warning::Failed to open the draft PR"
             exit 0
@@ -315,13 +356,13 @@ jobs:
           # scripts) that don't exist upstream at all, so there is no
           # sensible openxla/xla compare view to offer for one of those.
           if [ "$BASE_BRANCH" = "main" ]; then
-            TITLE_ENC=$(jq -rn --arg s "$(head -1 /tmp/claude_pr_title.txt)" '$s|@uri')
-            BODY_ENC=$(jq -rn --arg s "$(cat /tmp/claude_pr_body.txt)" '$s|@uri')
+            TITLE_ENC=$(jq -rn --arg s "$PR_TITLE" '$s|@uri')
+            BODY_ENC=$(jq -rn --arg s "$(cat "$RUNNER_TEMP/claude_pr_body.txt")" '$s|@uri')
             echo "compare_url=https://github.com/openxla/xla/compare/main...ROCm:${BRANCH}?quick_pull=1&title=${TITLE_ENC}&body=${BODY_ENC}" >> "$GITHUB_OUTPUT"
           fi
           echo "commit_identity=${LOGIN:-github-actions[bot]}" >> "$GITHUB_OUTPUT"
 
-      - name: Post the PR link as a new comment on the issue
+      - name: Post PR result
         if: steps.open_pr.outputs.pr_url != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,18 +1,20 @@
 ---
 name: gpu-debugging
-description: ROCm GPU debugging techniques for a failing or hanging XLA Bazel test - attaching gdb via a scratch run_under wrapper target for crashes/assertions and hangs, narrowing with targeted VLOG instrumentation, and disassembling generated kernels for GPU-codegen bugs. Read and followed by debug-nightly-failure, respond-to-mention, and respond-to-issue once the error signature points at one of these causes - not meant to be invoked standalone.
+description: ROCm GPU debugging techniques for a failing or hanging XLA Bazel test - attaching gdb via a scratch run_under wrapper target for crashes/assertions and hangs, narrowing with targeted VLOG instrumentation, and disassembling generated kernels for GPU-codegen bugs. Read and followed by analyze-and-propose-fix, respond-to-mention, and respond-to-issue once the error signature points at one of these causes - not meant to be invoked standalone.
 ---
 
 # ROCm debugging techniques
 
-<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (once the error signature points here) -->
+<!-- used by: analyze-and-propose-fix, respond-to-mention, respond-to-issue (once the error signature points here) -->
 
-Assumes you're on the `build-only-xla` host with the `rocmless-debug`
-container running - optional, reach for these only once you know (from the
-error signature) which technique applies. Not meant to run standalone; read
-and follow it from the task skill that pointed you here. Every invocation
-below still follows the `rocm-build-safety` skill (container wrapping, RBE
-flags, single-target narrowing) on top of what's shown here.
+Assumes you're on the `build-only-xla` host with a `rocmless` container
+running, named `CONTAINER_NAME` - substitute that literal value everywhere
+below, never a fixed name (see `rocm-build-safety`'s own note on why).
+Optional, reach for these only once you know (from the error signature)
+which technique applies. Not meant to run standalone; read and follow it
+from the task skill that pointed you here. Every invocation below still
+follows the `rocm-build-safety` skill (container wrapping, RBE flags,
+single-target narrowing) on top of what's shown here.
 
 **`--run_under`**: Bazel's `--run_under` flag accepts either a build-target
 label (this repo's own `//build_tools/rocm:parallel_gpu_execute` and
@@ -55,7 +57,7 @@ chmod +x debug_tools/claude_scratch/gdb_wrapper.sh
 container already); only the actual bazel invocation needs `docker exec`:
 
 ```bash
-docker exec rocmless-debug \
+docker exec CONTAINER_NAME \
   build_tools/rocm/run_xla_ci_build.sh <...same flags as the failing step...> \
   --strategy=TestRunner=remote,local \
   --run_under=//debug_tools/claude_scratch:gdb_wrapper \
@@ -76,7 +78,7 @@ gdb -p "$pid" -batch -ex 'thread apply all bt full' -ex 'kill' -ex 'quit'
 wait "$pid" 2>/dev/null
 EOF
 chmod +x debug_tools/claude_scratch/gdb_wrapper.sh
-# re-run the same `docker exec rocmless-debug build_tools/rocm/run_xla_ci_build.sh ...` command as above
+# re-run the same `docker exec CONTAINER_NAME build_tools/rocm/run_xla_ci_build.sh ...` command as above
 ```
 
 **Narrowing where in the pipeline it diverges** - targeted VLOG

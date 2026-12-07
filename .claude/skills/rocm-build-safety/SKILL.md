@@ -1,11 +1,11 @@
 ---
 name: rocm-build-safety
-description: Mandatory container, RBE, and target-narrowing rules for every Bazel/run_xla_ci_build.sh invocation on the ROCm nightly-CI debug runner - wrap in docker exec rocmless-debug, add --strategy=TestRunner=remote,local, narrow to the specific target(s), override the EngFlow hostname for rocm_rbe, and clean up scratch files afterward. Read and followed by debug-nightly-failure, respond-to-mention, and respond-to-issue before any build/test command. Not meant to be invoked standalone.
+description: Mandatory container, RBE, and target-narrowing rules for every Bazel/run_xla_ci_build.sh invocation on the ROCm nightly-CI debug runner - wrap in docker exec CONTAINER_NAME, add --strategy=TestRunner=remote,local, narrow to the specific target(s), override the EngFlow hostname for rocm_rbe, and clean up scratch files afterward. Read and followed by analyze-and-propose-fix, respond-to-mention, and respond-to-issue before any build/test command. Not meant to be invoked standalone.
 ---
 
 # ROCm build/test safety rules
 
-<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (before any build/test command) -->
+<!-- used by: analyze-and-propose-fix, respond-to-mention, respond-to-issue (before any build/test command) -->
 
 Assumes you're on the bare `build-only-xla` host, debugging via the
 calling skill - every Bazel/`run_xla_ci_build.sh` invocation it runs,
@@ -13,10 +13,15 @@ anywhere, follows these rules. Not meant to run standalone; read and follow
 it from the task skill that pointed you here.
 
 - **The calling skill runs on the bare `build-only-xla` host, not inside any
-  container.** A `rocmless` container named `rocmless-debug` is already
-  running as a sidecar (the workflow started it) for the ROCm/Bazel
+  container.** A `rocmless` container is already running as a sidecar (the
+  workflow started it, under a name unique to this run - `CONTAINER_NAME`,
+  given at the top of your prompt; **substitute that literal value, never
+  the fixed name `rocmless-debug`** - `build-only-xla` is a persistent,
+  shared runner, and two jobs racing on the same hardcoded name would let
+  one job's cleanup kill another job's live container mid-build, confirmed
+  as a real risk in production, ROCm/xla#1720) for the ROCm/Bazel
   toolchain - every `build_tools/rocm/run_xla_ci_build.sh`/plain `bazel`
-  command you run **must** be wrapped: `docker exec rocmless-debug
+  command you run **must** be wrapped: `docker exec CONTAINER_NAME
   <command>`. Everything else - `git`, `gh`, `gdb`, reading/writing files
   (BUILD files, gdb scripts, reading `bazel-testlogs` output) - runs
   directly on the host; the workspace is bind-mounted into the container at
@@ -59,9 +64,17 @@ it from the task skill that pointed you here.
   `build_tools/rocm/rocm_xla.bazelrc` in `openxla/xla` for the full set of
   flags each config defines, if you need to double check what else a
   config touches.
-- Clean up any scratch files before finishing - nothing from a debugging
-  session is meant to be committed. This includes `/tmp/gdb_*`, extra build
-  outputs, and - unlike `/tmp` - specifically `debug_tools/claude_scratch/`
-  if you used it (see the `gpu-debugging` skill's `--run_under` wrapper),
-  since that one lives inside the git working tree:
-  `rm -rf debug_tools/claude_scratch`.
+- **Clean up any scratch files before capturing your fix as a patch, not
+  merely "by the end" of your own run.** Nothing from a debugging session
+  is meant to be committed, and `build_tools/rocm/capture_fix_patch.sh`
+  only ever excludes one specific, known path
+  (`debug_tools/claude_scratch/`) automatically - anything else you create
+  ad hoc (a loose top-level script, an extra build output sitting outside
+  that directory) looks exactly like a real new file to that script, and
+  would get folded straight into the patch a downstream job then actually
+  applies (confirmed as a real risk in review, ROCm/xla#1720). Run
+  `rm -rf debug_tools/claude_scratch` (and remove anything else you
+  created outside it) immediately before the capture step - never defer
+  this to "whenever you finish". `/tmp/gdb_*` doesn't need this: it's
+  outside the git working tree entirely, so it was never at risk of being
+  captured, but clean it up anyway as ordinary hygiene.

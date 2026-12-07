@@ -43,7 +43,7 @@
 #   - "ci_failure": the issue carries the `rocm-infra-error` label, its
 #     body carries a `<!-- rocm-nightly-failure:SIGNATURE -->` marker
 #     (never the title - see collect_claude_debug_targets.sh for why: the
-#     title is free-form and debug-nightly-failure rewrites it once it has
+#     title is free-form and analyze-and-propose-fix rewrites it once it has
 #     a root cause), and a `- Failing job: <url>` line is present too -
 #     i.e. it's one of the nightly monitor's own per-failure issues. These
 #     get the full treatment: a specific commit to check out, a job/step
@@ -71,7 +71,7 @@
 #   decides the real target itself (main, or ROCm/xla's own disjoint
 #   rocm-dev-infra branch, if the request turns out to be about this
 #   pipeline's own files) and overrides this by writing
-#   /tmp/claude_pr_base.txt, which claude_apply_patch.yml prefers over this
+#   claude_result.json's own "pr_base" field, which claude_apply_patch.yml prefers over this
 #   field when present - see respond-to-issue/SKILL.md. repository/head_sha
 #   are likewise fixed at "ROCm/xla"/"main" for a general target - there's
 #   no failing job to derive them from, "main" is just the checkout ref
@@ -119,7 +119,7 @@ process_comment() {
     # issue that merely reuses the label) falls back to "general" rather
     # than half-applying the CI-failure protocol to something it doesn't
     # actually describe. Deliberately NOT based on the title - that's
-    # free-form (debug-nightly-failure rewrites it to something more
+    # free-form (analyze-and-propose-fix rewrites it to something more
     # descriptive once it has a root cause), so the signature is always
     # recovered from the body marker instead, same as
     # collect_claude_debug_targets.sh.
@@ -174,7 +174,7 @@ process_comment() {
         # default - respond-to-issue decides the real target itself (it
         # knows exactly which file(s) it changed) and, if that's
         # rocm-dev-infra instead, overrides this by writing
-        # /tmp/claude_pr_base.txt, which claude_apply_patch.yml prefers
+        # claude_result.json's own "pr_base" field, which claude_apply_patch.yml prefers
         # when present. Both fields are included (even with no distinct
         # commit to check out) only so a patch this target's skill run
         # might produce can still be applied/PR'd the same way

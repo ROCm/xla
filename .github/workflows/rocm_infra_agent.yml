@@ -28,6 +28,14 @@
 # `if: github.event_name != 'issue_comment'` gates on the unrelated jobs
 # just to keep a skipped job's outputs from reaching `fromJson` - a sign
 # they were really two pipelines sharing a file.
+#
+# A ci_failure candidate fix from respond_to_mention is never applied
+# directly: it's an unvalidated candidate (same shape analyze-and-propose-fix
+# produces for the nightly monitor), validated deterministically by
+# validate_mention_fix - rocm_infra_monitor.yml's own claude_validate_fix.yml
+# call, reused here - before apply_mention_patch ever sees it. A general
+# issue's patch (respond_to_issue_mention) has no CI target to validate
+# against, so apply_issue_patch applies it directly, same as always.
 
 name: ROCm Infra Agent
 permissions:
@@ -61,9 +69,13 @@ on:
       - ".github/workflows/rocm_infra_agent.yml"
       - ".github/workflows/claude_issue_triage.yml"
       - ".github/workflows/claude_apply_patch.yml"
+      - ".github/workflows/claude_validate_fix.yml"
       - "build_tools/rocm/collect_claude_mention_targets.sh"
+      - "build_tools/rocm/validate_proposed_fix.sh"
+      - "build_tools/rocm/capture_fix_patch.sh"
       - ".claude/skills/respond-to-mention/SKILL.md"
       - ".claude/skills/respond-to-issue/SKILL.md"
+      - ".claude/skills/analyze-and-propose-fix/SKILL.md"
       - ".claude/skills/already-handled-check/SKILL.md"
       - ".claude/skills/gpu-debugging/SKILL.md"
       - ".claude/skills/patch-handoff/SKILL.md"
@@ -80,7 +92,6 @@ jobs:
     name: Find @claude follow-ups to act on
     runs-on: ubuntu-latest
     outputs:
-      mention_targets: ${{ steps.collect.outputs.mention_targets }}
       ci_failure_targets: ${{ steps.collect.outputs.ci_failure_targets }}
       general_targets: ${{ steps.collect.outputs.general_targets }}
     steps:
@@ -106,17 +117,17 @@ jobs:
           else
             TARGETS=$(build_tools/rocm/collect_claude_mention_targets.sh)
           fi
-          echo "mention_targets=${TARGETS}" >> "$GITHUB_OUTPUT"
           echo "ci_failure_targets=$(printf '%s' "$TARGETS" | jq -c '[.[] | select(.type == "ci_failure")]')" >> "$GITHUB_OUTPUT"
           echo "general_targets=$(printf '%s' "$TARGETS" | jq -c '[.[] | select(.type == "general")]')" >> "$GITHUB_OUTPUT"
 
   respond_to_mention:
-    # Only the `ci_failure`-typed entries - see collect_mention_targets'
-    # ci_failure_targets output above and collect_claude_mention_targets.sh
-    # for the classification. Matrixes over ci_failure_targets specifically
-    # (not the combined mention_targets) precisely because a `uses:` job's
-    # `if:`/`strategy.matrix` can't reference `matrix.*` to filter a
-    # combined array itself - see collect_mention_targets' outputs comment.
+    # Only the `ci_failure`-typed entries - see collect_mention_targets's
+    # own `ci_failure_targets` output above and
+    # collect_claude_mention_targets.sh for the classification. That output
+    # is pre-filtered (rather than one combined array every consumer
+    # filters itself) precisely because a `uses:` job's `if:`/
+    # `strategy.matrix` can't reference `matrix.*` to filter a combined
+    # array inline.
     name: "Respond: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
     needs: collect_mention_targets
     if: needs.collect_mention_targets.outputs.ci_failure_targets != '[]'
@@ -132,6 +143,9 @@ jobs:
       issue_number: ${{ matrix.issue_number }}
       already_handled_marker: "<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:${{ matrix.instructions_hash }} -->"
       claude_step_name: Respond to @claude Mention
+      # Unique per run and per matrix entry - see claude_issue_triage.yml's
+      # own container_name input for why this must never be a fixed name.
+      container_name: "rocmless-${{ github.run_id }}-mention-${{ matrix.comment_id }}"
       # The skill self-caps its own non-build decision-making at 30 minutes
       # (see SKILL.md) - job_timeout_minutes instead bounds the whole run,
       # including whatever build+test cycles the instruction ends up
@@ -139,13 +153,17 @@ jobs:
       job_timeout_minutes: 180
       claude_timeout_minutes: 175
       max_turns: 100
-      allowed_tools: "Skill,Bash(gh issue edit *),Bash(gh issue comment *),Bash(gh label create *),Bash(gh api *),Bash(gh run view *),Bash(git *),Bash(docker exec rocmless-debug *),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
+      allowed_tools: "Skill,Bash(gh issue edit *),Bash(gh issue comment *),Bash(gh label create *),Bash(gh api *),Bash(gh run view *),Bash(git *),Bash(docker exec rocmless-*),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
       # Keyed by comment_id (not job/step/instructions_hash): one comment
-      # only ever has one instruction in flight at a time, and
-      # apply_patch_and_open_pr below computes this exact same name
-      # independently (from the same collect_mention_targets output) to
-      # find it - they don't need to agree on anything else.
-      artifact_name: "mention-patch-${{ matrix.comment_id }}"
+      # only ever has one instruction in flight at a time. This now holds
+      # an *unvalidated candidate* (same shape analyze-and-propose-fix
+      # produces: claude_repro_command.json + claude_fix.patch +
+      # claude_result.json with outcome == "Possible fix (unverified)" +
+      # unverified PR body) rather than a final patch - validate_mention_fix
+      # below (not this skill) does the actual reproduce/apply/revert
+      # validation, via the same claude_validate_fix.yml reusable workflow
+      # rocm_infra_monitor.yml's own validate_solution job calls.
+      artifact_name: "mention-candidate-${{ matrix.comment_id }}"
       prompt: |
         CI REPO (for job logs / the issue / where the PR goes): ROCm/xla
         SOURCE REPO (already checked out in the working directory): ${{ matrix.repository }}
@@ -156,13 +174,13 @@ jobs:
         FAILED STEP: ${{ matrix.step_name }}
         FAILING JOB URL: ${{ matrix.failure_url }}
         ISSUE NUMBER (in ROCm/xla, dedicated to this one failure signature;
-        a proposed fix usually lives in one of debug-nightly-failure's own
-        comments on it; post a new comment with your findings - never edit
-        the issue body or an existing comment): ${{ matrix.issue_number }}
+        a proposed fix usually lives in one of analyze-and-propose-fix's own
+        report comments on it; post a new comment with your findings - never
+        edit the issue body or an existing comment): ${{ matrix.issue_number }}
         INSTRUCTIONS (a human wrote this verbatim in a new comment
         starting with "@claude" on that issue - follow it literally, it
         governs what you do): ${{ matrix.instructions }}
-        INSTRUCTIONS HASH (use literally in the Step 0/6 marker, don't
+        INSTRUCTIONS HASH (use literally in the Step 0/3 marker, don't
         recompute it): ${{ matrix.instructions_hash }}
 
         A human added the instructions above by posting a new comment on
@@ -175,17 +193,51 @@ jobs:
         job name, step name, repository, head SHA, failure URL,
         instructions, instructions hash, in that order. The skill
         self-caps its own non-build decision-making at 30 minutes - time
-        spent on actual build+test cycles doesn't count against that,
-        but the whole run still has to fit this step's own timeout. The
-        skill decides how much of the reproduce/apply/revert protocol
-        applies based on what was actually asked, and is responsible for
-        posting its findings as a new comment on the issue via
-        `gh issue comment`. It never commits, pushes, or opens a PR itself
-        - if it ends up with a verified fix, it only writes out a patch
-        file plus a PR title/body for a later, deterministic workflow
-        step to apply and turn into a draft PR. Never edit the issue body,
-        and do not post anything to GitHub yourself outside of what the
-        skill does.
+        spent on an actual build/test (for a custom investigation) doesn't
+        count against that, but the whole run still has to fit this step's
+        own timeout. If it ends up with a candidate fix to try, it leaves
+        it behind as an unvalidated candidate (never builds/tests it
+        itself to confirm) for a later, deterministic job to validate and
+        turn into a draft PR - it is responsible for posting its own
+        findings as a new comment on the issue via `gh issue comment`
+        either way. It never commits, pushes, or opens a PR itself. Never
+        edit the issue body, and do not post anything to GitHub yourself
+        outside of what the skill does.
+    secrets: inherit
+
+  validate_mention_fix:
+    # Mirrors rocm_infra_monitor.yml's own validate_solution job exactly,
+    # for a human-triggered candidate instead of a nightly-failure one -
+    # see claude_validate_fix.yml for why this is a plain, deterministic
+    # reproduce->apply->revert check once a model has already left a
+    # candidate fix behind, no agent judgment involved.
+    name: "Validate Fix: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
+    needs: [collect_mention_targets, respond_to_mention]
+    # Ordering only - see validate_solution's own comment for why this
+    # doesn't also gate on needs.respond_to_mention.result: that's a
+    # matrixed `uses:`/reusable job, so one unrelated entry's failure there
+    # must not skip validation for every other entry.
+    if: ${{ !cancelled() && needs.collect_mention_targets.result == 'success' && needs.collect_mention_targets.outputs.ci_failure_targets != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.collect_mention_targets.outputs.ci_failure_targets) }}
+    uses: ./.github/workflows/claude_validate_fix.yml
+    with:
+      repository: ${{ matrix.repository }}
+      head_sha: ${{ matrix.head_sha }}
+      debug_pipeline_ref: ${{ github.head_ref || github.ref_name }}
+      issue_number: ${{ matrix.issue_number }}
+      artifact_name: "mention-candidate-${{ matrix.comment_id }}"
+      # Keyed by instructions_hash as well as job/step - unlike
+      # validate_solution's own per-signature marker, two different
+      # @claude comments on the same issue/signature must validate
+      # independently of each other.
+      already_validated_marker: "<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:${{ matrix.instructions_hash }}:auto -->"
+      validated_artifact_name: "validated-mention-patch-${{ matrix.comment_id }}"
+      # Unique per run and per matrix entry - see claude_validate_fix.yml's
+      # own container_name input for why this must never be a fixed name.
+      container_name: "rocmless-${{ github.run_id }}-verify-${{ matrix.comment_id }}"
     secrets: inherit
 
   respond_to_issue_mention:
@@ -204,9 +256,14 @@ jobs:
       issue_number: ${{ matrix.issue_number }}
       already_handled_marker: "<!-- claude-mention:${{ matrix.instructions_hash }} -->"
       claude_step_name: Respond to @claude Mention (general issue)
+      # Unique per run and per matrix entry - see claude_issue_triage.yml's
+      # own container_name input for why this must never be a fixed name.
+      container_name: "rocmless-${{ github.run_id }}-issue-${{ matrix.comment_id }}"
       # No required_marker - a general issue has no prior report whose
-      # outcome would gate this, unlike auto_verify's use of this same
-      # reusable workflow in rocm_infra_monitor.yml.
+      # outcome would gate this. (required_marker is otherwise unused today:
+      # rocm_infra_monitor.yml's old auto_verify job, the only caller that
+      # ever set it, was replaced by a fully deterministic validate_solution
+      # job that doesn't call this reusable workflow at all.)
       #
       # Lighter than respond_to_mention's budget: there's no mandatory
       # reproduce/apply/revert cycle here, only whatever build/test
@@ -215,10 +272,12 @@ jobs:
       job_timeout_minutes: 60
       claude_timeout_minutes: 55
       max_turns: 60
-      allowed_tools: "Skill,Bash(gh issue comment *),Bash(gh api *),Bash(gh search prs *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh run view *),Bash(git log *),Bash(git show *),Bash(git diff *),Bash(git blame *),Bash(docker exec rocmless-debug *),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
-      # Keyed by comment_id, same convention as respond_to_mention -
-      # apply_patch_and_open_pr below computes this exact same name
-      # independently to find it.
+      allowed_tools: "Skill,Bash(gh issue comment *),Bash(gh api *),Bash(gh search prs *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh run view *),Bash(git log *),Bash(git show *),Bash(git diff *),Bash(git blame *),Bash(docker exec rocmless-*),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
+      # Keyed by comment_id - apply_issue_patch below computes this exact
+      # same name independently to find it. Unlike respond_to_mention's own
+      # artifact, this one is final/unvalidated-by-design (no CI target to
+      # validate a general-issue fix against), so it goes straight to the
+      # apply job rather than through claude_validate_fix.yml first.
       artifact_name: "mention-patch-${{ matrix.comment_id }}"
       prompt: |
         CI REPO (for the issue / where the PR goes): ROCm/xla
@@ -253,11 +312,19 @@ jobs:
         yourself outside of what the skill does.
     secrets: inherit
 
-  apply_patch_and_open_pr:
-    name: "Apply fix: issue #${{ matrix.issue_number }}"
-    needs:
-      [collect_mention_targets, respond_to_mention, respond_to_issue_mention]
-    if: ${{ !cancelled() && needs.collect_mention_targets.result == 'success' && needs.collect_mention_targets.outputs.mention_targets != '[]' }}
+  apply_mention_patch:
+    # ci_failure path only - the candidate respond_to_mention left behind
+    # must have passed validate_mention_fix first. Matrixes over the full
+    # ci_failure_targets set (not some filtered "validated" subset: a
+    # matrixed `uses:`/reusable job's per-entry outputs can't be read
+    # downstream, same reason rocm_infra_monitor.yml's own
+    # apply_auto_verified_patch matrixes over check_duplicates' full,
+    # unfiltered set instead of validate_solution's) - claude_apply_patch.yml's
+    # own `apply` job already tolerates a missing artifact as the normal
+    # outcome for every entry that wasn't verified.
+    name: "Create PR: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
+    needs: [collect_mention_targets, validate_mention_fix]
+    if: ${{ !cancelled() && needs.collect_mention_targets.result == 'success' && needs.collect_mention_targets.outputs.ci_failure_targets != '[]' }}
     permissions:
       contents: write
       pull-requests: write
@@ -265,7 +332,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.collect_mention_targets.outputs.mention_targets) }}
+        include: ${{ fromJson(needs.collect_mention_targets.outputs.ci_failure_targets) }}
+    uses: ./.github/workflows/claude_apply_patch.yml
+    with:
+      repository: ${{ matrix.repository }}
+      head_sha: ${{ matrix.head_sha }}
+      issue_number: ${{ matrix.issue_number }}
+      artifact_name: "validated-mention-patch-${{ matrix.comment_id }}"
+      commenter_login: ${{ matrix.commenter_login }}
+      base_branch: ${{ matrix.base_branch }}
+    secrets: inherit
+
+  apply_issue_patch:
+    # general path only (respond-to-issue, via respond_to_issue_mention) -
+    # unchanged behavior: a general issue never gets the reproduce/apply/
+    # revert treatment (there's no CI target to validate against), so its
+    # patch goes straight from the skill to the PR, same as before this
+    # job was split in two.
+    name: "Create PR: issue #${{ matrix.issue_number }}"
+    needs: [collect_mention_targets, respond_to_issue_mention]
+    if: ${{ !cancelled() && needs.collect_mention_targets.result == 'success' && needs.collect_mention_targets.outputs.general_targets != '[]' }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.collect_mention_targets.outputs.general_targets) }}
     uses: ./.github/workflows/claude_apply_patch.yml
     with:
       repository: ${{ matrix.repository }}

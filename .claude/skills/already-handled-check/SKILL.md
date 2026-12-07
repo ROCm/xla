@@ -1,11 +1,16 @@
 ---
 name: already-handled-check
-description: Check whether a given marker string is already present in an issue's comments, to avoid repeating work that's already done. Read and followed as the first step by debug-nightly-failure, respond-to-mention, and respond-to-issue - not meant to be invoked standalone.
+description: Check whether a given marker string is already present in an issue's comments, to avoid repeating work that's already done. Read and followed as the first step by respond-to-mention and respond-to-issue - not meant to be invoked standalone.
 ---
 
 # Already-handled marker check
 
-<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (each as its own first step) -->
+<!-- used by: respond-to-mention, respond-to-issue (each as its own first step) -->
+
+<!-- analyze-and-propose-fix (the renamed/trimmed debug-nightly-failure)
+does NOT use this skill - its own already-handled check is now done once,
+upstream, by claude_issue_triage.yml's own pre-dispatch step, before the
+skill is even invoked, since it was redundant with that check. -->
 
 Assumes the calling skill has already handed you a marker string to
 substitute and the `<CI_REPO>`/`<ISSUE_NUMBER>` to check against - this
