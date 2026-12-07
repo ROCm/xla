@@ -32,17 +32,35 @@ the files.
 
 1. **Capture the fix as a patch**, nothing else:
    ```
-   git add -A
-   git diff --cached > /tmp/claude_fix.patch
-   git reset
+   git add -N -- <any brand-new file(s) your fix created, space separated>
+   git diff > /tmp/claude_fix.patch
+   git reset -- <those same new file(s)>
    ```
-   **Do not use a plain `git diff` here** - it only shows changes to files
-   Git already tracks, so it silently omits any brand-new file your fix
-   created, and the patch then can't recreate that file wherever it's
-   applied. `git add -A` stages every change (new, modified, and deleted
-   files alike) so `git diff --cached` captures all of it in one patch;
-   `git reset` immediately un-stages again, leaving the working tree
-   exactly as it was - still just the fix applied, nothing committed. The
+   If your fix touched no new files (only modified/deleted ones Git already
+   tracks), skip the `add -N`/`reset` entirely and just use a plain
+   `git diff > /tmp/claude_fix.patch`.
+
+   **Do not use `git add -A`.** Every job that runs this skill works in a
+   checkout that also has this pipeline's own `rocm-dev-infra` tooling
+   overlaid on top as untracked, non-ignored files (`.github/workflows/...`,
+   `build_tools/rocm/...`, `ci-metrics/`, `debug_tools/`, `perf-metrics/`,
+   `perf_tools/`, `scaling_book/`, plus a restored `.claude/`) - see
+   `claude_issue_triage.yml`'s overlay step. None of that is your fix. A
+   bare `git add -A` stages all of it too, so `claude_fix.patch` ends up
+   adding the whole pipeline tree as new files on top of the real fix -
+   confirmed in production (ROCm/xla#1720): `git apply --check` then fails
+   wherever those files already exist, and for a `main`-targeted fix it
+   would instead open a PR dumping the whole tooling tree into `main`.
+
+   **Do not use a plain `git diff` alone either** - it only shows changes to
+   files Git already tracks, so it silently omits any brand-new file your
+   fix created, and the patch then can't recreate that file wherever it's
+   applied. `git add -N` (intent-to-add) marks just the path(s) you name as
+   tracked, without staging their content - enough for a plain `git diff`
+   to include them as new-file additions, without ever touching the
+   untracked overlay files you didn't name. `git reset -- <those paths>`
+   immediately un-marks them again, leaving the working tree exactly as it
+   was - still just the fix applied, nothing staged or committed. The
    working tree should have exactly the fix applied and nothing else
    touched at this point, so this is exactly the fix, no more - don't
    `git commit`/`git checkout -b` anything.
