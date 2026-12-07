@@ -181,10 +181,8 @@ TEST_P(DotAlgorithmSupportTest, AlgorithmIsSupportedFromCudaCapability) {
     }
   } else if (const auto* rcc = gpu_cc.rocm_compute_capability()) {
     is_algorithm_supported = xla::algorithm_util::IsSupportedDotAlgorithmOnGpu(
-      params.algorithm,
-      gpu_cc,
-      params.lhs_storage_type, params.rhs_storage_type,
-      params.output_storage_type);
+        params.algorithm, gpu_cc, params.lhs_storage_type,
+        params.rhs_storage_type, params.output_storage_type);
     if (GetDeviceDescription().runtime_version() < params.min_rocm_version &&
         (params.lhs_storage_type == F8E5M2 ||
          params.lhs_storage_type == F8E4M3FN ||
