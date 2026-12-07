@@ -38,7 +38,10 @@
 #     wrote - {"kind": "test|build", "command": "...", "target": "...",
 #     "flags": [...]}. flags must NOT already include
 #     --strategy=TestRunner=remote,local or the rocm_rbe host-override
-#     flags - this script adds those itself, unconditionally.
+#     flags - this script adds those itself, unconditionally. If command is
+#     the bare "bazel" (as opposed to run_xla_ci_build.sh, which adds its
+#     own subcommand), this script also splices in "$kind" ("test" or
+#     "build") as bazel's subcommand itself.
 #   patch_file: the claude_fix.patch to validate - a plain `git diff`
 #     against the exact commit already checked out in the current working
 #     directory.
@@ -115,11 +118,46 @@ if [ "$KIND" = "test" ]; then
     REPEAT_FLAGS=(--runs_per_test=20 --test_arg=--gtest_repeat=50 --nocache_test_results)
 fi
 
+# "bazel" alone has no subcommand - unlike run_xla_ci_build.sh, which adds
+# its own "test"/"build" internally - so a bare `command: "bazel"` needs
+# $KIND spliced in right after it, or bazel rejects the whole invocation as
+# a usage error (exit 2), which run_once below would otherwise misread as
+# a genuine red.
+BAZEL_SUBCOMMAND=()
+if [ "$COMMAND" = "bazel" ]; then
+    BAZEL_SUBCOMMAND=("$KIND")
+fi
+
 echo "Validating proposed fix: ${COMMAND} ... -- ${TARGET} (kind=${KIND})" >&2
 
+# Only a real target failure counts as "red" - exit 3 for a test, exit 1
+# for a build (see `bazel help exit-codes`). Every other exit code (RBE
+# unavailable/timed out, OOM, a killed worker, docker exec itself failing,
+# a bazel usage error, ...) is an infrastructure problem, not a verdict on
+# the fix, and must not be read as "red"/"green" in either direction -
+# misreading one as green in Phase 3 (the revert-and-expect-red check)
+# would falsely "verify" a fix and open a PR on the strength of an
+# unrelated outage.
+EXPECTED_FAILURE_CODE=3
+if [ "$KIND" = "build" ]; then
+    EXPECTED_FAILURE_CODE=1
+fi
+
+# Exit status: 0 = green, $EXPECTED_FAILURE_CODE = genuine red, anything
+# else = infrastructure problem (caller should fail the job, not record a
+# validation outcome).
 run_once() {
-    docker exec rocmless-debug "$COMMAND" "${FLAGS[@]}" "${RBE_OVERRIDE[@]}" \
+    docker exec rocmless-debug "$COMMAND" "${BAZEL_SUBCOMMAND[@]}" "${FLAGS[@]}" "${RBE_OVERRIDE[@]}" \
         --strategy=TestRunner=remote,local "${REPEAT_FLAGS[@]}" -- "$TARGET"
+    local status=$?
+    if [ "$status" -eq 0 ]; then
+        return 0
+    elif [ "$status" -eq "$EXPECTED_FAILURE_CODE" ]; then
+        return 1
+    else
+        echo "Error: ${COMMAND} exited ${status} (expected 0 or ${EXPECTED_FAILURE_CODE}) - infrastructure problem, not a verdict on the fix" >&2
+        exit 1
+    fi
 }
 
 write_outcome() {

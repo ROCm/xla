@@ -43,7 +43,7 @@
 #   - "ci_failure": the issue carries the `rocm-infra-error` label, its
 #     body carries a `<!-- rocm-nightly-failure:SIGNATURE -->` marker
 #     (never the title - see collect_claude_debug_targets.sh for why: the
-#     title is free-form and debug-nightly-failure rewrites it once it has
+#     title is free-form and analyze-and-propose-fix rewrites it once it has
 #     a root cause), and a `- Failing job: <url>` line is present too -
 #     i.e. it's one of the nightly monitor's own per-failure issues. These
 #     get the full treatment: a specific commit to check out, a job/step
@@ -119,7 +119,7 @@ process_comment() {
     # issue that merely reuses the label) falls back to "general" rather
     # than half-applying the CI-failure protocol to something it doesn't
     # actually describe. Deliberately NOT based on the title - that's
-    # free-form (debug-nightly-failure rewrites it to something more
+    # free-form (analyze-and-propose-fix rewrites it to something more
     # descriptive once it has a root cause), so the signature is always
     # recovered from the body marker instead, same as
     # collect_claude_debug_targets.sh.

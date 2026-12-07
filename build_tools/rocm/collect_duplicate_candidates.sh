@@ -82,11 +82,12 @@ if [ "$NEW_FAILURE_COUNT" -eq 0 ]; then
 fi
 
 # Candidates: every OPEN rocm-infra-error issue that (a) isn't one of this
-# run's own new-failure issues and (b) has already been analyzed - Step 7b
-# of debug-nightly-failure only rewrites the title away from the generic
-# "Nightly CI Failure: ..." placeholder once it actually has a root cause,
-# so an unrewritten title cheaply means "nothing to compare against yet",
-# with no extra API call needed to find out.
+# run's own new-failure issues and (b) has already been analyzed -
+# analyze-and-propose-fix's Step 5b only computes a new title away from the
+# generic "Nightly CI Failure: ..." placeholder once it actually has a root
+# cause (post_analysis_report does the actual rewrite), so an unrewritten
+# title cheaply means "nothing to compare against yet", with no extra API
+# call needed to find out.
 OWN_ISSUE_NUMBERS=$(printf '%s' "$NEW_FAILURES" | jq -c '[.[].issue_number | tonumber]')
 
 ALL_OPEN=$(gh issue list --repo "$CI_REPO" --state open --label "$LABEL" --limit 1000 \
@@ -106,10 +107,11 @@ fi
 echo "Comparing ${NEW_FAILURE_COUNT} new failure(s) against ${CANDIDATE_COUNT} candidate issue(s)." >&2
 
 # Root-cause excerpt for a candidate issue: its own final-report comment -
-# the one with a "**Outcome:**" line (Step 7 of debug-nightly-failure always
-# includes one). Empty if somehow missing (label added by hand, mid-flight
-# analysis, etc.) - such a candidate is still listed, just with nothing to
-# compare, so the model can discount it on its own.
+# the one with a "**Outcome:**" line (analyze-and-propose-fix's Step 5
+# always includes one, posted by post_analysis_report). Empty if somehow
+# missing (label added by hand, mid-flight analysis, etc.) - such a
+# candidate is still listed, just with nothing to compare, so the model can
+# discount it on its own.
 root_cause_excerpt() {
     local ISSUE_NUMBER="$1"
     gh api --paginate "/repos/${CI_REPO}/issues/${ISSUE_NUMBER}/comments" \

@@ -19,10 +19,10 @@
 # shared tracking issue. The issue BODY is set once, at creation, to the
 # static detection text (job/step/links, including the
 # `<!-- rocm-nightly-failure:SIGNATURE -->` marker) and never touched again
-# - everything debug-nightly-failure adds later (triage, final report) is a
+# - everything analyze-and-propose-fix adds later (triage, final report) is a
 # plain new comment, not an edit to that body. A signature's issue is
 # always found again by that body marker, never by title - the title is
-# free-form and debug-nightly-failure rewrites it to something more
+# free-form and analyze-and-propose-fix rewrites it to something more
 # descriptive once it has a root cause, with no effect on this lookup.
 #
 # Two phases, every run:
@@ -128,7 +128,7 @@ issue_title() { echo "Nightly CI Failure: $1"; }
 
 # Prints "true"/"false" on stdout: whether any comment on the given issue
 # contains the given marker string. The debug marker lives in a comment
-# (debug-nightly-failure's final report), never in the issue body, so this
+# (analyze-and-propose-fix's final report), never in the issue body, so this
 # is the only place "already analyzed" can be determined from.
 issue_has_comment_marker() {
     local ISSUE_NUMBER="$1" MARKER="$2"
@@ -188,7 +188,7 @@ if [ -s "$FAILURES_FILE" ]; then
         STEP_NAME=$(printf '%s' "$FAILURE" | jq -r '.step_name')
         SIGNATURE="${JOB_NAME} / ${STEP_NAME}"
         # Identity lives in this marker, in the issue BODY, never the title -
-        # debug-nightly-failure is free to rewrite the title to something
+        # analyze-and-propose-fix is free to rewrite the title to something
         # more descriptive once it has a root cause, and this lookup (and
         # Phase 2's, below) still finds the right issue regardless of what
         # the title currently says.
@@ -268,7 +268,7 @@ for ISSUE_NUMBER in "${ISSUE_NUMBERS[@]}"; do
     BODY=$(printf '%s' "$OPEN_ISSUES" | jq -r --argjson n "$ISSUE_NUMBER" '.[] | select(.number == $n) | .body')
 
     # Recovered from the body marker, never the title - the title may have
-    # been rewritten (debug-nightly-failure does this once it has a root
+    # been rewritten (analyze-and-propose-fix does this once it has a root
     # cause) to something more descriptive than "Nightly CI Failure: ...",
     # with no fixed shape to strip a prefix from. Anything carrying the
     # label but no such marker in its body (pre-dating this convention, or

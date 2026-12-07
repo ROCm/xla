@@ -139,6 +139,18 @@ jobs:
         if: steps.already_handled.outputs.skip == 'true'
         run: echo "Already acted on - skipping this run."
 
+      # build-only-xla is a persistent self-hosted runner, not an ephemeral
+      # one - a previous run that errored/timed out before the Claude step
+      # finished writing its own outputs could leave stale
+      # /tmp/claude_outcome.txt, /tmp/claude_repro_command.json, etc.
+      # behind. Without this, "Upload result files" below (if-no-files-found:
+      # ignore) would silently re-upload that stale run's files under this
+      # run's artifact name, and a downstream job (post_analysis_report/
+      # validate_solution) would act on another issue's analysis entirely.
+      - name: Clean up stale /tmp/claude_* files from a previous run
+        if: steps.already_handled.outputs.skip != 'true'
+        run: rm -f /tmp/claude_*
+
       # This is the exact commit the failing job itself checked out -
       # covers both the scheduled nightly (openxla/xla@main-at-the-time)
       # and a pull_request_target-triggered run (the PR's own

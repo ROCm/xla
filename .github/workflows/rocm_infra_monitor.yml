@@ -516,8 +516,14 @@ jobs:
             --body-file /tmp/claude_report_comment.txt
 
           if [ -s /tmp/claude_issue_title.txt ]; then
+            # Truncate to GitHub's 256-char issue title limit (the model
+            # never checks this itself) and don't let a retitle failure
+            # fail this entry's job - one bad title must not block
+            # validate_solution/apply_auto_verified_patch for every other
+            # entry in the matrix.
             gh issue edit "${{ matrix.issue_number }}" --repo ROCm/xla \
-              --title "$(cat /tmp/claude_issue_title.txt)"
+              --title "$(cut -c1-256 /tmp/claude_issue_title.txt)" \
+              || echo "Warning: could not retitle issue #${{ matrix.issue_number }}" >&2
           fi
 
   validate_solution:
@@ -539,7 +545,14 @@ jobs:
     # eligibility from the downloaded artifact below (same reason
     # apply_auto_verified_patch's own comment documents: a matrixed
     # `uses:`/reusable job's per-entry outputs can't be read downstream).
-    if: ${{ !cancelled() && needs.post_analysis_report.result == 'success' && needs.classify.outputs.analyzable_failures != '[]' }}
+    # Deliberately does NOT check needs.post_analysis_report.result (or
+    # needs.analyze.result) == 'success': those are themselves matrix jobs,
+    # so one unrelated entry failing (e.g. an over-long issue title making
+    # `gh issue edit` fail) would flip the *whole* job's result to
+    # 'failure' and skip validate_solution for every entry, not just the
+    # bad one. !cancelled() plus classify's own output is enough; per-entry
+    # eligibility comes from the downloaded artifact below.
+    if: ${{ !cancelled() && needs.classify.outputs.analyzable_failures != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -698,8 +711,16 @@ jobs:
     name: "Create PR: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
     needs: [check_duplicates, validate_solution]
     # See `analyze`'s own `if:` above for why this checks .result
-    # explicitly.
-    if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
+    # explicitly. `!cancelled()` is required here too, and not just
+    # decoration: without a status-check function present, GitHub
+    # implicitly ANDs success() over the *entire* needs: list, including
+    # validate_solution - itself a matrix job, so one unrelated entry
+    # failing there (a malformed claude_repro_command.json, say) would
+    # silently skip PR creation for every other, already-verified entry.
+    # claude_apply_patch.yml's own `apply` job already tolerates a missing
+    # artifact per entry, which is what makes dropping that implicit gate
+    # safe.
+    if: ${{ !cancelled() && needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]' }}
     # Needs to push a branch and open a draft PR, unlike `monitor`/`analyze`
     # (read-mostly, aside from issue/label edits) - scoped here, not at
     # the workflow level.

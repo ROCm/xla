@@ -79,6 +79,11 @@ if ! printf '%s' "$RAW_RESULTS" | jq -e 'type == "array"' >/dev/null 2>&1; then
     printf '%s\n' "$RAW_RESULTS" >&2
     RAW_RESULTS='[]'
 fi
+# Drop any non-object element (e.g. a stray string) before indexing
+# .signature/.category below - under `set -e`, a single malformed element
+# would otherwise make that jq call itself fail and abort this whole
+# script, defaulting nothing instead of just that one bad element.
+RAW_RESULTS=$(printf '%s' "$RAW_RESULTS" | jq -c '[.[] | select(type == "object")]')
 
 VALID_CATEGORIES='["nightly-build-failure","nightly-test-failure","nightly-config-failure","nightly-infra-failure"]'
 
