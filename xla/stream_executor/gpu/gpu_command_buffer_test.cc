@@ -17,6 +17,8 @@ limitations under the License.
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -27,6 +29,7 @@ limitations under the License.
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/numbers.h"
 #include "absl/types/span.h"
 #include "xla/service/platform_util.h"
 #include "xla/stream_executor/command_buffer.h"
@@ -54,6 +57,22 @@ static Platform* GpuPlatform() {
   auto name = absl::AsciiStrToUpper(
       xla::PlatformUtil::CanonicalPlatformName("gpu").value());
   return PlatformManager::PlatformWithName(name).value();
+}
+
+// Returns `step` multiplied by the XLA_TEST_SWEEP_STEP_MULTIPLIER environment
+// variable, or `step` unchanged if the variable is unset, not a positive
+// integer, or would overflow. The sanitizer configs in
+// build_tools/rocm/rocm_xla.bazelrc set it to thin out data-only sweeps such
+// as ConditionalMultipleCaseTest, which add runtime without adding sanitizer
+// coverage.
+static int SweepStep(int step) {
+  const char* env = std::getenv("XLA_TEST_SWEEP_STEP_MULTIPLIER");
+  int multiplier = 1;
+  if (env == nullptr || !absl::SimpleAtoi(env, &multiplier) ||
+      multiplier < 1 || multiplier > std::numeric_limits<int>::max() / step) {
+    return step;
+  }
+  return step * multiplier;
 }
 
 static constexpr auto nested = CommandBuffer::Mode::kNested;    // NOLINT
@@ -649,7 +668,7 @@ TEST_P(GpuCommandBufferCaseTest, ConditionalMultiCase) {
 }
 
 INSTANTIATE_TEST_SUITE_P(ConditionalMultipleCaseTest, GpuCommandBufferCaseTest,
-                         testing::Range(1, 32),
+                         testing::Range(1, 32, SweepStep(1)),
                          testing::PrintToStringParamName());
 
 TEST_F(GpuCommandBufferTest, ConditionalCase) {

@@ -3312,6 +3312,7 @@ xla_test(
         "//xla/hlo/builder:xla_builder",
         "//xla/tsl/platform:test",
         "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest",
         "@tsl//tsl/platform:ml_dtypes",
     ],
@@ -3945,6 +3946,7 @@ xla_test(
         "//xla:reference_util",
         "//xla/hlo/transforms/expanders:triangular_solve_expander",
         "//xla/tsl/platform:test",
+        "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest",
     ],
 )

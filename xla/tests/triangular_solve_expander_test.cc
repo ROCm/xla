@@ -18,10 +18,13 @@ limitations under the License.
 #include <gmock/gmock.h>
 
 #include <cstdint>
+#include <cstdlib>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
 
+#include "absl/strings/numbers.h"
 #include "xla/array2d.h"
 #include "xla/error_spec.h"
 #include "xla/literal.h"
@@ -33,6 +36,21 @@ limitations under the License.
 
 namespace xla {
 namespace {
+
+// Returns `step` multiplied by the XLA_TEST_SWEEP_STEP_MULTIPLIER environment
+// variable, or `step` unchanged if the variable is unset, not a positive
+// integer, or would overflow. The sanitizer configs in
+// build_tools/rocm/rocm_xla.bazelrc set it to thin out the block-size sweep
+// below, which adds runtime without adding sanitizer coverage.
+int SweepStep(int step) {
+  const char* env = std::getenv("XLA_TEST_SWEEP_STEP_MULTIPLIER");
+  int multiplier = 1;
+  if (env == nullptr || !absl::SimpleAtoi(env, &multiplier) ||
+      multiplier < 1 || multiplier > std::numeric_limits<int>::max() / step) {
+    return step;
+  }
+  return step * multiplier;
+}
 
 class TriangularExpanderTest : public HloTestBase,
                                public ::testing::WithParamInterface<int32_t> {};
@@ -107,7 +125,7 @@ TEST_P(TriangularExpanderTest, TestBlockSize) {
 // - full 1-256 range test takes too long to run
 
 INSTANTIATE_TEST_CASE_P(TriangularExpanderTestInstances, TriangularExpanderTest,
-                        ::testing::Range(2, 256, 7));
+                        ::testing::Range(2, 256, SweepStep(7)));
 
 }  // namespace
 }  // namespace xla

@@ -16,12 +16,15 @@ limitations under the License.
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/strings/numbers.h"
 #include "tsl/platform/ml_dtypes.h"
 #include "xla/error_spec.h"
 #include "xla/hlo/builder/xla_builder.h"
@@ -36,6 +39,21 @@ limitations under the License.
 
 namespace xla {
 namespace {
+
+// Returns `step` multiplied by the XLA_TEST_SWEEP_STEP_MULTIPLIER environment
+// variable, or `step` unchanged if the variable is unset, not a positive
+// integer, or would overflow. The sanitizer configs in
+// build_tools/rocm/rocm_xla.bazelrc set it to thin out the data-only sweeps
+// below, which add runtime without adding sanitizer coverage.
+int SweepStep(int step) {
+  const char* env = std::getenv("XLA_TEST_SWEEP_STEP_MULTIPLIER");
+  int multiplier = 1;
+  if (env == nullptr || !absl::SimpleAtoi(env, &multiplier) ||
+      multiplier < 1 || multiplier > std::numeric_limits<int>::max() / step) {
+    return step;
+  }
+  return step * multiplier;
+}
 
 using IotaTest = HloInterpreterReferenceMixin<HloTestBase>;
 
@@ -116,7 +134,7 @@ INSTANTIATE_TEST_CASE_P(
     ::testing::Combine(::testing::Values(F8E4M3FN, F8E5M2, U32, S32, F32, BF16),
                        ::testing::Range(/*start=*/10,
                                         /*end=*/10001,
-                                        /*step=*/20)));
+                                        /*step=*/SweepStep(20))));
 
 class IotaR2Test : public ClientLibraryTestRunnerMixin<
                        HloInterpreterReferenceMixin<HloTestBase>>,
@@ -149,7 +167,7 @@ INSTANTIATE_TEST_CASE_P(
     ::testing::Combine(::testing::Values(F8E4M3FN, F8E5M2, U32, S32, F32, BF16),
                        ::testing::Range(/*start=*/10,
                                         /*end=*/1001,
-                                        /*step=*/20),
+                                        /*step=*/SweepStep(20)),
                        ::testing::Values(0, 1)));
 
 class IotaR3Test : public ClientLibraryTestRunnerMixin<
@@ -183,7 +201,7 @@ INSTANTIATE_TEST_CASE_P(
     ::testing::Combine(::testing::Values(F8E4M3FN, F8E5M2, U32, S32, F32, BF16),
                        ::testing::Range(/*start=*/10,
                                         /*end=*/1001,
-                                        /*step=*/20),
+                                        /*step=*/SweepStep(20)),
                        ::testing::Values(0, 1, 2)));
 
 }  // namespace
