@@ -30,6 +30,7 @@ limitations under the License.
 #include "xla/tests/client_library_test_runner_mixin.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
 #include "xla/tests/hlo_pjrt_test_base.h"
+#include "xla/tests/test_sweep_step.h"
 #include "xla/tsl/platform/test.h"
 #include "xla/types.h"
 #include "xla/xla_data.pb.h"
@@ -116,7 +117,7 @@ INSTANTIATE_TEST_CASE_P(
     ::testing::Combine(::testing::Values(F8E4M3FN, F8E5M2, U32, S32, F32, BF16),
                        ::testing::Range(/*start=*/10,
                                         /*end=*/10001,
-                                        /*step=*/20)));
+                                        /*step=*/test::SweepStep(20))));
 
 class IotaR2Test : public ClientLibraryTestRunnerMixin<
                        HloInterpreterReferenceMixin<HloTestBase>>,
@@ -149,7 +150,7 @@ INSTANTIATE_TEST_CASE_P(
     ::testing::Combine(::testing::Values(F8E4M3FN, F8E5M2, U32, S32, F32, BF16),
                        ::testing::Range(/*start=*/10,
                                         /*end=*/1001,
-                                        /*step=*/20),
+                                        /*step=*/test::SweepStep(20)),
                        ::testing::Values(0, 1)));
 
 class IotaR3Test : public ClientLibraryTestRunnerMixin<
@@ -183,7 +184,7 @@ INSTANTIATE_TEST_CASE_P(
     ::testing::Combine(::testing::Values(F8E4M3FN, F8E5M2, U32, S32, F32, BF16),
                        ::testing::Range(/*start=*/10,
                                         /*end=*/1001,
-                                        /*step=*/20),
+                                        /*step=*/test::SweepStep(20)),
                        ::testing::Values(0, 1, 2)));
 
 }  // namespace
