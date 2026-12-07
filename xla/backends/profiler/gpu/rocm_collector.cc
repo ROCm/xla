@@ -160,6 +160,8 @@ uint64_t PeakMemoryBandwidth(const rocprofiler_agent_v0_t& agent,
       "%04x:%02x:%02x.%x", pci.domain, pci.bus, pci.device, pci.function);
   return static_cast<uint64_t>(stream_executor::gpu::GetRocmMemoryBandwidth(
       pci_bus_id,
+      // rocprofiler-sdk names a GPU agent by its arch, e.g. "gfx950", without
+      // the target features that GetRocmMemoryBandwidth does not use.
       stream_executor::RocmComputeCapability(
           std::string(absl::NullSafeStringView(agent.name))),
       bus_width_bits, int64_t{clock_mhz} * 1000));

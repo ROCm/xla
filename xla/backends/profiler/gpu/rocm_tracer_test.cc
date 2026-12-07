@@ -212,6 +212,12 @@ TEST(RocmTracerTest, MemoryBandwidthMatchesDeviceDescription) {
         props.memoryBusWidth, props.memoryClockRate);
   };
 
+  // The profiler's arch is the agent's name. SMI's peak does not depend on the
+  // arch, so compare it with HIP's directly.
+  EXPECT_EQ(
+      stream_executor::RocmComputeCapability(agents[0].name).gfx_version(),
+      stream_executor::RocmComputeCapability(props.gcnArchName).gfx_version());
+
   rocprofiler_agent_v0_t agent = agents[0];
   EXPECT_THAT(
       ProfilerMemoryBandwidth(agent),
