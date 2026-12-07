@@ -466,17 +466,22 @@ The XLA worktrees share this clone's objects. To hide the generated
 It generates a throwaway Bazel package per model in `<xla>/_hlo_eval_rbe/` with
 one `sh_test` per leaf (depending on `hlo_runner_main` and the leaf's modules)
 and runs all of them in one uncached `bazel test`, so they run concurrently as
-pool capacity allows. The ROCm tarball, RBE container image, GPU target and
-single-GPU pool are the ones the checkout's ROCm CI pins in
-`.github/workflows/rocm_ci.yml`; the tarball falls back to the `rocm_redist.bzl`
-default. The build also gets the action envs CI adds, so it hits CI's remote
+pool capacity allows. ROCm is set as `dev_tools/run_test.sh` sets it: the
+checkout's `rocm_redist.bzl` default tarball, `gfx950`, and
+`rocm_configure.bzl`'s default RBE image and pools. On older branches whose
+`.github/workflows/rocm_ci.yml` pins another tarball or image, pass the pins
+after `--` (`--repo_env=ROCM_DISTRO_URL=... --repo_env=ROCM_DISTRO_HASH=...`,
+`--repo_env=TF_ROCM_RBE_DOCKER_IMAGE=...`). The build also gets the action envs CI adds, so it hits CI's remote
 cache: the `DOCKER_CACHEBUSTER`s from CI's image (update them from a nightly's
 `xla-bep-*` artifact if the image changes) and the `XLA_FLAGS` of the
 checkout's `run_xla_ci_build.sh`. The test itself sees only your `XLA_FLAGS`.
-Runs with the same ROCm tarball share one Bazel output base, even from
-different checkouts, so the script allows one run at a time per output base and
-per XLA checkout and refuses a second one. To run in parallel, use another
-checkout and set `XLA_OUTPUT_BASE`.
+The build uses the checkout's default Bazel output base, the same one
+`dev_tools/run_test.sh` uses, so the script allows one run at a time per XLA
+checkout and refuses a second one. For an A/B, run both arms in one checkout
+and switch commits (`git checkout --detach`) between runs; only what differs is
+rebuilt. Both scripts pass the same ROCm settings, so switching between them
+does not rerun the ROCm repository rule; a `--repo_env` ROCm override does, in
+that run and the next one without it.
 
 Results go to `hlo_eval_results/<xla commit>-<models>-<timestamp>/` in the
 current directory: `run_info.txt` (XLA checkout and commit, ROCm tarball,
@@ -493,10 +498,8 @@ about a quarter of the samples are disturbed, before the median moves.
 |---|---|---|
 | `REPEATS`, `STAT` | `20`, `median` | Executions per module (the first is the warmup) and the CSV statistic. |
 | `NOISY_PCT`, `RETRY_NOISY` | `2`, `1` | Noise threshold (% of median) and reruns of noisy leaves. |
-| `MAX_GPUS`, `MULTI_GPU_POOL` | `1`, `linux_x64_multi4` | Leaves needing more GPUs are skipped; 2+ GPU leaves use that pool (unverified). |
-| `ROCM_DISTRO_URL`, `ROCM_DISTRO_HASH` | from the checkout | Hermetic ROCm tarball and sha256 (set both); `file://` works. |
-| `ROCM_DOCKER_IMAGE`, `ROCM_GPU_TARGET` | from the checkout | RBE container image and offload arch. |
-| `XLA_OUTPUT_BASE` | `~/.cache/bazel/xla-rocm-<hash>` | One output base per tarball; set it if `$HOME` is on NFS. |
+| `MAX_GPUS` | `1` | Leaves needing more GPUs are skipped; 2+ GPU leaves use the `linux_x64_multi4` pool (unverified). |
+| `XLA_OUTPUT_BASE` | the checkout's default | Bazel output base; set it if `$HOME` is on NFS. |
 | `XLA_DIR` | `.` | Same as `--xla <dir>`. |
 | `RESULTS_DIR`, `RBE` | see above, `rocm_rbe_dev` | Results directory and RBE config. |
 | `CMD_BUFFER`, `ARG_MODE`, `SETTLE_SEC`, `XLA_FLAGS` | `run_hlo_eval.sh`'s | Forwarded when set. |

@@ -1,6 +1,6 @@
 ---
 name: bisect-xla
-description: Find the XLA commit that broke a unit test or regressed performance. Covers unit-test bisects with `git bisect run bazel test` and performance bisects with the bisect_run.sh helper. Use when asked which commit broke a test, caused a crash, or made a model/HLO module slower, or when asked to run or set up a git bisect in XLA.
+description: Find the XLA commit that broke a unit test or regressed performance. Covers unit-test bisects with `git bisect run` over dev_tools/run_test.sh and performance bisects with the bisect_run.sh helper. Use when asked which commit broke a test, caused a crash, or made a model/HLO module slower, or when asked to run or set up a git bisect in XLA.
 argument-hint: [ut|perf] [test-target-or-module] [good-rev] [bad-rev]
 ---
 
@@ -10,7 +10,7 @@ Two flows. Pick by symptom, not by habit:
 
 | Symptom | Flow | Verdict comes from |
 |---|---|---|
-| Test fails, crashes, hangs, CHECK-fails | **UT** | `bazel test` exit code |
+| Test fails, crashes, hangs, CHECK-fails | **UT** | `run_test.sh` (`bazel test`) exit code |
 | Model/HLO module got slower (or faster) | **perf** | `bisect_run.sh` runtime vs threshold |
 | An HLO module crashes or emits a given error | **perf** | `bisect_run.sh --mode status` / `--mode grep --pattern <re>` |
 
@@ -19,6 +19,9 @@ that estimate out loud before starting — if each build is 20 minutes, the user
 committing to three hours and may prefer a narrower range.
 
 ## Locate the pieces first
+
+First, read the [bazel-hygiene](../bazel-hygiene/SKILL.md) skill: a bisect reuses one
+tree and one output base for every step; check disk and the `--config`s first.
 
 Nothing below assumes a fixed layout. Resolve these once, then use the variables:
 
@@ -30,6 +33,9 @@ Nothing below assumes a fixed layout. Resolve these once, then use the variables
   an XLA checkout — `git -C <dir> rev-parse --show-toplevel` and an `xla/`
   directory. A git worktree is fine; `git worktree list` enumerates them from
   inside any checkout of the same repo.
+- **`$S`** — `dev_tools/run_test.sh` of this repo, by absolute path (resolve
+  it from this repo's root): the UT flow runs every step through it, so each
+  revision gets CI's command line (see [run-xla-tests](../run-xla-tests/SKILL.md)).
 - **`$MODULES`** — the HLO/StableHLO corpus, `perf_tools/hlo_eval_tools` in this
   repo, laid out as `<family>/<model>/<inference|training>/<N>gpu/module_*.mlirbc`.
 - **`$BISECT_RUN`** — the perf driver, `$MODULES/bisect_run.sh`, documented in
@@ -38,12 +44,13 @@ Nothing below assumes a fixed layout. Resolve these once, then use the variables
   it), never by a relative hop from wherever you happen to be. It locates the
   tree it bisects from the working directory or `--repo-dir`, so it does not
   care where it is stored.
-- **`$DISK_CACHE`** — the bazel disk cache the target tree already builds with
+- **`$DISK_CACHE`** (perf flow) — the bazel disk cache the target tree already builds with
   (`$BAZEL_DISK_CACHE`, or recover it from that tree's build history). Reusing it
   is what keeps a bisect to minutes per step instead of hours.
 
 Derive, never hardcode: `GFX=$(rocminfo | grep -om1 'gfx[0-9a-f]*')` for the GPU
-target, `$(bazel info output_base)` for anything under the output base.
+target of a perf bisect, and `dev_tools/bazel_output_bases.sh list --no-size` (by workspace) for
+the output base; `bazel info output_base` can start a second server.
 
 ## Before `git bisect start`
 
@@ -54,13 +61,15 @@ target, `$(bazel info output_base)` for anything under the output base.
    history is linear copybara imports with no merges, so there is a clean line
    to walk. (Only pre-2023 TF-era history has merges; `git bisect start
    --first-parent` handles it.)
-3. **Do one manual build at HEAD with the exact flags the bisect will use, and
-   confirm it is a cache hit.** This is the single most common way to waste an
-   afternoon: if the ROCm source does not match how that tree's `bazel-bin` was
-   last built, the first revision re-fetches `local_config_rocm` and rebuilds
-   everything ROCm-dependent.
+3. **Do one run at `<bad-rev>` with the exact command the bisect will use**
+   and check it fails the way the report says. UT: `"$S" <args>` from
+   `$BISECT_TREE`. Perf: the build below. This is the single most common way
+   to waste an afternoon: if the ROCm source does not match how that tree's
+   `bazel-bin` was last built, the first revision re-fetches
+   `local_config_rocm` and rebuilds everything ROCm-dependent.
 
-A build line of the usual shape:
+The perf flow's `bisect_run.sh` still builds with its own flags; a build line of
+the usual shape:
 
 ```bash
 bazel build --config=rocm_clang_hermetic \
@@ -71,9 +80,9 @@ bazel build --config=rocm_clang_hermetic \
 
 Add `--repo_env=ROCM_PATH= --repo_env=ROCM_DISTRO_URL=<tarball>
 --repo_env=ROCM_DISTRO_HASH=no_hash` if the tree builds against a hermetic
-distro rather than a local ROCm install (`cat "$(bazel info
-output_base)"/external/*local_config_rocm/rocm/rocm_dist/.info/version` shows
-which it holds). Recover the rest of the flags from that tree's shell history or
+distro rather than a local ROCm install (`cat <output
+base>/external/*local_config_rocm/rocm/rocm_dist/.info/version` shows which it
+holds). Recover the rest of the flags from that tree's shell history or
 helper scripts rather than inventing them, and if a team remote cache is in
 play, check it is reachable before passing `--remote_cache` — an unreachable one
 fails every build, so every revision looks "bad".
@@ -107,28 +116,35 @@ to resume). Never start a second bisect in the same tree while one is live.
 
 ## Flow 1 — unit test
 
-Start with the one-liner. No script needed:
+Every step goes through `$S`, on RBE unless the user asked for local, so each
+revision gets the command line CI uses for that checkout: its
+`run_xla_ci_build.sh`, ROCm settings and cache keys. The ROCm tarball is each
+revision's `rocm_redist.bzl` default, so it moves with the range; to hold it
+fixed, pass `--repo_env=ROCM_DISTRO_URL=<url> --repo_env=ROCM_DISTRO_HASH=<sha>`
+to every step. Start with the one-liner:
 
 ```bash
 cd "$BISECT_TREE"
 git bisect start <bad-rev> <good-rev>
-git bisect run bazel test --config=rocm_clang_hermetic \
-    --repo_env=TF_ROCM_AMDGPU_TARGETS="$GFX" --dynamic_mode=off \
-    --disk_cache="$DISK_CACHE" --test_output=errors \
-    //xla/service/gpu:some_test
+git bisect run "$S" --config=rocm_rbe_internal //xla/service/gpu:some_test \
+    --test_filter=SuiteName.TestName
 ```
 
-This is correct **only if every revision in the range builds and the test target
-exists throughout**. Otherwise you must map bazel's exit codes, because
-`git bisect` calls everything non-zero "bad":
+`$S` exits with bazel's code. The one-liner is correct **only if every revision
+in the range builds and the test target exists throughout**. Otherwise map the
+codes, because `git bisect` calls everything non-zero "bad":
 
-| bazel rc | meaning | bisect should |
+| `$S` rc | meaning | bisect should |
 |---|---|---|
 | 0 | passed | good (0) |
 | 3 | test failed, build fine | **bad** (1) |
+| 2 | bad command line (an undefined `--config` at an old revision), or another run holds the checkout | **abort** (128): fix it or narrow the range |
 | 1 | build / analysis error | **skip** (125) |
-| 4 | no such test target | **skip** (125) — the test was added mid-range |
+| 4 | no such test target, or none left after the tag filters | **skip** (125) — the test was added mid-range |
 | other | interrupted, internal | skip (125) |
+
+Exit 4 at *every* revision means the target is filtered out: `run_test.sh`
+drops tests tagged `flaky` and the ones ROCm never runs.
 
 When the range contains build breaks or the test was added partway, write this
 wrapper to a scratch dir **outside** the repo (`$CLAUDE_JOB_DIR/tmp` if set, else
@@ -136,11 +152,13 @@ wrapper to a scratch dir **outside** the repo (`$CLAUDE_JOB_DIR/tmp` if set, els
 
 ```bash
 #!/usr/bin/env bash
-# bisect_ut.sh <bazel-test-args...>  -- maps bazel exit codes to git-bisect ones.
-bazel test "$@"; rc=$?
+# bisect_ut.sh <run_test.sh args...>  -- maps its exit codes to git-bisect ones.
+S=/abs/path/to/dev_tools/run_test.sh
+"$S" "$@"; rc=$?
 case $rc in
   0) exit 0 ;;    # passed  -> good
   3) exit 1 ;;    # failed  -> bad
+  2) exit 128 ;;  # command line or lock -> abort
   *) exit 125 ;;  # unbuildable / missing target -> skip
 esac
 ```

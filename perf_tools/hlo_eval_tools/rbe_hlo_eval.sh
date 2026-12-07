@@ -20,9 +20,9 @@ case "${1:-}" in
   --xla) [ "$#" -ge 2 ] || die "$USAGE"; XLA=$2; shift 2 ;;
   --xla=*) XLA=${1#*=}; shift ;;
 esac
-# One run at a time per XLA checkout (it holds _hlo_eval_rbe/ and bazel-testlogs)
-# and per output base (below). The locks are fds 9 and 8, closed for bazel so
-# its server, which outlives the run, does not inherit them.
+# One run at a time per XLA checkout (it holds _hlo_eval_rbe/, bazel-testlogs
+# and the output base). The lock is fd 9, closed for bazel so its server, which
+# outlives the run, does not inherit it.
 lock_checkout() {
   mkdir -p "$1/_hlo_eval_rbe"; exec 9>"$1/_hlo_eval_rbe/.lock"
   flock -n 9 || die "another run is using the XLA checkout $1"
@@ -52,38 +52,13 @@ XLA_SHA=$(git -C "$XLA_DIR" rev-parse --short=10 HEAD 2>/dev/null || echo nogit)
 git -C "$XLA_DIR" diff --quiet HEAD 2>/dev/null || XLA_SHA+=-dirty
 REPEATS=${REPEATS:-20} STAT=${STAT:-median} MAX_GPUS=${MAX_GPUS:-1}
 NOISY_PCT=${NOISY_PCT:-2} RETRY_NOISY=${RETRY_NOISY:-1}
-MULTI_GPU_POOL=${MULTI_GPU_POOL:-linux_x64_multi4}
-
-# Defaults come from the XLA checkout: what its ROCm CI pins in rocm_ci.yml,
-# and for the tarball the rocm_redist.bzl entry the build itself falls back to.
-CI_YML=$XLA_DIR/.github/workflows/rocm_ci.yml
-ci_env() { sed -n "s/^  $1: *[\"']\{0,1\}\([^\"' #]*\).*/\1/p" "$CI_YML" 2>/dev/null | head -1 || true; }
-redist() {
-  local v
-  v=$(sed -n 's/^_DEFAULT_ROCM_DISTRO_VERSION *= *"\(.*\)".*/\1/p' \
-    "$XLA_DIR/third_party/gpus/rocm_configure.bzl" 2>/dev/null || true)
-  [ -n "$v" ] && sed -n "/\"$v\"/,\$s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" \
-    "$XLA_DIR/third_party/gpus/rocm/rocm_redist.bzl" | head -1 || true
-}
-if [ -n "${ROCM_DISTRO_URL:-}${ROCM_DISTRO_HASH:-}" ]; then
-  [ -n "${ROCM_DISTRO_URL:-}" ] && [ -n "${ROCM_DISTRO_HASH:-}" ] ||
-    die "set both ROCM_DISTRO_URL and ROCM_DISTRO_HASH"
-  DISTRO_URL=$ROCM_DISTRO_URL DISTRO_HASH=$ROCM_DISTRO_HASH
-else
-  DISTRO_URL=$(ci_env ROCM_DISTRO_URL) DISTRO_HASH=$(ci_env ROCM_DISTRO_HASH)
-  [ -n "$DISTRO_URL" ] || DISTRO_URL=$(redist url) DISTRO_HASH=$(redist sha256)
-fi
-DOCKER_IMAGE=${ROCM_DOCKER_IMAGE:-$(sed -n 's/.*docker-image=\([^"]*\)".*/\1/p' "$CI_YML" 2>/dev/null | head -1 || true)}
-GPU_TARGET=${ROCM_GPU_TARGET:-$(ci_env ROCM_AMD_GPU_TARGETS)}
-GPU_POOL=$(ci_env ROCM_SINGLE_GPU_RBE_POOL)
-for v in DISTRO_URL DISTRO_HASH DOCKER_IMAGE GPU_TARGET GPU_POOL; do
-  [ -n "${!v}" ] || die "$v not found in $CI_YML (or rocm_redist.bzl)"
-done
-OB_TAG=$(printf '%s\n%s' "$DISTRO_URL" "$DISTRO_HASH" | sha256sum | cut -c1-12)
-OUTPUT_BASE=${XLA_OUTPUT_BASE:-$HOME/.cache/bazel/xla-rocm-$OB_TAG}
-# Every run with the same tarball shares this output base, whatever the checkout.
-mkdir -p "$(dirname "$OUTPUT_BASE")"; exec 8>"$OUTPUT_BASE.lock"
-flock -n 8 || die "another run is using $OUTPUT_BASE (same ROCm tarball); wait for it or set XLA_OUTPUT_BASE"
+# ROCm as run_test.sh sets it (tarball: the checkout's rocm_redist.bzl
+# default), so both keep local_config_rocm as is in their shared output base.
+ROCM_ENV=(--repo_env=ROCM_PATH= --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
+          --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multi4)
+# The checkout's default output base, shared with run_test.sh.
+STARTUP=()
+[ -z "${XLA_OUTPUT_BASE:-}" ] || STARTUP+=(--output_base="$XLA_OUTPUT_BASE")
 
 [ "$#" -ge 1 ] || die "$USAGE"
 MODELS=$1; shift
@@ -174,11 +149,13 @@ for v in CMD_BUFFER ARG_MODE SETTLE_SEC REQUIRE_PARTITION; do
 done
 RESULTS_DIR=$(realpath -m "${RESULTS_DIR:-hlo_eval_results/$XLA_SHA-${MODELS//,/+}-$(date +%Y%m%d-%H%M%S)}")
 mkdir -p "$RESULTS_DIR"
+DISTRO_URL="rocm_redist.bzl default"
+for a in "$@"; do case "$a" in --repo_env=ROCM_DISTRO_URL=*) DISTRO_URL=${a#*_URL=} ;; esac; done
 printf '%s\n' "xla: $XLA_DIR @ $XLA_SHA ($(git -C "$XLA_DIR" log -1 --format='%cd %s' --date=short 2>/dev/null || true))" \
-  "rocm: $DISTRO_URL $DISTRO_HASH" "image: $DOCKER_IMAGE" "models: $MODELS ${LEAVES[*]}" \
+  "rocm: $DISTRO_URL" "models: $MODELS ${LEAVES[*]}" \
   "repeats: $REPEATS stat: $STAT max_gpus: $MAX_GPUS bazel args: $*" > "$RESULTS_DIR/run_info.txt"
 printf 'rbe_hlo_eval.sh: %s leaves (%s skipped: no modules or > MAX_GPUS=%s GPUs), repeats=%s, stat=%s\n  xla %s @ %s\n  distro %s\n  output_base %s\n' \
-  "${#TARGETS[@]}" "$skipped" "$MAX_GPUS" "$REPEATS" "$STAT" "$XLA_DIR" "$XLA_SHA" "$DISTRO_URL" "$OUTPUT_BASE" >&2
+  "${#TARGETS[@]}" "$skipped" "$MAX_GPUS" "$REPEATS" "$STAT" "$XLA_DIR" "$XLA_SHA" "$DISTRO_URL" "${XLA_OUTPUT_BASE:-checkout default}" >&2
 
 cd "$XLA_DIR"
 # Action envs CI adds and this script would not: the cache busters from the
@@ -191,20 +168,15 @@ CI_XLA_FLAGS=$(sed -n 's/.*--action_env=XLA_FLAGS="\([^"]*\)".*/\1/p' \
   build_tools/rocm/run_xla_ci_build.sh | head -1)
 [ -z "$CI_XLA_FLAGS" ] || CI_ACTION_ENV+=(--action_env=XLA_FLAGS="$CI_XLA_FLAGS")
 run_bazel() {
-  bazel --output_base="$OUTPUT_BASE" --bazelrc=build_tools/rocm/rocm_xla_ci.bazelrc test \
+  # The same startup options as run_test.sh, so both use one server.
+  bazel "${STARTUP[@]}" --bazelrc="$PWD/build_tools/rocm/rocm_xla_ci.bazelrc" test \
     --config=rocm_ci_hermetic --config=ci_single_gpu --config="${RBE:-rocm_rbe_dev}" \
     --keep_going --test_output=errors --color=yes \
     --sandbox_add_mount_pair=/dev/null:/etc/ld.so.cache \
     --remote_download_minimal --remote_download_regex='.*/testlogs/_hlo_eval_rbe/.*' \
     --nozip_undeclared_test_outputs --nocache_test_results --test_sharding_strategy=disabled \
     "${TEST_ENV[@]}" \
-    --repo_env=ROCM_PATH= --repo_env=ROCM_DISTRO_URL="$DISTRO_URL" \
-    --repo_env=ROCM_DISTRO_HASH="$DISTRO_HASH" \
-    --repo_env=TF_ROCM_RBE_DOCKER_IMAGE="$DOCKER_IMAGE" \
-    --repo_env=TF_ROCM_AMDGPU_TARGETS="$GPU_TARGET" \
-    --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL="$GPU_POOL" \
-    --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL="$MULTI_GPU_POOL" \
-    "${CI_ACTION_ENV[@]}" "$@" "${TARGETS_TO_RUN[@]}" 8>&- 9>&-
+    "${ROCM_ENV[@]}" "${CI_ACTION_ENV[@]}" "$@" "${TARGETS_TO_RUN[@]}" 9>&-
 }
 # Copy the targets' test logs to $RESULTS_DIR/<model>/<leaf>/attempts/<round>/.
 # Only logs written by this round count: Bazel keeps the previous run's logs of

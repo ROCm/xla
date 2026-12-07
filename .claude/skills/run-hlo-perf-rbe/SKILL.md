@@ -13,6 +13,10 @@ directory, then `../../../perf_tools/hlo_eval_tools`). Call that `$T`. Its
 
 ## Before running
 
+- First read the [bazel-hygiene](../bazel-hygiene/SKILL.md) skill: an A/B
+  runs in one checkout, switching commits between arms (ask the user before
+  reusing one you did not create); check disk; stop servers and report the
+  output bases at the end.
 - Pick the XLA revision to measure with `--xla`: a ref (`--xla rocm/main`,
   a branch or SHA) is checked out detached into `worktrees/<ref>` of the
   xla-dev-infra repo and reused; a directory (`--xla ~/xla`) is used as is.
@@ -35,18 +39,19 @@ $T/rbe_hlo_eval.sh --xla <ref> sdxl,vit inference/1gpu -- --jobs=200
 - Models are bare names (`sdxl`, `llama3_8b`) or `all`; leaves are
   `inference/1gpu`, `training`, ... Only 1-GPU leaves run unless `MAX_GPUS=4`
   (multi-GPU pool unverified).
-- The ROCm tarball defaults to what the checkout's `rocm_ci.yml` pins. When
-  comparing runs, every run must use the same tarball: pass
-  `ROCM_DISTRO_URL` and `ROCM_DISTRO_HASH` explicitly if in doubt.
+- ROCm is set as `run_test.sh` sets it: the tarball is the checkout's
+  `rocm_redist.bzl` default. When comparing runs, every run must use the same
+  tarball: pass `-- --repo_env=ROCM_DISTRO_URL=<url>
+  --repo_env=ROCM_DISTRO_HASH=<sha>` to every run if in doubt, and on older
+  branches whose `rocm_ci.yml` pins another tarball or docker image.
 - A full run takes 5-10 minutes when the build is cached and 30 minutes or
   more after a new XLA revision or tarball. Start it in the background and
   wait for it to finish; do not poll.
-  While it runs, do not edit the scripts or the XLA sources. Runs with the
-  same ROCm tarball share one Bazel output base even from different
-  checkouts, so the script refuses a second run with the same tarball or the
-  same checkout ("another run is using ..."): run the arms of an A/B one
-  after another, or in parallel only from separate checkouts with separate
-  `XLA_OUTPUT_BASE`.
+  While it runs, do not edit the scripts or the XLA sources. The script
+  refuses a second run in the same checkout ("another run is using ...").
+- A/B: run both arms in one checkout, one after another: `--xla <dir>`, with
+  `git -C <dir> checkout --detach <A>` / `<B>` between runs. `--xla <ref>`
+  makes a worktree, and an output base, per ref.
 
 ## GPU modes: check first
 
