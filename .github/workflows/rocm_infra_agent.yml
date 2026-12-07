@@ -156,9 +156,9 @@ jobs:
         FAILED STEP: ${{ matrix.step_name }}
         FAILING JOB URL: ${{ matrix.failure_url }}
         ISSUE NUMBER (in ROCm/xla, dedicated to this one failure signature;
-        a proposed fix usually lives in one of debug-nightly-failure's own
-        comments on it; post a new comment with your findings - never edit
-        the issue body or an existing comment): ${{ matrix.issue_number }}
+        a proposed fix usually lives in one of analyze-and-propose-fix's own
+        report comments on it; post a new comment with your findings - never
+        edit the issue body or an existing comment): ${{ matrix.issue_number }}
         INSTRUCTIONS (a human wrote this verbatim in a new comment
         starting with "@claude" on that issue - follow it literally, it
         governs what you do): ${{ matrix.instructions }}
@@ -205,8 +205,10 @@ jobs:
       already_handled_marker: "<!-- claude-mention:${{ matrix.instructions_hash }} -->"
       claude_step_name: Respond to @claude Mention (general issue)
       # No required_marker - a general issue has no prior report whose
-      # outcome would gate this, unlike auto_verify's use of this same
-      # reusable workflow in rocm_infra_monitor.yml.
+      # outcome would gate this. (required_marker is otherwise unused today:
+      # rocm_infra_monitor.yml's old auto_verify job, the only caller that
+      # ever set it, was replaced by a fully deterministic validate_solution
+      # job that doesn't call this reusable workflow at all.)
       #
       # Lighter than respond_to_mention's budget: there's no mandatory
       # reproduce/apply/revert cycle here, only whatever build/test
@@ -254,7 +256,7 @@ jobs:
     secrets: inherit
 
   apply_patch_and_open_pr:
-    name: "Apply fix: issue #${{ matrix.issue_number }}"
+    name: "Create PR: issue #${{ matrix.issue_number }}"
     needs:
       [collect_mention_targets, respond_to_mention, respond_to_issue_mention]
     if: ${{ !cancelled() && needs.collect_mention_targets.result == 'success' && needs.collect_mention_targets.outputs.mention_targets != '[]' }}

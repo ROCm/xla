@@ -1,6 +1,6 @@
 ---
 name: respond-to-mention
-description: Hard-capped at 30 minutes of non-build decision-making - triggered when a human posts a new `@claude <instructions>` comment on a per-failure issue debug-nightly-failure created, asking Claude to act on that failure - verify the already-proposed fix, dig further (e.g. set a breakpoint and inspect), try a different approach, or devise a new solution, per whatever the instructions literally say. When just asked to verify, reproduces the original failure under heavy repetition (nightly GPU CI can be flaky), applies the proposed fix, confirms it goes green, reverts the fix, and confirms it goes red again - a differential check that the fix, not noise, is responsible. If it ends up with a change it's confident actually fixes the problem, writes it out as a plain patch file (plus a PR title/body) for a deterministic workflow step to apply onto ROCm/xla's own default branch (main) and open a draft "[WIP] ..." PR with openxla/xla's own PR template filled in - never commits, pushes, or opens the PR itself. Posts its findings (noting a verified fix is pending a PR, a plain "not applicable" statement, or whatever was actually investigated) as a new comment on the issue, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_mention" job of rocm_infra_monitor.yml for one specific comment carrying an `@claude` instruction.
+description: Hard-capped at 30 minutes of non-build decision-making - triggered when a human posts a new `@claude <instructions>` comment on a per-failure issue analyze-and-propose-fix created, asking Claude to act on that failure - verify the already-proposed fix, dig further (e.g. set a breakpoint and inspect), try a different approach, or devise a new solution, per whatever the instructions literally say. When just asked to verify, reproduces the original failure under heavy repetition (nightly GPU CI can be flaky), applies the proposed fix, confirms it goes green, reverts the fix, and confirms it goes red again - a differential check that the fix, not noise, is responsible. If it ends up with a change it's confident actually fixes the problem, writes it out as a plain patch file (plus a PR title/body) for a deterministic workflow step to apply onto ROCm/xla's own default branch (main) and open a draft "[WIP] ..." PR with openxla/xla's own PR template filled in - never commits, pushes, or opens the PR itself. Posts its findings (noting a verified fix is pending a PR, a plain "not applicable" statement, or whatever was actually investigated) as a new comment on the issue, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_mention" job of rocm_infra_monitor.yml for one specific comment carrying an `@claude` instruction.
 argument-hint: "[ci-repo] [issue-number] [job-name] [step-name] [repository] [head-sha] [failure-url] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
@@ -28,9 +28,9 @@ each value on its own labeled line; read the values from there.
   push or open anything yourself), regardless of what `REPOSITORY` says
   (see below).
 - `ISSUE_NUMBER`: the issue dedicated to this one failure signature - you
-  never edit its body (same rule as `debug-nightly-failure`), only ever
+  never edit its body (same rule as `analyze-and-propose-fix`), only ever
   post a new comment with your findings. The proposed fix you're asked to
-  verify usually already lives in one of `debug-nightly-failure`'s own
+  verify usually already lives in one of `analyze-and-propose-fix`'s own
   comments (its final-report comment, identifiable by the
   `rocm-nightly-claude-debug:` marker and a `**Outcome:**` line) - fetch
   **all** of the issue's comments (Step 1) rather than just its body.
@@ -40,7 +40,7 @@ each value on its own labeled line; read the values from there.
   this is almost always `openxla/xla@<sha>`, **not** `ROCm/xla` (see the
   PR-target rule in Step 5).
 - `FAILURE_URL`: the original failing job, for re-fetching its log in Step
-  1 if `debug-nightly-failure`'s report comment doesn't already spell out
+  1 if `analyze-and-propose-fix`'s report comment doesn't already spell out
   the exact command.
 - `INSTRUCTIONS`: the literal text a human typed after `@claude` in a new
   comment on the issue - this is what actually governs what you do in Step
@@ -113,7 +113,7 @@ fetched comments around - Step 1 reads them too.
 ## Step 1 — Read the instructions and decide how to proceed
 
 Read `INSTRUCTIONS` carefully - it governs everything that follows. Find
-`debug-nightly-failure`'s final-report comment among the ones Step 0 just
+`analyze-and-propose-fix`'s final-report comment among the ones Step 0 just
 fetched (the one with the `<!-- rocm-nightly-claude-debug:... -->` marker
 and a `**Outcome:**` line) - that comment's analysis is what Step 1-4
 below work from.
@@ -122,7 +122,7 @@ below work from.
   report already proposes** (e.g. "verify this", "try the fix", "does this
   work?") and doesn't call for anything more specific: find its "Possible
   fix (quick estimate, unverified)" or "Fix found" section (whichever is
-  present - `debug-nightly-failure` only ever writes one of the two), then
+  present - `analyze-and-propose-fix` only ever writes one of the two), then
   follow the default method in Steps 2-4 below.
   - **If it has a \`\`\`diff\`\`\` fenced block**: that's the fix. You'll
     apply it with `git apply` in Step 3.
@@ -162,6 +162,13 @@ gh api --allow-escape-sequences "repos/<CI_REPO>/actions/jobs/<job-id-from-FAILU
 Do not touch the working tree until you've decided your approach - Step 2
 (if you follow the default method) needs to reproduce the *original*,
 unmodified failure first.
+
+## Validate solution (reproduce → apply → revert)
+
+*(Steps 2-4 below are the validate-solution algorithm: reproduce the
+original failure red, apply the fix and confirm green, then revert the fix
+and confirm red again - a differential check that the fix, not noise, is
+responsible.)*
 
 ## Step 2 — Reproduce red (baseline, fix not yet applied)
 
@@ -255,7 +262,7 @@ comment - nothing to fetch or merge first:
 ```
 gh issue comment <ISSUE_NUMBER> --repo <CI_REPO> --body-file /tmp/response_comment.txt
 ```
-(same `/tmp`-not-writable fallback as `debug-nightly-failure`: write it
+(same `/tmp`-not-writable fallback as `analyze-and-propose-fix`: write it
 inside the checkout instead, e.g. `debug_tools/claude_scratch/`, and clean
 it up before finishing.)
 

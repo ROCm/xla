@@ -29,11 +29,15 @@
 # option here. If the invoked skill ends up writing /tmp/claude_fix.patch
 # (plus /tmp/claude_pr_title.txt and /tmp/claude_pr_body.txt, and -
 # respond-to-issue only - optionally /tmp/claude_pr_base.txt, naming which
-# ROCm/xla branch the patch actually targets), this uploads them as an
-# artifact under `inputs.artifact_name`, scoped to the whole calling
-# workflow run, for a later job in the caller to download and apply.
-# Callers that never produce a patch (debug-nightly-failure doesn't)
-# simply omit `artifact_name`.
+# ROCm/xla branch the patch actually targets), plus - analyze-and-propose-fix
+# only - its own /tmp/claude_outcome.txt, /tmp/claude_issue_title.txt,
+# /tmp/claude_report_comment.txt, /tmp/claude_repro_command.json (its
+# output contract replaces posting to GitHub directly - see that skill),
+# this uploads whichever of them exist as an artifact under
+# `inputs.artifact_name`, scoped to the whole calling workflow run, for a
+# later job in the caller to download and act on. A caller that never
+# produces any of these simply omits `artifact_name`, though every current
+# caller sets one.
 
 name: Claude Issue Triage
 
@@ -267,11 +271,18 @@ jobs:
       # Deterministic, not agent-run: the invoked skill never commits,
       # pushes, or opens a PR itself (Claude Code's own Bash permission
       # check rejects any command referencing a token it can't verify
-      # ahead of time) - it only ever leaves a patch file plus a PR
-      # title/body behind if it ends up with something verified to apply.
-      # A later job in the calling workflow does the actual git/gh work,
-      # entirely outside the agent - this just hands the files over.
-      - name: Upload patch artifact, if one was produced
+      # ahead of time) - it only ever leaves result files behind (a patch
+      # plus PR title/body if it ends up with something to apply; for
+      # analyze-and-propose-fix specifically, also its outcome/report/
+      # retitle/repro-command files - see that skill's Output contract). A
+      # later job in the calling workflow does the actual git/gh work and
+      # GitHub posting, entirely outside the agent - this just hands the
+      # files over. if-no-files-found: ignore covers every caller that
+      # simply never produces one of these (respond-to-mention/
+      # respond-to-issue never write the 4 analyze-and-propose-fix-only
+      # files; debug-only/investigative runs of any skill never write a
+      # patch at all) - fully backward compatible.
+      - name: Upload result files, if any were produced
         if: steps.already_handled.outputs.skip != 'true' && inputs.artifact_name != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -281,6 +292,10 @@ jobs:
             /tmp/claude_pr_title.txt
             /tmp/claude_pr_body.txt
             /tmp/claude_pr_base.txt
+            /tmp/claude_outcome.txt
+            /tmp/claude_issue_title.txt
+            /tmp/claude_report_comment.txt
+            /tmp/claude_repro_command.json
           if-no-files-found: ignore
           retention-days: 1
 

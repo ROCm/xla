@@ -1,11 +1,11 @@
 ---
 name: gpu-debugging
-description: ROCm GPU debugging techniques for a failing or hanging XLA Bazel test - attaching gdb via a scratch run_under wrapper target for crashes/assertions and hangs, narrowing with targeted VLOG instrumentation, and disassembling generated kernels for GPU-codegen bugs. Read and followed by debug-nightly-failure, respond-to-mention, and respond-to-issue once the error signature points at one of these causes - not meant to be invoked standalone.
+description: ROCm GPU debugging techniques for a failing or hanging XLA Bazel test - attaching gdb via a scratch run_under wrapper target for crashes/assertions and hangs, narrowing with targeted VLOG instrumentation, and disassembling generated kernels for GPU-codegen bugs. Read and followed by analyze-and-propose-fix, respond-to-mention, and respond-to-issue once the error signature points at one of these causes - not meant to be invoked standalone.
 ---
 
 # ROCm debugging techniques
 
-<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (once the error signature points here) -->
+<!-- used by: analyze-and-propose-fix, respond-to-mention, respond-to-issue (once the error signature points here) -->
 
 Assumes you're on the `build-only-xla` host with the `rocmless-debug`
 container running - optional, reach for these only once you know (from the

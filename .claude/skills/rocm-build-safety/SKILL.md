@@ -1,11 +1,11 @@
 ---
 name: rocm-build-safety
-description: Mandatory container, RBE, and target-narrowing rules for every Bazel/run_xla_ci_build.sh invocation on the ROCm nightly-CI debug runner - wrap in docker exec rocmless-debug, add --strategy=TestRunner=remote,local, narrow to the specific target(s), override the EngFlow hostname for rocm_rbe, and clean up scratch files afterward. Read and followed by debug-nightly-failure, respond-to-mention, and respond-to-issue before any build/test command. Not meant to be invoked standalone.
+description: Mandatory container, RBE, and target-narrowing rules for every Bazel/run_xla_ci_build.sh invocation on the ROCm nightly-CI debug runner - wrap in docker exec rocmless-debug, add --strategy=TestRunner=remote,local, narrow to the specific target(s), override the EngFlow hostname for rocm_rbe, and clean up scratch files afterward. Read and followed by analyze-and-propose-fix, respond-to-mention, and respond-to-issue before any build/test command. Not meant to be invoked standalone.
 ---
 
 # ROCm build/test safety rules
 
-<!-- used by: debug-nightly-failure, respond-to-mention, respond-to-issue (before any build/test command) -->
+<!-- used by: analyze-and-propose-fix, respond-to-mention, respond-to-issue (before any build/test command) -->
 
 Assumes you're on the bare `build-only-xla` host, debugging via the
 calling skill - every Bazel/`run_xla_ci_build.sh` invocation it runs,

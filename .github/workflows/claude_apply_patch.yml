@@ -13,10 +13,13 @@
 # limitations under the License.
 # ============================================================================
 #
-# Shared by every caller of claude_issue_triage.yml that passes an
-# `artifact_name` (today: rocm_infra_agent.yml's `respond_to_mention` and
-# rocm_infra_monitor.yml's `auto_verify`): downloads whatever patch that
-# call produced (if any - most runs produce nothing, since most reports
+# Shared by every job whose artifact feeds this workflow: either a
+# claude_issue_triage.yml caller that passes an `artifact_name` (today:
+# rocm_infra_agent.yml's `respond_to_mention`), or rocm_infra_monitor.yml's
+# `validate_solution` - a plain-bash job, not itself a claude_issue_triage.yml
+# caller, but one that uploads a patch in the exact same artifact shape
+# directly. Downloads whatever patch that upstream job produced (if any - most
+# runs produce nothing, since most reports
 # are "not applicable" or purely investigative) and, only if one exists,
 # applies it to the exact commit it was generated against, pushes it to
 # ROCm/xla, and opens a draft PR. Deterministic, not agent-run: the skill
@@ -30,8 +33,8 @@
 # is one, rather than `github-actions[bot]` - both more honest attribution,
 # and what lets openxla/xla's CLA bot recognize the commit if the compare
 # link below (or a manual cherry-pick) ever turns into a real PR there.
-# `commenter_login` is empty for the fully-automatic `auto_verify` flow (no
-# human asked for that specific run), which keeps the bot identity.
+# `commenter_login` is empty for the fully-automatic `validate_solution`
+# flow (no human asked for that specific run), which keeps the bot identity.
 #
 # The posted comment also includes a plain GitHub compare URL across the
 # fork boundary (ROCm/xla is a registered fork of openxla/xla), so a human
@@ -48,8 +51,8 @@
 # all, so there is nothing sensible to compare there.
 #
 # `base_branch`: the `workflow_call` input is always "main" today (the
-# branch openxla/xla mirrors into) - ci_failure/auto_verify fixes always
-# target it, and it's also just the conservative default for a
+# branch openxla/xla mirrors into) - ci_failure/validate_solution fixes
+# always target it, and it's also just the conservative default for a
 # general-issue fix. For the latter, respond-to-issue decides the real
 # target itself (it knows exactly which file(s) it edited) and, if that's
 # `rocm-dev-infra` instead - ROCm/xla's own disjoint orphan branch, with no
@@ -80,7 +83,7 @@ on:
         required: true
         type: string
       commenter_login:
-        description: 'GitHub login of whoever asked for this, used to attribute the commit to them. Empty for the fully-automatic auto_verify flow, which has no human requester - keeps the github-actions[bot] commit identity (the upstream compare link is still posted either way).'
+        description: 'GitHub login of whoever asked for this, used to attribute the commit to them. Empty for the fully-automatic validate_solution flow, which has no human requester - keeps the github-actions[bot] commit identity (the upstream compare link is still posted either way).'
         required: true
         type: string
       base_branch:
@@ -90,7 +93,7 @@ on:
 
 jobs:
   apply:
-    name: "Apply fix: ${{ inputs.artifact_name }}"
+    name: "Create PR: ${{ inputs.artifact_name }}"
     runs-on: ubuntu-latest
     # Needs to push a branch and open a draft PR - scoped here (the
     # calling job's own `permissions:` block), not at the workflow level,
@@ -167,7 +170,7 @@ jobs:
         run: |
           git config --global url."https://x-access-token:${{ steps.app-token.outputs.token }}@github.com/ROCm/xla.git".insteadOf "https://github.com/ROCm/xla.git"
 
-      - name: Apply verified patch and open PR
+      - name: Create PR
         id: open_pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -189,7 +192,7 @@ jobs:
           # inputs.base_branch for BOTH the open-PR base and what gets
           # fetched below to apply onto - a rocm-dev-infra-only file
           # wouldn't even exist in a tree fetched at inputs.head_sha="main".
-          # Every other flow (ci_failure, auto_verify) never writes this
+          # Every other flow (ci_failure, validate_solution) never writes this
           # file, so FETCH_REF/BASE_BRANCH stay exactly as before:
           # inputs.head_sha (the exact tested commit) and inputs.base_branch
           # ("main").
@@ -205,7 +208,7 @@ jobs:
             fi
             # rocm-dev-infra is ROCm/xla's own disjoint orphan branch - it
             # has no shared history with main and does not exist in
-            # inputs.repository at all for a ci_failure/auto_verify-style
+            # inputs.repository at all for a ci_failure/validate_solution-style
             # caller (almost always openxla/xla). Fetching "rocm-dev-infra"
             # from there 404s outright, so once the override resolves to it,
             # always fetch from ROCm/xla instead, regardless of what
@@ -240,7 +243,7 @@ jobs:
 
           # Base the fix on the exact commit/branch the skill that produced
           # this patch actually worked from (FETCH_REPO@FETCH_REF - for a
-          # ci_failure/auto_verify fix, inputs.repository (almost always
+          # ci_failure/validate_solution fix, inputs.repository (almost always
           # openxla/xla) at the same commit claude_issue_triage.yml's
           # "Checkout the commit that failed" step checked out; for a
           # general-issue fix targeting rocm-dev-infra, always ROCm/xla,
@@ -321,7 +324,7 @@ jobs:
           fi
           echo "commit_identity=${LOGIN:-github-actions[bot]}" >> "$GITHUB_OUTPUT"
 
-      - name: Post the PR link as a new comment on the issue
+      - name: Post PR result
         if: steps.open_pr.outputs.pr_url != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

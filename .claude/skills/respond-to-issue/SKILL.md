@@ -1,6 +1,6 @@
 ---
 name: respond-to-issue
-description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue - not one of the nightly monitor's own per-failure issues (those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel/gdb toolchain debug-nightly-failure and respond-to-mention use, or make a code change. A code change is written out as a plain patch file (plus a PR title/body, and which of ROCm/xla's main/rocm-dev-infra branches it actually belongs to) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue.
+description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue - not one of the nightly monitor's own per-failure issues (those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel/gdb toolchain analyze-and-propose-fix and respond-to-mention use, or make a code change. A code change is written out as a plain patch file (plus a PR title/body, and which of ROCm/xla's main/rocm-dev-infra branches it actually belongs to) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue.
 argument-hint: "[ci-repo] [issue-number] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
@@ -28,7 +28,7 @@ shared history and a patch can only ever be applied/PR'd against the one
 it actually came from. There is no specific failing commit to reproduce
 here (that's respond-to-mention's job, for the nightly monitor's own
 per-failure issues), but the same `rocmless` toolchain sidecar
-`debug-nightly-failure` and `respond-to-mention` use is already running
+`analyze-and-propose-fix` and `respond-to-mention` use is already running
 too, if `INSTRUCTIONS` actually calls for building, running, or debugging
 something. This is the generic path: read the issue, do what it asks.
 

@@ -71,7 +71,11 @@ on:
       - "build_tools/rocm/collect_claude_debug_targets.sh"
       - "build_tools/rocm/collect_duplicate_candidates.sh"
       - "build_tools/rocm/apply_duplicate_matches.sh"
-      - ".claude/skills/debug-nightly-failure/SKILL.md"
+      - "build_tools/rocm/collect_classify_input.sh"
+      - "build_tools/rocm/apply_classification.sh"
+      - "build_tools/rocm/validate_proposed_fix.sh"
+      - ".claude/skills/classify-nightly-failure/SKILL.md"
+      - ".claude/skills/analyze-and-propose-fix/SKILL.md"
       - ".claude/skills/check-root-cause-duplicate/SKILL.md"
       - ".claude/skills/respond-to-mention/SKILL.md"
       - ".claude/skills/already-handled-check/SKILL.md"
@@ -79,6 +83,19 @@ on:
       - ".claude/skills/patch-handoff/SKILL.md"
       - ".claude/skills/rocm-build-safety/SKILL.md"
 
+# This pipeline is the debugging workflow end to end, one stage per job/
+# skill (every stage reachable from `monitor`, below, in this order):
+#   1. Detect duplicates    -> check_duplicates job (check-root-cause-duplicate skill)
+#   2. Classify issue       -> classify job (classify-nightly-failure skill)
+#   3. Reproduce (if code-related), 4. Analyze, 5. Propose solution
+#                            -> analyze job (analyze-and-propose-fix skill, Steps 1-4)
+#   6. Post solution          -> post_analysis_report job (plain bash, no agent)
+#   7. Validate solution (reproduce -> apply -> revert)
+#                            -> validate_solution job (plain bash, validate_proposed_fix.sh -
+#                               no agent; a human `@claude verify this` still goes through
+#                               respond-to-mention via rocm_infra_agent.yml instead)
+#   8. Create PR              -> apply_auto_verified_patch job, claude_apply_patch.yml
+#   9. Post PR result         -> claude_apply_patch.yml's own last step
 jobs:
   monitor:
     name: Monitor ROCm Nightly Failures
@@ -184,10 +201,12 @@ jobs:
     # each time (e.g. #1712/#1713/#1714 in ROCm/xla - one upstream LLM
     # breakage, three issues). This job compares every signature that
     # survived that first pass as genuinely new against every other open,
-    # *already-analyzed* rocm-infra-error issue (Step 7b of
-    # debug-nightly-failure only rewrites an issue's title away from the
-    # generic placeholder once it has a real root cause, so an unrewritten
-    # title cheaply means "nothing to compare against yet"). A confident
+    # *already-analyzed* rocm-infra-error issue (an issue's title only gets
+    # rewritten away from the generic placeholder once post_analysis_report
+    # posts analyze-and-propose-fix's Step 5b result - or, for a
+    # nightly-infra-failure, once apply_classification.sh does the same -
+    # so an unrewritten title cheaply means "nothing to compare against
+    # yet"). A confident
     # match still keeps its own issue (so the signature stays individually
     # visible) but gets cross-linked and dropped from the debug matrix below
     # instead of getting a full, separate debug run - never auto-closed,
@@ -196,15 +215,15 @@ jobs:
     # build-only-xla, not ubuntu-latest (unlike `monitor` above): this is
     # the pool already proven to reach the LLM gateway (see the `debug` job
     # below) - ubuntu-latest has never needed to before.
-    name: Check for root-cause duplicates
+    name: Detect Duplicates
     runs-on: build-only-xla
     needs: monitor
     if: needs.monitor.outputs.new_failures != '[]'
     outputs:
       # Same shape/contract as monitor.outputs.new_failures - the input,
       # minus whatever this job confidently matched to an existing issue.
-      # `debug`/`auto_verify`/`apply_auto_verified_patch` read this output
-      # instead of monitor's directly.
+      # `classify`/`apply_auto_verified_patch` read this output instead of
+      # monitor's directly.
       new_failures: ${{ steps.apply.outputs.new_failures }}
     steps:
       - name: Checkout repository
@@ -295,30 +314,113 @@ jobs:
           fi
           echo "new_failures=${FILTERED}" >> "$GITHUB_OUTPUT"
 
-  debug:
+  classify:
+    # Single (not matrixed) job, same shape as check_duplicates above: one
+    # batched call classifies every one of this run's new failures at once,
+    # cheaper than one call per failure and reusing an already-working
+    # pattern instead of solving per-entry matrix-output aggregation from
+    # scratch. build-only-xla, not ubuntu-latest: it still calls the LLM
+    # gateway (see check_duplicates's own comment above for why that pool
+    # is required), even though it skips checkout-of-the-failing-commit,
+    # the rocmless container, and build-tools population entirely - that's
+    # the actual cost saved by splitting this out of what used to be
+    # debug-nightly-failure's own Step 2.
+    name: Classify Issue
+    runs-on: build-only-xla
+    needs: check_duplicates
+    if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
+    outputs:
+      # Same shape as check_duplicates.outputs.new_failures, minus any
+      # nightly-infra-failure entry (apply_classification.sh already posted
+      # that one's terminal report - nothing left to analyze), each
+      # surviving element augmented with category/prelim_root_cause.
+      # `analyze`/`post_analysis_report`/`validate_solution` read this
+      # output; `apply_auto_verified_patch` deliberately keeps matrixing
+      # over check_duplicates's own unfiltered array instead (see that
+      # job's own comment for why).
+      analyzable_failures: ${{ steps.apply.outputs.analyzable_failures }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEBUG_PIPELINE_REF }}
+          persist-credentials: false
+
+      - name: Prepare classification input
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > new_failures.json <<'JSON_EOF'
+          ${{ needs.check_duplicates.outputs.new_failures }}
+          JSON_EOF
+
+          build_tools/rocm/collect_classify_input.sh \
+            new_failures.json "${MONITORED_REPO}" classify_prompt.txt
+
+      - name: Ask Claude to classify each failure
+        id: ask
+        timeout-minutes: 5
+        uses: anthropics/claude-code-action@v1
+        env:
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          ANTHROPIC_CUSTOM_HEADERS: |
+            Ocp-Apim-Subscription-Key: ${{ secrets.LLM_GATEWAY_KEY }}
+            user: ${{ secrets.USER_NTID }}
+          ANTHROPIC_MODEL: "Claude-Haiku-4.5"
+          ANTHROPIC_DEFAULT_OPUS_MODEL: "Claude-Opus-5.5"
+          ANTHROPIC_DEFAULT_SONNET_MODEL: "Claude-Sonnet-4.6"
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: "Claude-Haiku-4.5"
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          anthropic_api_key: "sk-ant-dummy-gateway-key"
+          allowed_bots: "github-actions[bot]"
+          show_full_output: true
+          prompt: |
+            Run the /classify-nightly-failure skill.
+            INPUT_FILE: classify_prompt.txt
+            OUTPUT_FILE: claude_classification.json
+          claude_args: |
+            --allowedTools "Skill,Read,Write"
+            --max-turns 5
+          settings: |
+            {
+              "hasCompletedOnboarding": true
+            }
+
+      - name: Apply classification
+        id: apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s claude_classification.json ] || echo '[]' > claude_classification.json
+          ANALYZABLE=$(build_tools/rocm/apply_classification.sh \
+            new_failures.json claude_classification.json "${MONITORED_REPO}")
+          echo "analyzable_failures=${ANALYZABLE}" >> "$GITHUB_OUTPUT"
+
+  analyze:
     # Each matrix entry has its own dedicated issue_number (one issue per
     # failure signature now), but the job/step signature is still what a
     # human reads to tell entries apart at a glance. build-only-xla (inside
     # the called workflow), not a GPU runner: it's the only pool with
     # network access to the LLM gateway (amd-do-linux-xla-gpu-gfx950-dpx-4
-    # can't resolve/reach ANTHROPIC_BASE_URL) - the debug skill must force
-    # GPU test execution onto a remote RBE worker instead
+    # can't resolve/reach ANTHROPIC_BASE_URL) - the analyze-and-propose-fix
+    # skill must force GPU test execution onto a remote RBE worker instead
     # (--strategy=TestRunner=remote,local - see SKILL.md).
-    name: "Debug: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
-    needs: check_duplicates
+    name: "Analyze & Propose Solution: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
+    needs: classify
     # A plain `if:` overrides the default implicit `success()` gate on
-    # `needs:`, so this has to re-check check_duplicates.result itself -
-    # that job legitimately skips (mirroring monitor's own "nothing new"
-    # case), and without this, needs.check_duplicates.outputs.new_failures
-    # would read as an empty string rather than '[]', which would make the
-    # second half of this condition true and then crash on
-    # fromJson('') below instead of just skipping like monitor's "nothing
-    # new" case always has.
-    if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
+    # `needs:`, so this has to re-check classify.result itself - that job
+    # legitimately skips (mirroring monitor's own "nothing new" case), and
+    # without this, needs.classify.outputs.analyzable_failures would read
+    # as an empty string rather than '[]', which would make the second half
+    # of this condition true and then crash on fromJson('') below instead
+    # of just skipping like monitor's "nothing new" case always has.
+    if: needs.classify.result == 'success' && needs.classify.outputs.analyzable_failures != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.check_duplicates.outputs.new_failures) }}
+        include: ${{ fromJson(needs.classify.outputs.analyzable_failures) }}
     uses: ./.github/workflows/claude_issue_triage.yml
     with:
       repository: ${{ matrix.repository }}
@@ -331,18 +433,20 @@ jobs:
       debug_pipeline_ref: ${{ github.head_ref || github.ref_name }}
       issue_number: ${{ matrix.issue_number }}
       already_handled_marker: "<!-- rocm-nightly-claude-debug:${{ matrix.job_name }} / ${{ matrix.step_name }} -->"
-      claude_step_name: Debug Nightly Failure
+      claude_step_name: Analyze & Propose Solution
       # The 5-minute analysis cap mentioned below only covers
-      # triage/code-reading, not an actual bazel build+test - that can
-      # legitimately take much longer, so job_timeout_minutes is sized to
-      # allow one real build attempt afterward, not to reintroduce the
-      # near-2-hour runs this used to allow. claude_timeout_minutes is NOT
-      # that 5-minute cap either, for the same reason - it bounds the whole
-      # step including an actual build+test attempt.
+      # understanding-what-failed/code-reading, not an actual bazel
+      # build+test - that can legitimately take much longer, so
+      # job_timeout_minutes is sized to allow one real build attempt
+      # afterward, not to reintroduce the near-2-hour runs this used to
+      # allow. claude_timeout_minutes is NOT that 5-minute cap either, for
+      # the same reason - it bounds the whole step including an actual
+      # build+test attempt.
       job_timeout_minutes: 35
       claude_timeout_minutes: 30
       max_turns: 60
-      allowed_tools: "Skill,Bash(gh issue edit *),Bash(gh issue comment *),Bash(gh label create *),Bash(gh api *),Bash(gh run view *),Bash(gh search prs *),Bash(gh pr diff *),Bash(gh pr view *),Bash(git *),Bash(docker exec rocmless-debug *),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
+      allowed_tools: "Skill,Bash(gh api *),Bash(gh run view *),Bash(gh search prs *),Bash(gh pr diff *),Bash(gh pr view *),Bash(git *),Bash(docker exec rocmless-debug *),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
+      artifact_name: "analyze-patch-${{ matrix.job_id }}"
       prompt: |
         CI REPO (for job logs / the issue below): ROCm/xla
         SOURCE REPO (already checked out in the working directory): ${{ matrix.repository }}
@@ -353,115 +457,250 @@ jobs:
         FAILED STEP: ${{ matrix.step_name }}
         FAILING JOB URL: ${{ matrix.failure_url }}
         ISSUE NUMBER (in ROCm/xla, dedicated to this one failure signature): ${{ matrix.issue_number }}
+        CATEGORY (already decided by classify-nightly-failure, gates
+        whether you attempt Step 3): ${{ matrix.category }}
+        PRELIM ROOT CAUSE (already posted as a comment, context only):
+        ${{ matrix.prelim_root_cause }}
 
-        Your triage/analysis (SKILL.md Steps 1-3, before any build) is
-        hard-capped at 5 minutes - time spent on an actual bazel
-        build/test afterward doesn't count against that, but the whole
-        run still has to fit this step's own timeout. Run the
-        /debug-nightly-failure skill, using the values above as its
+        Your Steps 1-2 (understanding what failed and analyzing, before any
+        build) are hard-capped at 5 minutes - time spent on an actual bazel
+        build/test afterward doesn't count against that, but the whole run
+        still has to fit this step's own timeout. Run the
+        /analyze-and-propose-fix skill, using the values above as its
         arguments: CI repo, run ID, job ID, job name, step name, failure
-        URL, issue number, in that order. The skill is responsible for a
-        quick triage and root-cause estimate first, a real reproduction
-        only if that leaves enough of the remaining budget to also report
-        on it, and for posting its findings as new comments on the issue
-        via `gh issue comment`. Never edit the issue body, and do not post
-        anything to GitHub yourself outside of what the skill does.
+        URL, issue number, category, preliminary root cause, in that order.
+        The skill is responsible for a root-cause estimate first, a real
+        reproduction only if the category is code-related and the budget
+        allows, and for writing every result to the files it specifies -
+        never post to GitHub yourself, a separate deterministic workflow
+        step does that from the files you leave behind.
     secrets: inherit
 
-  auto_verify:
-    # Automatic, no human action needed: if `debug` just reported a
-    # proposed-but-unverified fix, this immediately tries it - reproduce
-    # the original failure under heavy repetition, apply the fix, confirm
-    # green, revert, confirm red again - using the exact same
-    # respond-to-mention skill a human's `@claude verify this` would
-    # trigger in rocm_infra_agent.yml, just with a fixed, canned
-    # instruction instead of one someone typed. Posting a new `@claude`
-    # comment on the issue is still there for anything beyond plain
-    # verification - digging deeper, trying a different approach, devising
-    # a new solution - see rocm_infra_agent.yml.
-    name: "Auto-verify: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
-    needs: [check_duplicates, debug]
-    # See `debug`'s own `if:` above for why this checks .result explicitly.
-    if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
+  post_analysis_report:
+    # Plain bash, no agent, no gateway-reachability constraint (ubuntu-latest
+    # is fine here - unlike classify/analyze, this job never calls
+    # claude-code-action): posts analyze-and-propose-fix's file-based
+    # output (report comment + retitle) exactly as Step 7/7b used to do
+    # directly. Mirrors claude_apply_patch.yml's own "missing artifact is
+    # the normal/expected outcome" philosophy - most entries that reach
+    # this job did produce a report (analyze always writes one), but a
+    # gateway hiccup or an already-handled skip leaves nothing to post, and
+    # that's not a failure.
+    name: "Post Solution: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
+    runs-on: ubuntu-latest
+    needs: [classify, analyze]
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.analyzable_failures != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.check_duplicates.outputs.new_failures) }}
-    uses: ./.github/workflows/claude_issue_triage.yml
-    with:
-      repository: ${{ matrix.repository }}
-      head_sha: ${{ matrix.head_sha }}
-      debug_pipeline_ref: ${{ github.head_ref || github.ref_name }}
-      issue_number: ${{ matrix.issue_number }}
-      # "auto" instead of a real instructions hash: this is always the
-      # exact same canned instruction (never a human-authored one), so
-      # there's nothing to disambiguate - respond-to-mention's Step 0/6
-      # marker format is JOB_NAME / STEP_NAME:INSTRUCTIONS_HASH regardless
-      # of who's asking, so this is just that same format with a fixed,
-      # well-known hash value standing in for "the automatic one". A human
-      # later posting a *different* `@claude` instruction on the same
-      # issue gets its own real hash and is never confused with this.
-      already_handled_marker: "<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:auto -->"
-      # Only proceed if debug-nightly-failure's report literally says this
-      # - skips the "Fix found" (already self-verified), "Already fixed
-      # upstream", and "Not resolved" outcomes without spinning up a
-      # runner/container for them at all.
-      required_marker: "**Outcome:** Possible fix (unverified)"
-      claude_step_name: Auto-Verify Proposed Fix
-      # Same budget as a human-triggered verify in rocm_infra_agent.yml -
-      # this is the exact same work, just automatically kicked off.
-      job_timeout_minutes: 180
-      claude_timeout_minutes: 175
-      max_turns: 100
-      allowed_tools: "Skill,Bash(gh issue edit *),Bash(gh issue comment *),Bash(gh label create *),Bash(gh api *),Bash(gh run view *),Bash(git *),Bash(docker exec rocmless-debug *),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
-      artifact_name: "autoverify-patch-${{ matrix.job_id }}"
-      prompt: |
-        CI REPO (for job logs / the issue / where the PR goes): ROCm/xla
-        SOURCE REPO (already checked out in the working directory): ${{ matrix.repository }}
-        HEAD SHA (already checked out): ${{ matrix.head_sha }}
-        NIGHTLY RUN ID: ${{ matrix.run_id }}
-        FAILING JOB ID: ${{ matrix.job_id }}
-        FAILING JOB NAME: ${{ matrix.job_name }}
-        FAILED STEP: ${{ matrix.step_name }}
-        FAILING JOB URL: ${{ matrix.failure_url }}
-        ISSUE NUMBER (in ROCm/xla, dedicated to this one failure signature;
-        the proposed fix lives in one of debug-nightly-failure's own
-        comments on it; post a new comment with your findings - never edit
-        the issue body or an existing comment): ${{ matrix.issue_number }}
-        INSTRUCTIONS (use literally, this is not something a human wrote -
-        it's this pipeline automatically asking to verify what
-        debug-nightly-failure just proposed): Verify the proposed fix
-        described in debug-nightly-failure's "Possible fix (quick
-        estimate, unverified)" comment - reproduce the original failure,
-        apply the fix, confirm it goes green, then revert it and confirm
-        red again.
-        INSTRUCTIONS HASH (use literally in the Step 0/6 marker, don't
-        recompute it): auto
+        include: ${{ fromJson(needs.classify.outputs.analyzable_failures) }}
+    steps:
+      - name: Download analysis result, if any was produced
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: "analyze-patch-${{ matrix.job_id }}"
+          path: /tmp
 
-        No human asked for this specifically - debug-nightly-failure just
-        reported an unverified possible fix for this failure, and this
-        pipeline automatically verifies every one of those rather than
-        waiting for someone to ask. Run the /respond-to-mention skill,
-        using the values above as its arguments: CI repo, issue number,
-        job name, step name, repository, head SHA, failure URL,
-        instructions, instructions hash, in that order. The skill
-        self-caps its own non-build decision-making at 30 minutes - time
-        spent on actual build+test cycles doesn't count against that, but
-        the whole run still has to fit this step's own timeout. It is
-        responsible for posting its findings as a new comment on the issue
-        via `gh issue comment`. It never commits, pushes, or opens a PR
-        itself - if the fix verifies, it only writes out a patch file plus
-        a PR title/body for a later, deterministic workflow step to apply
-        and turn into a draft PR. Never edit the issue body, and do not
-        post anything to GitHub yourself outside of what the skill does.
-    secrets: inherit
+      - name: Post report and retitle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.download.outcome }}" != "success" ] || [ ! -s /tmp/claude_outcome.txt ]; then
+            echo "No analysis result to post for issue #${{ matrix.issue_number }} - already handled or nothing produced." >&2
+            exit 0
+          fi
+
+          gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla \
+            --body-file /tmp/claude_report_comment.txt
+
+          if [ -s /tmp/claude_issue_title.txt ]; then
+            gh issue edit "${{ matrix.issue_number }}" --repo ROCm/xla \
+              --title "$(cat /tmp/claude_issue_title.txt)"
+          fi
+
+  validate_solution:
+    # Fully deterministic replacement for auto_verify's old call into the
+    # respond-to-mention skill, for this automatic path only - a human's
+    # own `@claude verify this` still goes through respond-to-mention via
+    # rocm_infra_agent.yml, since arbitrary custom instructions genuinely
+    # need an agent. Once analyze-and-propose-fix has left a candidate fix
+    # as a plain diff plus the exact original command, applying it and
+    # reading bazel's own exit code is mechanical - no model judgment
+    # needed. build-only-xla: needs docker + RBE network access, not the
+    # LLM gateway, but no reason to introduce a second runner pool for one
+    # job that otherwise needs the same environment check_duplicates/
+    # classify/analyze already run on.
+    name: "Validate Solution: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
+    runs-on: build-only-xla
+    needs: [classify, analyze, post_analysis_report]
+    # Ordering only - this job independently re-derives per-entry
+    # eligibility from the downloaded artifact below (same reason
+    # apply_auto_verified_patch's own comment documents: a matrixed
+    # `uses:`/reusable job's per-entry outputs can't be read downstream).
+    if: ${{ !cancelled() && needs.post_analysis_report.result == 'success' && needs.classify.outputs.analyzable_failures != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.classify.outputs.analyzable_failures) }}
+    steps:
+      # Cheapest check first, before paying for checkout/container: same
+      # rationale claude_issue_triage.yml's own "Check whether this was
+      # already acted on" step documents.
+      - name: Check whether this was already validated
+        id: already_handled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MARKER="<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:auto -->"
+          COMMENTS=$(gh api --paginate "/repos/ROCm/xla/issues/${{ matrix.issue_number }}/comments" --jq '[.[].body] | join("\n")')
+          if printf '%s' "$COMMENTS" | grep -qF "$MARKER"; then
+            echo "Already validated - skipping" >&2
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download analysis result, if any was produced
+        id: download
+        if: steps.already_handled.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: "analyze-patch-${{ matrix.job_id }}"
+          path: /tmp
+
+      # Replaces the old required_marker comment-text scan with a
+      # structured check against the files themselves - strictly more
+      # robust than grepping for a literal string in a comment body.
+      - name: Check there is a candidate fix to validate
+        id: gate
+        if: steps.already_handled.outputs.skip != 'true'
+        run: |
+          if [ "${{ steps.download.outcome }}" != "success" ]; then
+            echo "No analysis artifact - nothing to validate." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          elif [ "$(cat /tmp/claude_outcome.txt 2>/dev/null)" != "Possible fix (unverified)" ]; then
+            echo "Outcome was not 'Possible fix (unverified)' - nothing to validate." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          elif [ ! -s /tmp/claude_fix.patch ]; then
+            echo "No patch file - nothing to validate." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the commit that failed
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.head_sha }}
+          persist-credentials: false
+
+      - name: Populate missing upstream ROCm build tools
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && hashFiles('build_tools/rocm/run_xla_ci_build.sh') == ''
+        run: |
+          tmpdir="$(mktemp -d)"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/openxla/xla.git "$tmpdir"
+          git -C "$tmpdir" sparse-checkout set build_tools/rocm
+          cp -a "$tmpdir/build_tools/rocm/." build_tools/rocm/
+
+      # Same overlay claude_issue_triage.yml's own step documents in full -
+      # this is what actually gets validate_proposed_fix.sh itself onto
+      # disk for a checkout whose head_sha predates this pipeline change
+      # landing upstream.
+      - name: Fetch this pipeline's own config/tooling from ${{ env.DEBUG_PIPELINE_REF }}
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        run: |
+          git remote add rocm-xla https://github.com/ROCm/xla.git
+          git fetch rocm-xla "${{ env.DEBUG_PIPELINE_REF }}"
+          git restore --source=FETCH_HEAD --worktree -- .claude
+          overlay_dir="$(mktemp -d)"
+          git archive FETCH_HEAD -- .github build_tools/rocm ci-metrics debug_tools perf-metrics perf_tools scaling_book \
+            | tar -x -C "$overlay_dir"
+          cp -rn "$overlay_dir"/. ./
+
+      - name: Start rocmless container
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        run: |
+          docker run -d --name rocmless-debug \
+            -v "$(pwd)":"$(pwd)" -w "$(pwd)" \
+            -v /data/temp-rbe-cert.crt:/data/temp-rbe-cert.crt:ro \
+            -v /data/temp-rbe-cert.key:/data/temp-rbe-cert.key:ro \
+            -v /data/bb-rbe-ca.crt:/data/bb-rbe-ca.crt:ro \
+            -v /data/bb-rbe-client.key:/data/bb-rbe-client.key:ro \
+            -v /data/bb-rbe-client.crt:/data/bb-rbe-client.crt:ro \
+            ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f \
+            sleep infinity
+
+      - name: Validate proposed fix
+        id: validate
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        run: |
+          build_tools/rocm/validate_proposed_fix.sh \
+            /tmp/claude_repro_command.json /tmp/claude_fix.patch /tmp/validate_outcome.txt
+
+      - name: Post result and prepare PR artifact
+        id: result
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MARKER="<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:auto -->"
+          OUTCOME=$(cat /tmp/validate_outcome.txt)
+
+          # Each message built on a single logical line (newline via $'\n',
+          # not an embedded literal newline) so every line of this block
+          # stays indented consistently for YAML's own block-scalar rules.
+          case "$OUTCOME" in
+            never_reproduced)
+              BODY="${MARKER}"$'\n'"❌ **Not applicable** — could not reproduce the original failure even without the fix, across repeated runs. (validated automatically)" ;;
+            fix_insufficient)
+              BODY="${MARKER}"$'\n'"❌ **Not applicable** — the fix was applied but the target still failed under the same repeated run. (validated automatically)" ;;
+            not_caused_by_fix)
+              BODY="${MARKER}"$'\n'"❌ **Not applicable** — still green even after reverting the fix, so the earlier green wasn't caused by it (worker/cache noise, or the original failure itself was flaky). (validated automatically)" ;;
+            patch_apply_failed)
+              BODY="${MARKER}"$'\n'"⚠️ Proposed fix no longer applies cleanly to this commit — needs a human look. (validated automatically)" ;;
+            verified)
+              BODY="${MARKER}"$'\n'"✅ **Verified** — opening a draft PR with the fix now. A follow-up comment will link to it once opened. (validated automatically)" ;;
+            *)
+              echo "Unexpected outcome: ${OUTCOME}" >&2
+              exit 1 ;;
+          esac
+
+          gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla --body "$BODY"
+
+          if [ "$OUTCOME" = "verified" ]; then
+            printf '\nAutomatically verified by reproducing the original failure under heavy\nrepetition, applying this fix (green), and reverting it (red again) to\nconfirm causality - see https://github.com/ROCm/xla/issues/%s.\n' \
+              "${{ matrix.issue_number }}" >> /tmp/claude_pr_body.txt
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload validated patch, if verified
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && steps.result.outputs.verified == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: "validated-patch-${{ matrix.job_id }}"
+          path: |
+            /tmp/claude_fix.patch
+            /tmp/claude_pr_title.txt
+            /tmp/claude_pr_body.txt
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Stop rocmless container
+        if: always()
+        run: docker rm -f rocmless-debug || true
 
   apply_auto_verified_patch:
-    name: "Apply fix: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
-    needs: [check_duplicates, auto_verify]
-    # See `debug`'s own `if:` above for why this checks .result explicitly.
+    name: "Create PR: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
+    needs: [check_duplicates, validate_solution]
+    # See `analyze`'s own `if:` above for why this checks .result
+    # explicitly.
     if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
-    # Needs to push a branch and open a draft PR, unlike `monitor`/`debug`
+    # Needs to push a branch and open a draft PR, unlike `monitor`/`analyze`
     # (read-mostly, aside from issue/label edits) - scoped here, not at
     # the workflow level.
     permissions:
@@ -470,12 +709,15 @@ jobs:
       issues: write
     strategy:
       fail-fast: false
-      # Deliberately not `needs.auto_verify`'s own per-entry result - see
-      # rocm_infra_agent.yml's `apply_patch_and_open_pr` for why
-      # reusable-workflow matrix outputs can't be read that way.
-      # claude_apply_patch.yml's own download step tolerates "no such
+      # Deliberately not `needs.validate_solution`'s own per-entry result,
+      # and deliberately `check_duplicates`'s full, unfiltered array rather
+      # than `classify`'s filtered one - see rocm_infra_agent.yml's
+      # `apply_patch_and_open_pr` for why reusable-workflow matrix outputs
+      # can't be read that way. This job already tolerates "no such
       # artifact" as the normal/expected outcome for every entry that
-      # wasn't verified (no fix was ever proposed, or it didn't pan out).
+      # wasn't verified (no fix was ever proposed, it didn't pan out, or it
+      # was a nightly-infra-failure classify never even queued for
+      # analysis), so matrixing over the superset costs nothing extra.
       matrix:
         include: ${{ fromJson(needs.check_duplicates.outputs.new_failures) }}
     uses: ./.github/workflows/claude_apply_patch.yml
@@ -483,7 +725,7 @@ jobs:
       repository: ${{ matrix.repository }}
       head_sha: ${{ matrix.head_sha }}
       issue_number: ${{ matrix.issue_number }}
-      artifact_name: "autoverify-patch-${{ matrix.job_id }}"
+      artifact_name: "validated-patch-${{ matrix.job_id }}"
       # Empty, not some placeholder bot login: this flow is fully automatic
       # (no human asked for this specific run), so there's no legitimate
       # identity to attribute the commit to - claude_apply_patch.yml treats
