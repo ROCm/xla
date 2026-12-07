@@ -175,6 +175,9 @@ TEST(RocmComputeCapability, Accessors) {
   EXPECT_FALSE(
       RocmComputeCapability{"gfx1250-strict"}.has_cluster_multicast_support());
   EXPECT_FALSE(RocmComputeCapability{"gfx950"}.has_cluster_multicast_support());
+  EXPECT_EQ(RocmComputeCapability{"gfx1250"}.max_cluster_size(), 16);
+  EXPECT_EQ(RocmComputeCapability{"gfx1250-strict"}.max_cluster_size(), 16);
+  EXPECT_EQ(RocmComputeCapability{"gfx950"}.max_cluster_size(), 1);
 
   EXPECT_TRUE(RocmComputeCapability{"gfx942"}.has_peer_visible_atomics());
   EXPECT_TRUE(RocmComputeCapability{"gfx950"}.has_peer_visible_atomics());

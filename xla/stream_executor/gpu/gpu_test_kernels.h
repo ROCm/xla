@@ -49,8 +49,8 @@ absl::StatusOr<internal::CopyKernel::KernelType> LoadCopyTestKernel(
 absl::StatusOr<internal::DynShmemKernel::KernelType> LoadDynShmemTestKernel(
     StreamExecutor* executor);
 
-// Workgroup cluster kernels. They are only registered for ROCm and do nothing
-// on targets other than gfx1250.
+// Workgroup cluster kernels. They are only registered for ROCm and trap on
+// targets other than gfx1250.
 //
 // ClusterIdKernel(out) writes, for every block `b`, the cluster ID, the
 // block's ID within its cluster and `b` to out[3 * b], out[3 * b + 1] and

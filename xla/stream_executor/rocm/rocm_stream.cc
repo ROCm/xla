@@ -454,15 +454,9 @@ absl::Status LaunchRocmKernel(
     unsigned int block_dim_x, unsigned int block_dim_y,
     unsigned int block_dim_z, unsigned int shared_mem_bytes, hipStream_t stream,
     void** kernel_params, void** extra) {
-  if (cluster_dim_x == 1 && cluster_dim_y == 1 && cluster_dim_z == 1) {
-    return LaunchRocmKernel(executor, kernel_name, function, grid_dim_x,
-                            grid_dim_y, grid_dim_z, block_dim_x, block_dim_y,
-                            block_dim_z, shared_mem_bytes, stream,
-                            kernel_params, extra);
-  }
-  // The HIP 7.2 headers don't define hipLaunchAttributeClusterDimension;
-  // HIP 7.16 is the oldest release known to have it.
-#if HIP_VERSION >= 71600000
+  // The ROCm 7.2 headers don't define hipLaunchAttributeClusterDimension, and
+  // ROCm 7.13 defines it but rejects it in hipDrvLaunchKernelEx.
+#if TF_ROCM_VERSION >= 71400
   std::unique_ptr<ActivateContext> activation = executor->Activate();
   VLOG(2) << "launching kernel: " << kernel_name << "; cdx: " << cluster_dim_x
           << " cdy: " << cluster_dim_y << " cdz: " << cluster_dim_z
@@ -502,9 +496,15 @@ absl::Status LaunchRocmKernel(
   VLOG(2) << "successfully launched kernel";
   return absl::OkStatus();
 #else
+  if (cluster_dim_x == 1 && cluster_dim_y == 1 && cluster_dim_z == 1) {
+    return LaunchRocmKernel(executor, kernel_name, function, grid_dim_x,
+                            grid_dim_y, grid_dim_z, block_dim_x, block_dim_y,
+                            block_dim_z, shared_mem_bytes, stream,
+                            kernel_params, extra);
+  }
   return absl::UnimplementedError(
       absl::StrCat("Launching ROCm kernel ", kernel_name,
-                   " with cluster dimensions requires HIP 7.16 or newer"));
+                   " with cluster dimensions requires ROCm 7.14 or newer"));
 #endif
 }
 

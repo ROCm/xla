@@ -229,8 +229,9 @@ class RocmComputeCapability {
     return gfx_version() == "gfx1250";
   }
 
-  // Maximum number of workgroups in a cluster.
-  static constexpr int kMaxClusterSize = 16;
+  // Maximum number of workgroups in a cluster, 1 without workgroup clusters.
+  // On gfx1250 it is bounded by the workgroup mask of cluster loads.
+  int max_cluster_size() const { return gfx1250() ? 16 : 1; }
 
   int threads_per_warp() const { return gfx9_mi100_or_later() ? 64 : 32; }
 

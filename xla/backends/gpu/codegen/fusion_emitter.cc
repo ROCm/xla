@@ -165,11 +165,12 @@ absl::Status AnnotateKernelLaunchDimensions(
         << ") must be divisible by cluster dimensions (" << cluster.ToString()
         << ").";
     if (is_amdgpu) {
-      TF_RET_CHECK(cluster.x * cluster.y * cluster.z <=
-                   se::RocmComputeCapability::kMaxClusterSize)
+      const uint64_t max_cluster_size =
+          device_info.rocm_compute_capability().max_cluster_size();
+      TF_RET_CHECK(cluster.x * cluster.y * cluster.z <= max_cluster_size)
           << "Kernel '" << kernel->getName().str() << "' cluster dimensions ("
           << cluster.ToString() << ") exceed the maximum cluster size of "
-          << se::RocmComputeCapability::kMaxClusterSize << " workgroups.";
+          << max_cluster_size << " workgroups.";
     }
   }
 

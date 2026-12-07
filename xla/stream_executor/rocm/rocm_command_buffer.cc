@@ -34,7 +34,7 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "rocm/include/hip/driver_types.h"
 #include "rocm/include/hip/hip_runtime.h"
-#include "tsl/platform/casts.h"
+#include "rocm/rocm_config.h"
 #include "xla/stream_executor/bit_pattern.h"
 #include "xla/stream_executor/command_buffer.h"
 #include "xla/stream_executor/device_address.h"
@@ -49,6 +49,7 @@ limitations under the License.
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/statusor.h"
+#include "tsl/platform/casts.h"
 
 namespace stream_executor::gpu {
 namespace {
@@ -92,17 +93,16 @@ GraphNodeHandle FromHipGraphHandle(hipGraphNode_t handle) {
   return absl::bit_cast<GpuCommandBuffer::GraphNodeHandle>(handle);
 }
 
-// Sets the cluster dimensions launch attribute on a kernel node. A 1x1x1
-// cluster is launched as a regular kernel, like in RocmStream.
+// Sets the cluster dimensions launch attribute on a kernel node. Without the
+// attribute, a 1x1x1 cluster is left as a regular kernel node.
 absl::Status SetKernelNodeClusterDims(
     hipGraphNode_t node, const std::optional<ClusterDim>& cluster_dims) {
-  if (!cluster_dims.has_value() ||
-      (cluster_dims->x == 1 && cluster_dims->y == 1 && cluster_dims->z == 1)) {
+  if (!cluster_dims.has_value()) {
     return absl::OkStatus();
   }
-  // The HIP 7.2 headers don't define hipLaunchAttributeClusterDimension;
-  // HIP 7.16 is the oldest release known to have it.
-#if HIP_VERSION >= 71600000
+  // The ROCm 7.2 headers don't define hipLaunchAttributeClusterDimension, and
+  // ROCm 7.13 defines it but rejects it on graph kernel nodes.
+#if TF_ROCM_VERSION >= 71400
   hipKernelNodeAttrValue value{};
   value.clusterDim.x = static_cast<unsigned int>(cluster_dims->x);
   value.clusterDim.y = static_cast<unsigned int>(cluster_dims->y);
@@ -111,8 +111,11 @@ absl::Status SetKernelNodeClusterDims(
                       node, hipLaunchAttributeClusterDimension, &value),
                   "Failed to set kernel node cluster dimensions");
 #else
+  if (cluster_dims->x == 1 && cluster_dims->y == 1 && cluster_dims->z == 1) {
+    return absl::OkStatus();
+  }
   return absl::UnimplementedError(
-      "HIP graph kernel nodes with cluster dimensions require HIP 7.16 or "
+      "HIP graph kernel nodes with cluster dimensions require ROCm 7.14 or "
       "newer");
 #endif
 }

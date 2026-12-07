@@ -35,6 +35,8 @@ __global__ void ClusterIdKernel(uint32_t* out) {
     out[3 * blockIdx.x + 1] = __builtin_amdgcn_cluster_workgroup_id_x();
     out[3 * blockIdx.x + 2] = blockIdx.x;
   }
+#else
+  __builtin_trap();
 #endif
 }
 
@@ -52,6 +54,8 @@ __global__ void ClusterBarrierKernel(uint32_t* data, uint32_t* out) {
   __builtin_amdgcn_s_cluster_barrier();
   __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "cluster");
   out[blockIdx.x * blockDim.x + threadIdx.x] = data[index];
+#else
+  __builtin_trap();
 #endif
 }
 }
