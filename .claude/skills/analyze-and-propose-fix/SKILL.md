@@ -78,20 +78,25 @@ each value on its own labeled line; read the values from there.
 
 ## Output contract
 
-Write every file below under `/tmp/` (if `/tmp` isn't writable in this
-sandbox, write them under `debug_tools/claude_scratch/` instead, cleaned up
-at the end same as any other scratch file, and say so plainly in
-`claude_report_comment.txt` since a workflow step won't find them anywhere
-else).
+Write every file below under `OUTPUT_DIR/` (substitute the literal path
+you were given at the top of your prompt verbatim - **never** write or
+reference a shell variable like `$RUNNER_TEMP` yourself in a Bash command:
+your Bash tool refuses any command containing one, since it can't verify
+what it would expand to before running - confirmed in production
+(ROCm/xla#1720), where this silently dropped every output file this skill
+wrote). Use the `Write` tool directly for every file below, with
+`OUTPUT_DIR/<filename>` as the literal path argument - never a Bash
+heredoc/`echo`/`cat >`, both because `Write` is the right tool for content
+you're composing anyway and because some of those commands aren't even in
+your allowed tools.
 
 | File | Written when | Content |
 |---|---|---|
-| `claude_outcome.txt` | always | exactly one line, one of the four literal strings `Fix found` / `Already fixed upstream` / `Possible fix (unverified)` / `Not resolved` |
-| `claude_issue_title.txt` | always | exactly one line - see Step 5b |
+| `claude_result.json` | always, once, at the end of Step 5b | `{"outcome": "<one of the four literal strings below>", "issue_title": "<Step 5b's one-line retitle>", "pr_title": "<only if claude_fix.patch was written - see Step 2's PR-draft note>"}` - a single JSON object, every scalar field this skill produces, written in one shot rather than as separate files |
 | `claude_report_comment.txt` | always | the entire final-report comment body - see Step 5 |
 | `claude_repro_command.json` | always (Step 1 always extracts one) | the exact original invocation, structured - see Step 1 |
-| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | captured per `.claude/skills/patch-handoff/SKILL.md` step 1 - see Step 2 |
-| `claude_pr_title.txt` / `claude_pr_body.txt` | whenever `claude_fix.patch` is written | see Step 2's PR-draft note |
+| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | `build_tools/rocm/capture_fix_patch.sh diff` output - see Step 2 |
+| `claude_pr_body.txt` | whenever `claude_fix.patch` is written | see Step 2's PR-draft note |
 
 ## Step 1 — Understand what actually failed
 
@@ -223,33 +228,34 @@ directly:
   describing it in prose, with no patch file, in a genuine
   budget-exhaustion case where writing the diff itself isn't feasible in
   the time left.
-  - **Capture it by following `.claude/skills/patch-handoff/SKILL.md` step
-    1** - that's the single source of truth for how `/tmp/claude_fix.patch`
-    gets written (never capture it by hand: this checkout has both the
-    `rocm-dev-infra` overlay and a couple of unrelated tracked-file changes
-    sitting in the working tree alongside your fix, so a careless
-    `git add -A`/bare `git diff` pulls those in too - confirmed in
-    production, ROCm/xla#1720).
+  - **If you created any scratch files during Step 3/4 (an ad hoc build
+    script, a `debug_tools/claude_scratch/` gdb wrapper), delete them now -
+    before capturing, not merely before you finish.** See
+    `rocm-build-safety`'s own note on why this specific ordering matters.
+  - **Capture it**, into `OUTPUT_DIR/claude_fix.patch` (substitute your
+    literal `OUTPUT_DIR` value in both places below, not `$RUNNER_TEMP`):
+    ```
+    build_tools/rocm/capture_fix_patch.sh diff OUTPUT_DIR/claude_git_baseline.txt OUTPUT_DIR/claude_fix.patch
+    ```
+    Never capture it by hand (`git add -A`, or a bare `git diff` with no
+    pathspec) - this checkout has both the `rocm-dev-infra` overlay and a
+    couple of unrelated tracked-file changes sitting alongside your fix, so
+    a careless capture pulls those in too (confirmed in production,
+    ROCm/xla#1720) - see the script's own header comment for the full
+    story. `claude_issue_triage.yml` already wrote
+    `claude_git_baseline.txt` there for you, before this skill even started.
 - If nothing in the code is a clear enough candidate after a genuine read
   (don't force a conclusion from a shallow skim, but don't keep reading
   indefinitely either - see the self-limiting rule above), say so plainly
   in Step 5 instead of reproducing from scratch, and write no patch file.
 
 **If you wrote `claude_fix.patch`** (from 2A's merged-fix confirmation, or
-2C's culprit), also write `claude_pr_title.txt` (`[WIP] <one-line summary>`)
-and `claude_pr_body.txt`: fill in `openxla/xla`'s own pull request template
-(`cat .github/pull_request_template.md`, or fetch it via `gh api
-repos/openxla/xla/contents/.github/pull_request_template.md --jq '.content'
-| base64 -d` if missing from this checkout) with real, specific content
-under every heading - Summary, Justification, Kind of Contribution (pick
-exactly the one that applies, delete the rest), Benchmark (omit entirely
-unless the kind is a Performance Improvement), Unit/Execution Tests (name
-the one target and "red before the fix" - a downstream job runs it to
-confirm green). Keep every section to one or two sentences - a reviewer
-skims this to decide whether to look closer, not a lab notebook. **Do
-not** write any closing "verified by..." line - this patch has not been
-independently validated yet; a later, deterministic step appends that line
-itself, only once it actually has confirmed the fix.
+2C's culprit), also invoke the `patch-handoff` skill
+(`.claude/skills/patch-handoff/SKILL.md`) to decide the PR title (folded
+into `claude_result.json` at the end of Step 5b, not written here) and
+write `claude_pr_body.txt`, with no closing "verified by..." line (a
+later, deterministic step appends that itself, only once it actually
+confirms the fix).
 
 ## Step 3 (only if code-related) — Reproduce, narrowed to one target
 
@@ -265,9 +271,10 @@ whether there's time left to attempt it.
 
 Re-run the extracted command narrowed to only the failing target (or
 `--test_filter=`/`--test_arg=--gtest_filter=` for one test case), wrapped in
-`docker exec rocmless-debug ...` (see
-`.claude/skills/rocm-build-safety/SKILL.md` - this skill runs on the bare
-host, the ROCm/Bazel toolchain only exists inside that container), adding:
+`docker exec CONTAINER_NAME ...` (substitute your literal value, not
+`rocmless-debug` - see `.claude/skills/rocm-build-safety/SKILL.md` for why
+and for the fact that this skill runs on the bare host, the ROCm/Bazel
+toolchain only exists inside that container), adding:
 - `--strategy=TestRunner=remote,local` (see
   `.claude/skills/rocm-build-safety/SKILL.md` - mandatory, this node has
   no GPU)
@@ -296,23 +303,25 @@ scratch `build_debug.sh` for an autotuner/codegen hang.
 
 ## Step 5 — Decide the outcome and write the final report
 
-Write `claude_outcome.txt` as exactly one of the four literal strings
-`Fix found`, `Already fixed upstream`, `Possible fix (unverified)`, `Not
-resolved`, matching which of the four shapes below you're about to write -
-get the literal string right, it's what the downstream workflow step and
-`validate_solution`'s own gate scan for.
+Decide `OUTCOME` as exactly one of the four literal strings `Fix found`,
+`Already fixed upstream`, `Possible fix (unverified)`, `Not resolved`,
+matching which of the four shapes below you're about to write - get the
+literal string right, it's what the downstream workflow step and
+`validate_solution`'s own gate scan for. You'll write it into
+`claude_result.json` at the end of Step 5b below, alongside the issue
+title (and `pr_title`, if applicable) - not as its own file.
 
 Write `claude_report_comment.txt` as **just the report body** below - no
 marker, no `**Category:**`/`**Outcome:**` header, no RESOLVED banner.
 `post_analysis_report` (the deterministic workflow step that posts this
-comment) builds all of that mechanically from `claude_outcome.txt`, the
-matrix's own `JOB_NAME`/`STEP_NAME`/`CATEGORY`, and `claude_issue_title.txt`
-(Step 5b, reused as the banner's one-line summary) - plain string
-formatting has no need for model judgment, and doing it outside this skill
-means a malformed marker or missing banner can never slip through a bad
-agent turn. (`collect_claude_debug_targets.sh`'s own Phase 2, and any later
-`@claude` follow-up, scan for that marker to know this failure was already
-analyzed - which is exactly why it's safer built deterministically.)
+comment) builds all of that mechanically from `claude_result.json`'s
+`outcome`/`issue_title` fields and the matrix's own
+`JOB_NAME`/`STEP_NAME`/`CATEGORY` - plain string formatting has no need for
+model judgment, and doing it outside this skill means a malformed marker
+or missing banner can never slip through a bad agent turn.
+(`collect_claude_debug_targets.sh`'s own Phase 2, and any later `@claude`
+follow-up, scan for that marker to know this failure was already analyzed
+- which is exactly why it's safer built deterministically.)
 
 Keep the comment reasonably tight regardless: GitHub caps a single comment
 body at 65536 characters - trim log excerpts, diffs, and backtraces to the
@@ -351,15 +360,23 @@ reproduce and confirm anything: report with:
   `claude_fix.patch` and `claude_repro_command.json` - on its own, right
   after this report is posted.
 
-**Fix found** (you derived it yourself *and* verified it - only reachable
-if Steps 2/3 actually ran and finished within budget): before reporting,
-re-run the exact originally-failing target/test case one more time and
-confirm it now passes. Then report with:
+**Fix found** (you derived it yourself *and* confirmed it once - only
+reachable if Steps 2/3 actually ran and finished within budget): before
+reporting, re-run the exact originally-failing target/test case one more
+time and confirm it now passes. Then report with:
 - A short root-cause summary.
-- The fix as a diff, captured per Step 2's note (`.claude/skills/
-  patch-handoff/SKILL.md` step 1), in a \`\`\`diff fenced code block (also
+- The fix as a diff, captured per Step 2's note
+  (`capture_fix_patch.sh diff`), in a \`\`\`diff fenced code block (also
   captured verbatim in `claude_fix.patch` per the Output contract).
 - The command you used to confirm it passes, and its outcome.
+- A line making clear this one run isn't the final word: `This will be
+  independently re-verified under heavy repetition before a PR opens -
+  no action needed for that. For anything else, post a new comment on
+  this issue starting with \`@claude <what you'd like investigated>\`.`
+  `claude_validate_fix.yml` treats this outcome exactly like "Possible fix
+  (unverified)" - a single run, even one you confirmed yourself, doesn't
+  rule out flakiness on inherently noisy nightly GPU CI, so this still goes
+  through the same red→green→red check before anything is opened.
 
 **Not resolved**: report with:
 - The failure signature (crash / hang / wrong result / build error) and
@@ -371,14 +388,14 @@ confirm it now passes. Then report with:
 - A concrete, specific suggestion for the next debugging step. Never end
   with a vague "could not reproduce" with no supporting detail.
 
-## Step 5b — Write the new issue title
+## Step 5b — Write the new issue title, then claude_result.json
 
 The issue was created with a generic placeholder title
 (`Nightly CI Failure: JOB_NAME / STEP_NAME`). Now that you've actually
-analyzed it, write `claude_issue_title.txt` with something a human can
-recognize at a glance in an issue list, without opening it: exactly one
-line, `<one-line summary of what actually broke, ≤80 characters> (JOB_NAME
-/ STEP_NAME)` - lead with the summary (that's the part worth scanning for;
+analyzed it, decide `ISSUE_TITLE` as something a human can recognize at a
+glance in an issue list, without opening it: exactly one line,
+`<one-line summary of what actually broke, ≤80 characters> (JOB_NAME /
+STEP_NAME)` - lead with the summary (that's the part worth scanning for;
 the job/step suffix is there for cross-referencing with CI logs, not for
 skimming) and keep it concrete and specific to this failure, e.g. `HSA
 frame-buffer vs. HIP VRAM size mismatch on gfx950 (execute-xla-ut-sanitizers
@@ -389,14 +406,23 @@ usually has a concrete symptom (a specific crash, a specific wrong value, a
 specific timeout) worth naming, which is more useful here than the raw
 job/step string alone.
 
-This is always safe to write, however you phrase it: every lookup that
+This is always safe to pick, however you phrase it: every lookup that
 needs to find this issue again keys off the `<!-- rocm-nightly-failure:
 JOB_NAME / STEP_NAME -->` marker already sitting in the issue's body, never
 the title - so a retitle here cannot break anything downstream, including a
 later run finding this same issue again for a recurrence of the same
 signature.
 
-For a `Fix found`/`Already fixed upstream` outcome, `post_analysis_report`
-also reuses this same line verbatim as the one-line summary in the RESOLVED
+For an `Already fixed upstream` outcome specifically, `post_analysis_report`
+reuses this same line verbatim as the one-line summary in the RESOLVED
 banner it prepends to your report comment (see Step 5) - no separate
-summary file needed, so write it with that dual use in mind.
+summary field needed, so phrase it with that dual use in mind.
+
+**Now use the `Write` tool to write `OUTPUT_DIR/claude_result.json`** - the
+one manifest file this skill produces, in one shot:
+```json
+{"outcome": "Possible fix (unverified)", "issue_title": "HSA frame-buffer vs. HIP VRAM size mismatch on gfx950 (execute-xla-ut-sanitizers (asan) / Test XLA [asan] [single_gpu])"}
+```
+Always include `outcome` and `issue_title`. Include `pr_title` too,
+whenever (and only when) you wrote `claude_fix.patch` in Step 2 - see that
+step's PR-draft note for what belongs there.

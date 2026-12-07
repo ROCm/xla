@@ -171,7 +171,7 @@ redirect it."
         gh issue comment "$ISSUE_NUMBER" --repo "$CI_REPO" --body "$FINAL_BODY" >/dev/null \
             || echo "Warning: could not post final report on #${ISSUE_NUMBER}" >&2
 
-        TITLE_SUMMARY=$(printf '%s' "$ROOT_CAUSE" | cut -c1-80)
+        TITLE_SUMMARY=$(printf '%s' "$ROOT_CAUSE" | head -n1 | cut -c1-80)
         gh issue edit "$ISSUE_NUMBER" --repo "$CI_REPO" \
             --title "${TITLE_SUMMARY} (${SIGNATURE})" >/dev/null 2>&1 \
             || echo "Warning: could not retitle #${ISSUE_NUMBER}" >&2

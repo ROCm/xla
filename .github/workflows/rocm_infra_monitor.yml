@@ -64,6 +64,7 @@ on:
       - ".github/workflows/rocm_infra_monitor.yml"
       - ".github/workflows/claude_issue_triage.yml"
       - ".github/workflows/claude_apply_patch.yml"
+      - ".github/workflows/claude_validate_fix.yml"
       - "build_tools/rocm/get_last_pipeline_run.sh"
       - "build_tools/rocm/get_monitoring_window.sh"
       - "build_tools/rocm/get_runs_since.sh"
@@ -74,6 +75,7 @@ on:
       - "build_tools/rocm/collect_classify_input.sh"
       - "build_tools/rocm/apply_classification.sh"
       - "build_tools/rocm/validate_proposed_fix.sh"
+      - "build_tools/rocm/capture_fix_patch.sh"
       - ".claude/skills/classify-nightly-failure/SKILL.md"
       - ".claude/skills/analyze-and-propose-fix/SKILL.md"
       - ".claude/skills/check-root-cause-duplicate/SKILL.md"
@@ -91,9 +93,14 @@ on:
 #                            -> analyze job (analyze-and-propose-fix skill, Steps 1-4)
 #   6. Post solution          -> post_analysis_report job (plain bash, no agent)
 #   7. Validate solution (reproduce -> apply -> revert)
-#                            -> validate_solution job (plain bash, validate_proposed_fix.sh -
-#                               no agent; a human `@claude verify this` still goes through
-#                               respond-to-mention via rocm_infra_agent.yml instead)
+#                            -> validate_solution job, calling the shared
+#                               claude_validate_fix.yml reusable workflow (plain
+#                               bash, validate_proposed_fix.sh - no agent). A
+#                               human's own `@claude verify this` reaches this
+#                               same reusable workflow too, via
+#                               rocm_infra_agent.yml's `validate_mention_fix`
+#                               job, once respond-to-mention leaves its own
+#                               candidate fix behind in the same shape.
 #   8. Create PR              -> apply_auto_verified_patch job, claude_apply_patch.yml
 #   9. Post PR result         -> claude_apply_patch.yml's own last step
 jobs:
@@ -434,6 +441,9 @@ jobs:
       issue_number: ${{ matrix.issue_number }}
       already_handled_marker: "<!-- rocm-nightly-claude-debug:${{ matrix.job_name }} / ${{ matrix.step_name }} -->"
       claude_step_name: Analyze & Propose Solution
+      # Unique per run and per matrix entry - see claude_issue_triage.yml's
+      # own container_name input for why this must never be a fixed name.
+      container_name: "rocmless-${{ github.run_id }}-analyze-${{ matrix.job_id }}"
       # The 5-minute analysis cap mentioned below only covers
       # understanding-what-failed/code-reading, not an actual bazel
       # build+test - that can legitimately take much longer, so
@@ -445,7 +455,7 @@ jobs:
       job_timeout_minutes: 35
       claude_timeout_minutes: 30
       max_turns: 60
-      allowed_tools: "Skill,Bash(gh api *),Bash(gh run view *),Bash(gh search prs *),Bash(gh pr diff *),Bash(gh pr view *),Bash(git *),Bash(docker exec rocmless-debug *),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
+      allowed_tools: "Skill,Bash(gh api *),Bash(gh run view *),Bash(gh search prs *),Bash(gh pr diff *),Bash(gh pr view *),Bash(git *),Bash(docker exec rocmless-*),Bash(build_tools/rocm/*),Bash(bazel *),Bash(gdb *),Bash(objdump *),Bash(grep *),Bash(cat *),Bash(timeout *),Read,Grep,Glob,Write,Edit"
       artifact_name: "analyze-patch-${{ matrix.job_id }}"
       prompt: |
         CI REPO (for job logs / the issue below): ROCm/xla
@@ -501,13 +511,14 @@ jobs:
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           name: "analyze-patch-${{ matrix.job_id }}"
-          path: /tmp
+          path: ${{ runner.temp }}
 
       - name: Post report and retitle
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ steps.download.outcome }}" != "success" ] || [ ! -s /tmp/claude_outcome.txt ]; then
+          RESULT_JSON="$RUNNER_TEMP/claude_result.json"
+          if [ "${{ steps.download.outcome }}" != "success" ] || [ ! -s "$RESULT_JSON" ]; then
             echo "No analysis result to post for issue #${{ matrix.issue_number }} - already handled or nothing produced." >&2
             exit 0
           fi
@@ -520,11 +531,21 @@ jobs:
           # marker (which collect_claude_debug_targets.sh's Phase 2, and
           # any later @claude follow-up, depend on to avoid re-analyzing
           # this same failure) can never slip through a bad agent turn.
-          OUTCOME=$(cat /tmp/claude_outcome.txt)
+          OUTCOME=$(jq -r '.outcome' "$RESULT_JSON")
+          ISSUE_TITLE=$(jq -r '.issue_title // empty' "$RESULT_JSON")
           MARKER="<!-- rocm-nightly-claude-debug:${{ matrix.job_name }} / ${{ matrix.step_name }} -->"
           {
-            if [ "$OUTCOME" = "Fix found" ] || [ "$OUTCOME" = "Already fixed upstream" ]; then
-              echo "> **RESOLVED** — $(head -n1 /tmp/claude_issue_title.txt 2>/dev/null)"
+            # "Fix found" deliberately excluded here even though it's a
+            # genuine fix, confirmed once by the proposing skill itself: it
+            # still has to clear claude_validate_fix.yml's own
+            # heavy-repetition check (same as "Possible fix (unverified)")
+            # before a PR exists, so claiming "it's done" this early would
+            # be premature and could later contradict a "Not applicable"
+            # follow-up comment. Only "Already fixed upstream" (a merged
+            # commit, not this pipeline's own change) is genuinely done
+            # with nothing further to validate.
+            if [ "$OUTCOME" = "Already fixed upstream" ]; then
+              echo "> **RESOLVED** — ${ISSUE_TITLE}"
               echo "> React 👍 if you want this dropped, or just ignore it - it's done."
               echo
             fi
@@ -532,26 +553,26 @@ jobs:
             echo "**Category:** ${{ matrix.category }}"
             echo "**Outcome:** $OUTCOME"
             echo
-            cat /tmp/claude_report_comment.txt
-          } > /tmp/claude_final_comment.txt
+            cat "$RUNNER_TEMP/claude_report_comment.txt"
+          } > "$RUNNER_TEMP/claude_final_comment.txt"
 
           gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla \
-            --body-file /tmp/claude_final_comment.txt
+            --body-file "$RUNNER_TEMP/claude_final_comment.txt"
 
-          if [ -s /tmp/claude_issue_title.txt ]; then
+          if [ -n "$ISSUE_TITLE" ]; then
             # Truncate to GitHub's 256-char issue title limit (the model
             # never checks this itself) and don't let a retitle failure
             # fail this entry's job - one bad title must not block
             # validate_solution/apply_auto_verified_patch for every other
-            # entry in the matrix. `head -n1` first: the contract is "exactly
-            # one line", but an errant multi-line file would otherwise pass
-            # embedded newlines straight into `--title`. `cut -c` counts
-            # bytes, not characters, so this can still split a multi-byte
-            # UTF-8 character at the boundary - acceptable here since the
-            # whole call is already non-fatal and this is just a length cap,
-            # not a correctness requirement.
+            # entry in the matrix. `head -n1` first: the contract is
+            # "exactly one line", but a JSON string value can still encode
+            # an embedded `\n`, which `jq -r` would turn into a real
+            # newline. `cut -c` counts bytes, not characters, so this can
+            # still split a multi-byte UTF-8 character at the boundary -
+            # acceptable here since the whole call is already non-fatal and
+            # this is just a length cap, not a correctness requirement.
             gh issue edit "${{ matrix.issue_number }}" --repo ROCm/xla \
-              --title "$(head -n1 /tmp/claude_issue_title.txt | cut -c1-256)" \
+              --title "$(printf '%s' "$ISSUE_TITLE" | head -n1 | cut -c1-256)" \
               || echo "Warning: could not retitle issue #${{ matrix.issue_number }}" >&2
           fi
 
@@ -559,16 +580,12 @@ jobs:
     # Fully deterministic replacement for auto_verify's old call into the
     # respond-to-mention skill, for this automatic path only - a human's
     # own `@claude verify this` still goes through respond-to-mention via
-    # rocm_infra_agent.yml, since arbitrary custom instructions genuinely
-    # need an agent. Once analyze-and-propose-fix has left a candidate fix
-    # as a plain diff plus the exact original command, applying it and
-    # reading bazel's own exit code is mechanical - no model judgment
-    # needed. build-only-xla: needs docker + RBE network access, not the
-    # LLM gateway, but no reason to introduce a second runner pool for one
-    # job that otherwise needs the same environment check_duplicates/
-    # classify/analyze already run on.
+    # rocm_infra_agent.yml, which hands its own candidate fix to this exact
+    # same reusable workflow (see that file's `validate_mention_fix` job) -
+    # once a model has left a candidate fix as a plain diff plus the exact
+    # original command, applying it and reading bazel's own exit code is
+    # mechanical, with no model judgment needed either way.
     name: "Validate Solution: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
-    runs-on: build-only-xla
     needs: [classify, analyze, post_analysis_report]
     # Ordering only - this job independently re-derives per-entry
     # eligibility from the downloaded artifact below (same reason
@@ -591,188 +608,19 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJson(needs.classify.outputs.analyzable_failures) }}
-    steps:
-      # Cheapest check first, before paying for checkout/container: same
-      # rationale claude_issue_triage.yml's own "Check whether this was
-      # already acted on" step documents.
-      - name: Check whether this was already validated
-        id: already_handled
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          MARKER="<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:auto -->"
-          COMMENTS=$(gh api --paginate "/repos/ROCm/xla/issues/${{ matrix.issue_number }}/comments" --jq '[.[].body] | join("\n")')
-          if printf '%s' "$COMMENTS" | grep -qF "$MARKER"; then
-            echo "Already validated - skipping" >&2
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # build-only-xla is a persistent self-hosted runner, same as
-      # claude_issue_triage.yml's own cleanup step (see there for the full
-      # rationale) - without this, a stale file left by a previous entry's
-      # run on this runner could get treated as this entry's own (wrong
-      # repro command, wrong PR title, or a stale claude_pr_body.txt that
-      # the "Post result" step below only ever appends to, never
-      # overwrites).
-      - name: Clean up stale /tmp/claude_* files from a previous run
-        if: steps.already_handled.outputs.skip != 'true'
-        run: rm -f /tmp/claude_* /tmp/validate_outcome.txt
-
-      - name: Download analysis result, if any was produced
-        id: download
-        if: steps.already_handled.outputs.skip != 'true'
-        continue-on-error: true
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
-        with:
-          name: "analyze-patch-${{ matrix.job_id }}"
-          path: /tmp
-
-      # Replaces the old required_marker comment-text scan with a
-      # structured check against the files themselves - strictly more
-      # robust than grepping for a literal string in a comment body.
-      - name: Check there is a candidate fix to validate
-        id: gate
-        if: steps.already_handled.outputs.skip != 'true'
-        run: |
-          if [ "${{ steps.download.outcome }}" != "success" ]; then
-            echo "No analysis artifact - nothing to validate." >&2
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          elif [ "$(cat /tmp/claude_outcome.txt 2>/dev/null)" != "Possible fix (unverified)" ]; then
-            echo "Outcome was not 'Possible fix (unverified)' - nothing to validate." >&2
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          elif [ ! -s /tmp/claude_fix.patch ]; then
-            echo "No patch file - nothing to validate." >&2
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          elif [ ! -s /tmp/claude_repro_command.json ]; then
-            echo "No repro command file - nothing to validate against." >&2
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout the commit that failed
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ matrix.repository }}
-          ref: ${{ matrix.head_sha }}
-          persist-credentials: false
-
-      - name: Populate missing upstream ROCm build tools
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && hashFiles('build_tools/rocm/run_xla_ci_build.sh') == ''
-        run: |
-          tmpdir="$(mktemp -d)"
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/openxla/xla.git "$tmpdir"
-          git -C "$tmpdir" sparse-checkout set build_tools/rocm
-          cp -a "$tmpdir/build_tools/rocm/." build_tools/rocm/
-
-      # Same overlay claude_issue_triage.yml's own step documents in full -
-      # this is what actually gets validate_proposed_fix.sh itself onto
-      # disk for a checkout whose head_sha predates this pipeline change
-      # landing upstream.
-      - name: Fetch this pipeline's own config/tooling from ${{ env.DEBUG_PIPELINE_REF }}
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
-        run: |
-          git remote add rocm-xla https://github.com/ROCm/xla.git
-          git fetch rocm-xla "${{ env.DEBUG_PIPELINE_REF }}"
-          git restore --source=FETCH_HEAD --worktree -- .claude
-          overlay_dir="$(mktemp -d)"
-          git archive FETCH_HEAD -- .github build_tools/rocm ci-metrics debug_tools perf-metrics perf_tools scaling_book \
-            | tar -x -C "$overlay_dir"
-          cp -rn "$overlay_dir"/. ./
-
-      - name: Start rocmless container
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
-        run: |
-          docker run -d --name rocmless-debug \
-            -v "$(pwd)":"$(pwd)" -w "$(pwd)" \
-            -v /data/temp-rbe-cert.crt:/data/temp-rbe-cert.crt:ro \
-            -v /data/temp-rbe-cert.key:/data/temp-rbe-cert.key:ro \
-            -v /data/bb-rbe-ca.crt:/data/bb-rbe-ca.crt:ro \
-            -v /data/bb-rbe-client.key:/data/bb-rbe-client.key:ro \
-            -v /data/bb-rbe-client.crt:/data/bb-rbe-client.crt:ro \
-            ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f \
-            sleep infinity
-
-      - name: Validate proposed fix
-        id: validate
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
-        run: |
-          build_tools/rocm/validate_proposed_fix.sh \
-            /tmp/claude_repro_command.json /tmp/claude_fix.patch /tmp/validate_outcome.txt
-
-      # Deliberately posted without the `:auto` marker (unlike "Post
-      # result" below): an infrastructure problem (RBE outage, docker exec
-      # failure, ...) is not a validation outcome, so this run must not be
-      # mistaken for a completed one - collect_claude_debug_targets.sh's
-      # Phase 2 never re-queues an entry once any `:auto` comment exists,
-      # and this job otherwise fails silently from a human's perspective
-      # (no comment at all), permanently stranding an otherwise-good fix
-      # until someone happens to notice the red job and asks `@claude
-      # verify this` by hand.
-      - name: Post infra-failure notice, if validation could not run
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && failure() && steps.validate.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla --body \
-            "⚠️ Automatic validation of the proposed fix hit an infrastructure problem (not a verdict on the fix itself) and could not complete. Post \`@claude verify this\` to retry it by hand."
-
-      - name: Post result and prepare PR artifact
-        id: result
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && steps.validate.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          MARKER="<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:auto -->"
-          OUTCOME=$(cat /tmp/validate_outcome.txt)
-
-          # Each message built on a single logical line (newline via $'\n',
-          # not an embedded literal newline) so every line of this block
-          # stays indented consistently for YAML's own block-scalar rules.
-          case "$OUTCOME" in
-            never_reproduced)
-              BODY="${MARKER}"$'\n'"❌ **Not applicable** — could not reproduce the original failure even without the fix, across repeated runs. (validated automatically)" ;;
-            fix_insufficient)
-              BODY="${MARKER}"$'\n'"❌ **Not applicable** — the fix was applied but the target still failed under the same repeated run. (validated automatically)" ;;
-            not_caused_by_fix)
-              BODY="${MARKER}"$'\n'"❌ **Not applicable** — still green even after reverting the fix, so the earlier green wasn't caused by it (worker/cache noise, or the original failure itself was flaky). (validated automatically)" ;;
-            patch_apply_failed)
-              BODY="${MARKER}"$'\n'"⚠️ Proposed fix no longer applies cleanly to this commit — needs a human look. (validated automatically)" ;;
-            patch_out_of_scope)
-              BODY="${MARKER}"$'\n'"⚠️ Proposed fix touches \`AGENTS.md\` or \`.claude/\` — out of scope for an automatic fix, needs a human look. (validated automatically)" ;;
-            verified)
-              BODY="${MARKER}"$'\n'"✅ **Verified** — opening a draft PR with the fix now. A follow-up comment will link to it once opened. (validated automatically)" ;;
-            *)
-              echo "Unexpected outcome: ${OUTCOME}" >&2
-              exit 1 ;;
-          esac
-
-          gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla --body "$BODY"
-
-          if [ "$OUTCOME" = "verified" ]; then
-            printf '\nAutomatically verified by reproducing the original failure under heavy\nrepetition, applying this fix (green), and reverting it (red again) to\nconfirm causality - see https://github.com/ROCm/xla/issues/%s.\n' \
-              "${{ matrix.issue_number }}" >> /tmp/claude_pr_body.txt
-            echo "verified=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Upload validated patch, if verified
-        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && steps.result.outputs.verified == 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: "validated-patch-${{ matrix.job_id }}"
-          path: |
-            /tmp/claude_fix.patch
-            /tmp/claude_pr_title.txt
-            /tmp/claude_pr_body.txt
-          if-no-files-found: ignore
-          retention-days: 1
-
-      - name: Stop rocmless container
-        if: always()
-        run: docker rm -f rocmless-debug || true
+    uses: ./.github/workflows/claude_validate_fix.yml
+    with:
+      repository: ${{ matrix.repository }}
+      head_sha: ${{ matrix.head_sha }}
+      debug_pipeline_ref: ${{ github.head_ref || github.ref_name }}
+      issue_number: ${{ matrix.issue_number }}
+      artifact_name: "analyze-patch-${{ matrix.job_id }}"
+      already_validated_marker: "<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:auto -->"
+      validated_artifact_name: "validated-patch-${{ matrix.job_id }}"
+      # Unique per run and per matrix entry - see claude_validate_fix.yml's
+      # own container_name input for why this must never be a fixed name.
+      container_name: "rocmless-${{ github.run_id }}-validate-${{ matrix.job_id }}"
+    secrets: inherit
 
   apply_auto_verified_patch:
     name: "Create PR: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
@@ -800,7 +648,7 @@ jobs:
       # Deliberately not `needs.validate_solution`'s own per-entry result,
       # and deliberately `check_duplicates`'s full, unfiltered array rather
       # than `classify`'s filtered one - see rocm_infra_agent.yml's
-      # `apply_patch_and_open_pr` for why reusable-workflow matrix outputs
+      # `apply_mention_patch` for why reusable-workflow matrix outputs
       # can't be read that way. This job already tolerates "no such
       # artifact" as the normal/expected outcome for every entry that
       # wasn't verified (no fix was ever proposed, it didn't pan out, or it

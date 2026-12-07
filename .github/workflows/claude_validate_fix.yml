@@ -1,0 +1,271 @@
+# Copyright 2026 The OpenXLA Authors. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ==============================================================================
+#
+# Shared by rocm_infra_monitor.yml's `validate_solution` job (a candidate fix
+# analyze-and-propose-fix left behind for a nightly failure) and
+# rocm_infra_agent.yml's `validate_mention_fix` job (a candidate fix
+# respond-to-mention left behind for a human's `@claude verify this` on a
+# per-failure issue) - both reach this the same way: a model already decided
+# a fix was worth trying and left it as a plain diff plus the exact original
+# repro command (claude_repro_command.json + claude_fix.patch +
+# claude_result.json with outcome == "Possible fix (unverified)" or
+# "Fix found" + claude_pr_body.txt, no "verified by..." line yet).
+# "Fix found" (the agent re-ran the target itself once and saw it pass)
+# still goes through this same heavy-repetition check rather than skipping
+# straight to a PR - a single run, agent-side or not, doesn't rule out
+# flakiness on inherently noisy nightly GPU CI, which is exactly what the
+# repeated reproduce->apply->revert cycle below is for. From there, applying
+# the patch and reading bazel's own exit code is entirely mechanical - no
+# model judgment needed - so this extracted reusable workflow is what
+# actually does that, once, instead of either caller re-deriving the same
+# cycle by hand. A plain `@claude <anything else>` instruction still goes
+# through respond-to-mention/respond-to-issue's own agent judgment for
+# everything other than "is this specific candidate fix real" - this
+# workflow never decides *what* the fix should be, only whether one that
+# already exists actually works.
+
+name: Claude Validate Fix
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: 'Repo the candidate fix was generated against (almost always openxla/xla)'
+        required: true
+        type: string
+      head_sha:
+        description: 'The exact commit the candidate fix was generated against, to check out'
+        required: true
+        type: string
+      debug_pipeline_ref:
+        description: "Branch to fetch this repo's own .claude/ config and tooling overlay from"
+        required: true
+        type: string
+      issue_number:
+        description: 'Issue to post the validation result comment on'
+        required: true
+        type: string
+      artifact_name:
+        description: 'Name the candidate (claude_repro_command.json + claude_fix.patch + claude_result.json + claude_pr_body.txt) was uploaded under'
+        required: true
+        type: string
+      already_validated_marker:
+        description: 'Exact HTML comment marker string - if already present in any comment on the issue, this run does nothing. Callers construct this themselves: the nightly-monitor path keys by failure signature alone, but a human-triggered candidate must also key by instructions_hash, since two different @claude comments on the same issue validate independently.'
+        required: true
+        type: string
+      validated_artifact_name:
+        description: 'Name to upload the verified patch + PR title/body under, for the calling workflow''s own apply job to consume'
+        required: true
+        type: string
+      container_name:
+        description: 'Unique name for this run''s rocmless sidecar container - callers compute this from their own matrix entry, never a fixed literal. Same rationale as claude_issue_triage.yml''s own input: a fixed name on build-only-xla (a persistent, shared runner) would let one job''s startup cleanup kill another job''s still-running container mid-build - confirmed as a real risk in review, ROCm/xla#1720.'
+        required: true
+        type: string
+
+jobs:
+  validate:
+    name: "Validate Fix: issue #${{ inputs.issue_number }}"
+    runs-on: build-only-xla
+    # Each phase below can run up to 1000 executions
+    # (--runs_per_test=20 x --test_arg=--gtest_repeat=50) up to three times
+    # (baseline, post-fix, post-revert) - this bounds the whole job, same as
+    # the old auto_verify job this replaced.
+    timeout-minutes: 180
+    steps:
+      # Cheapest check first, before paying for checkout/container - same
+      # rationale claude_issue_triage.yml's own "Check whether this was
+      # already acted on" step documents.
+      - name: Check whether this was already validated
+        id: already_handled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          COMMENTS=$(gh api --paginate "/repos/ROCm/xla/issues/${{ inputs.issue_number }}/comments" --jq '[.[].body] | join("\n")')
+          if printf '%s' "$COMMENTS" | grep -qF '${{ inputs.already_validated_marker }}'; then
+            echo "Already validated - skipping" >&2
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download candidate fix, if any was produced
+        id: download
+        if: steps.already_handled.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}
+
+      # Structured check against the files themselves, not a comment-text
+      # scan - strictly more robust than grepping for a literal string in a
+      # comment body. Accepts both "Possible fix (unverified)" and
+      # "Fix found": the latter means the proposing skill already re-ran the
+      # target once and saw it pass, but that single run is no substitute
+      # for this job's own heavy-repetition causality check on inherently
+      # flaky nightly GPU CI, so it goes through the exact same validation
+      # rather than skipping straight to a PR.
+      - name: Check there is a candidate fix to validate
+        id: gate
+        if: steps.already_handled.outputs.skip != 'true'
+        run: |
+          OUTCOME="$(jq -r '.outcome // empty' "$RUNNER_TEMP/claude_result.json" 2>/dev/null)"
+          if [ "${{ steps.download.outcome }}" != "success" ]; then
+            echo "No candidate artifact - nothing to validate." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          elif [ "$OUTCOME" != "Possible fix (unverified)" ] && [ "$OUTCOME" != "Fix found" ]; then
+            echo "Outcome was not 'Possible fix (unverified)' or 'Fix found' - nothing to validate." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          elif [ ! -s "$RUNNER_TEMP/claude_fix.patch" ]; then
+            echo "No patch file - nothing to validate." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          elif [ ! -s "$RUNNER_TEMP/claude_repro_command.json" ]; then
+            echo "No repro command file - nothing to validate against." >&2
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the commit the candidate was generated against
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+
+      - name: Populate missing upstream ROCm build tools
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && hashFiles('build_tools/rocm/run_xla_ci_build.sh') == ''
+        run: |
+          tmpdir="$(mktemp -d)"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/openxla/xla.git "$tmpdir"
+          git -C "$tmpdir" sparse-checkout set build_tools/rocm
+          cp -a "$tmpdir/build_tools/rocm/." build_tools/rocm/
+
+      # Same overlay claude_issue_triage.yml's own step documents in full -
+      # this is what actually gets validate_proposed_fix.sh itself onto
+      # disk for a checkout whose head_sha predates this pipeline change
+      # landing upstream.
+      - name: Fetch this pipeline's own config/tooling from ${{ inputs.debug_pipeline_ref }}
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        run: |
+          git remote add rocm-xla https://github.com/ROCm/xla.git
+          git fetch rocm-xla "${{ inputs.debug_pipeline_ref }}"
+          git restore --source=FETCH_HEAD --worktree -- .claude
+          overlay_dir="$(mktemp -d)"
+          git archive FETCH_HEAD -- .github build_tools/rocm ci-metrics debug_tools perf-metrics perf_tools scaling_book \
+            | tar -x -C "$overlay_dir"
+          cp -rn "$overlay_dir"/. ./
+
+      - name: Start rocmless container
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        run: |
+          # inputs.container_name is unique to this run/entry, never a
+          # fixed literal - see that input's own description for why (a
+          # fixed name on this persistent, shared runner would let one
+          # job's startup cleanup kill another job's still-running
+          # container mid-build). This `rm -f` guard only ever matches a
+          # leftover of *this exact* run/entry - e.g. a hard-cancelled
+          # previous attempt that skipped its own "Stop rocmless container"
+          # (if: always()) cleanup.
+          docker rm -f "${{ inputs.container_name }}" || true
+          docker run -d --rm --name "${{ inputs.container_name }}" \
+            -v "$(pwd)":"$(pwd)" -w "$(pwd)" \
+            -v /data/temp-rbe-cert.crt:/data/temp-rbe-cert.crt:ro \
+            -v /data/temp-rbe-cert.key:/data/temp-rbe-cert.key:ro \
+            -v /data/bb-rbe-ca.crt:/data/bb-rbe-ca.crt:ro \
+            -v /data/bb-rbe-client.key:/data/bb-rbe-client.key:ro \
+            -v /data/bb-rbe-client.crt:/data/bb-rbe-client.crt:ro \
+            ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f \
+            sleep infinity
+
+      - name: Validate proposed fix
+        id: validate
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true'
+        run: |
+          build_tools/rocm/validate_proposed_fix.sh \
+            "$RUNNER_TEMP/claude_repro_command.json" "$RUNNER_TEMP/claude_fix.patch" "$RUNNER_TEMP/validate_outcome.txt" \
+            "${{ inputs.container_name }}"
+
+      # Deliberately posted without the already_validated_marker (unlike
+      # "Post result" below): an infrastructure problem (RBE outage, docker
+      # exec failure, ...) is not a validation outcome, so this run must not
+      # be mistaken for a completed one - a caller whose own re-queue logic
+      # keys off that marker (e.g. collect_claude_debug_targets.sh's Phase
+      # 2) must still be able to retry this entry later, and this job
+      # otherwise fails silently from a human's perspective (no comment at
+      # all), permanently stranding an otherwise-good fix until someone
+      # happens to notice and asks for a retry by hand.
+      - name: Post infra-failure notice, if validation could not run
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && failure() && steps.validate.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue comment "${{ inputs.issue_number }}" --repo ROCm/xla --body \
+            "⚠️ Automatic validation of the proposed fix hit an infrastructure problem (not a verdict on the fix itself) and could not complete. Post \`@claude verify this\` to retry it by hand."
+
+      - name: Post result and prepare PR artifact
+        id: result
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && steps.validate.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MARKER='${{ inputs.already_validated_marker }}'
+          OUTCOME=$(cat "$RUNNER_TEMP/validate_outcome.txt")
+
+          # Each message built on a single logical line (newline via $'\n',
+          # not an embedded literal newline) so every line of this block
+          # stays indented consistently for YAML's own block-scalar rules.
+          case "$OUTCOME" in
+            never_reproduced)
+              BODY="${MARKER}"$'\n'"❌ **Not applicable** — could not reproduce the original failure even without the fix, across repeated runs. (validated automatically)" ;;
+            fix_insufficient)
+              BODY="${MARKER}"$'\n'"❌ **Not applicable** — the fix was applied but the target still failed under the same repeated run. (validated automatically)" ;;
+            not_caused_by_fix)
+              BODY="${MARKER}"$'\n'"❌ **Not applicable** — still green even after reverting the fix, so the earlier green wasn't caused by it (worker/cache noise, or the original failure itself was flaky). (validated automatically)" ;;
+            patch_apply_failed)
+              BODY="${MARKER}"$'\n'"⚠️ Proposed fix no longer applies cleanly to this commit — needs a human look. (validated automatically)" ;;
+            patch_out_of_scope)
+              BODY="${MARKER}"$'\n'"⚠️ Proposed fix touches \`AGENTS.md\` or \`.claude/\` — out of scope for an automatic fix, needs a human look. (validated automatically)" ;;
+            verified)
+              BODY="${MARKER}"$'\n'"✅ **Verified** — opening a draft PR with the fix now. A follow-up comment will link to it once opened. (validated automatically)" ;;
+            *)
+              echo "Unexpected outcome: ${OUTCOME}" >&2
+              exit 1 ;;
+          esac
+
+          gh issue comment "${{ inputs.issue_number }}" --repo ROCm/xla --body "$BODY"
+
+          if [ "$OUTCOME" = "verified" ]; then
+            printf '\nAutomatically verified by reproducing the original failure under heavy\nrepetition, applying this fix (green), and reverting it (red again) to\nconfirm causality - see https://github.com/ROCm/xla/issues/%s.\n' \
+              "${{ inputs.issue_number }}" >> "$RUNNER_TEMP/claude_pr_body.txt"
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload validated patch, if verified
+        if: steps.already_handled.outputs.skip != 'true' && steps.gate.outputs.proceed == 'true' && steps.result.outputs.verified == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ inputs.validated_artifact_name }}
+          path: |
+            ${{ runner.temp }}/claude_fix.patch
+            ${{ runner.temp }}/claude_result.json
+            ${{ runner.temp }}/claude_pr_body.txt
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Stop rocmless container
+        if: always()
+        run: docker rm -f "${{ inputs.container_name }}" || true

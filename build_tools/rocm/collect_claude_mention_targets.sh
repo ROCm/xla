@@ -71,7 +71,7 @@
 #   decides the real target itself (main, or ROCm/xla's own disjoint
 #   rocm-dev-infra branch, if the request turns out to be about this
 #   pipeline's own files) and overrides this by writing
-#   /tmp/claude_pr_base.txt, which claude_apply_patch.yml prefers over this
+#   claude_result.json's own "pr_base" field, which claude_apply_patch.yml prefers over this
 #   field when present - see respond-to-issue/SKILL.md. repository/head_sha
 #   are likewise fixed at "ROCm/xla"/"main" for a general target - there's
 #   no failing job to derive them from, "main" is just the checkout ref
@@ -174,7 +174,7 @@ process_comment() {
         # default - respond-to-issue decides the real target itself (it
         # knows exactly which file(s) it changed) and, if that's
         # rocm-dev-infra instead, overrides this by writing
-        # /tmp/claude_pr_base.txt, which claude_apply_patch.yml prefers
+        # claude_result.json's own "pr_base" field, which claude_apply_patch.yml prefers
         # when present. Both fields are included (even with no distinct
         # commit to check out) only so a patch this target's skill run
         # might produce can still be applied/PR'd the same way

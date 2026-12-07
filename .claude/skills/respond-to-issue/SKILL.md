@@ -4,7 +4,7 @@ description: Triggered when an authorized ROCm/xla collaborator posts a new `@cl
 argument-hint: "[ci-repo] [issue-number] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
-allowed-tools: Bash(gh issue comment *), Bash(gh api *), Bash(gh search prs *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh run view *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git blame *), Bash(git add *), Bash(git reset *), Bash(docker exec rocmless-debug *), Bash(build_tools/rocm/*), Bash(bazel *), Bash(gdb *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
+allowed-tools: Bash(gh issue comment *), Bash(gh api *), Bash(gh search prs *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh run view *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git blame *), Bash(git add *), Bash(git reset *), Bash(docker exec rocmless-*), Bash(build_tools/rocm/*), Bash(bazel *), Bash(gdb *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
 ---
 
 # Respond to an @claude Mention on an Ordinary Issue
@@ -69,11 +69,13 @@ labeled line; read the values from there.
 - Only act on this one issue, per `INSTRUCTIONS` specifically. Do not go
   looking at other issues or unrelated comments.
 - **You never run `git push`, `git commit`, or `gh pr create` yourself -**
-  see Step 3 / `.claude/skills/patch-handoff/SKILL.md` for why and for
-  what a deterministic workflow step does instead. If you end up with a
-  code change (Step 2), write it out as a patch file (Step 3) - along with
-  which branch it belongs to - for that step to apply and open as a draft
-  PR against: never commit, branch, or push anything yourself.
+  Claude Code's own Bash permission check rejects any command referencing a
+  credential it can't verify ahead of time, so there's no variable-free way
+  to write an authenticated `git push`/`gh pr create` yourself anyway. If
+  you end up with a code change (Step 2), write it out as a patch file
+  (Step 3) - along with which branch it belongs to - for a deterministic
+  workflow step to apply and open as a draft PR against instead: never
+  commit, branch, or push anything yourself.
 - **State plainly, in both the PR body (if you open one) and your comment
   (Step 4), whether a change was actually built/tested or only read
   through** - never claim something "works" or "fixes" a problem without
@@ -147,19 +149,44 @@ question-answering, or build/debug-only ask.
 Only reached if Step 2 ended with an actual code change in the working
 tree. Nothing has been committed.
 
-Invoke the `patch-handoff` skill (`.claude/skills/patch-handoff/SKILL.md`)
-and follow it, including its base-branch-decision sub-step - it applies to
-this skill, since
-`main`/`rocm-dev-infra` share no git history and the workflow needs to know
-which one to fetch and apply onto before it can push anything. Deciding is
-purely mechanical: look at the path(s) you just touched. If every one of
-them is under a path this skill's intro said was overlaid in from
-`rocm-dev-infra` (`.github/`, `build_tools/rocm/`, `.claude/`,
-`ci-metrics/`, `debug_tools/`, `perf-metrics/`, `perf_tools/`,
-`scaling_book/`) **and** it's a file that only exists because of that
-overlay (not one `main` already had there too, like
-`build_tools/rocm/run_xla_ci_build.sh` or `.github/workflows/ci.yml`) -
-it's `rocm-dev-infra`. If you're at all unsure whether a given path is
+**Substitute your literal `OUTPUT_DIR` value (given at the top of your
+prompt) everywhere below - never write or reference a shell variable like
+`$RUNNER_TEMP` yourself: your Bash tool refuses any command containing one,
+since it can't verify what it would expand to before running - confirmed
+in production (ROCm/xla#1720), where this silently dropped every output
+file this skill wrote.** Use the `Write` tool directly for every file
+below, not a Bash heredoc/`echo`/`cat >` - `echo` in particular isn't even
+in your allowed tools.
+
+**If you created any scratch files along the way** (an ad hoc build
+script, a `debug_tools/claude_scratch/` gdb wrapper), delete them now -
+before capturing, not merely before you finish; see `rocm-build-safety`'s
+own note on why this ordering matters.
+
+**Capture it as a patch**, into `OUTPUT_DIR/claude_fix.patch`:
+```
+build_tools/rocm/capture_fix_patch.sh diff OUTPUT_DIR/claude_git_baseline.txt OUTPUT_DIR/claude_fix.patch OUTPUT_DIR/claude_overlay_sha.txt
+```
+Never capture it by hand (`git add -A`, or a bare `git diff` with no
+pathspec) - see that script's own header comment for why; `claude_issue_
+triage.yml` already wrote `claude_git_baseline.txt` and
+`claude_overlay_sha.txt` there for you, before Claude Code even started.
+**Always pass the third argument here, unlike the other two skills** -
+it's what lets the script notice an in-place edit to one of the overlay's
+own files (the only way a `rocm-dev-infra` fix can show up at all: every
+one of those paths is already untracked before you touch anything, so a
+plain status diff alone can't see a change to one).
+
+Then decide which branch this patch actually belongs to - `main`/
+`rocm-dev-infra` share no git history, so the workflow needs to know which
+one to fetch and apply onto before it can push anything. Deciding is purely
+mechanical: look at the path(s) you just touched. If every one of them is
+under a path this skill's intro said was overlaid in from `rocm-dev-infra`
+(`.github/`, `build_tools/rocm/`, `.claude/`, `ci-metrics/`, `debug_tools/`,
+`perf-metrics/`, `perf_tools/`, `scaling_book/`) **and** it's a file that
+only exists because of that overlay (not one `main` already had there too,
+like `build_tools/rocm/run_xla_ci_build.sh` or `.github/workflows/ci.yml`)
+- it's `rocm-dev-infra`. If you're at all unsure whether a given path is
 `main`'s own or only exists via the overlay, check directly: `git show
 origin/rocm-dev-infra:<path>` vs. `git show origin/main:<path>` (add the
 `rocm-xla`/`origin` remote first if needed - `git remote -v`). Anything
@@ -169,7 +196,9 @@ require touching both; if you somehow find yourself editing an XLA source
 file and a pipeline file for one instruction, that's a sign of scope creep
 - stick to the dominant one and note the discrepancy in Step 4.
 
-For the closing line in the PR body, use exactly one of:
+Invoke the `patch-handoff` skill (`.claude/skills/patch-handoff/SKILL.md`)
+to decide the PR title and write `OUTPUT_DIR/claude_pr_body.txt`. For the
+closing line in the PR body, use exactly one of:
 ```
 Verified by running <the specific target/command>, which <passed /
 confirmed the fix>. Requested in https://github.com/<CI_REPO>/issues/<ISSUE_NUMBER>.
@@ -180,14 +209,22 @@ Not built or tested - written from a direct reading of the surrounding
 code only. Requested in https://github.com/<CI_REPO>/issues/<ISSUE_NUMBER>.
 ```
 
+**Write `OUTPUT_DIR/claude_result.json`** - the one manifest file this
+skill produces, in one shot:
+```json
+{"pr_base": "main", "pr_title": "[WIP] <one-line summary>"}
+```
+`pr_base` is exactly one of the two literal words decided above;
+`pr_title` is what `patch-handoff` just decided.
+
 ## Step 4 — Report, as a new comment
 
-Post your response as a **new** comment - nothing to fetch or merge first:
+Use the `Write` tool to write your response to
+`OUTPUT_DIR/response_comment.txt`, then post it as a **new** comment -
+nothing to fetch or merge first:
 ```
-gh issue comment <ISSUE_NUMBER> --repo <CI_REPO> --body-file /tmp/response_comment.txt
+gh issue comment <ISSUE_NUMBER> --repo <CI_REPO> --body-file OUTPUT_DIR/response_comment.txt
 ```
-(if `/tmp` isn't writable, write it under `debug_tools/claude_scratch/`
-instead.)
 
 Build that comment as:
 ```

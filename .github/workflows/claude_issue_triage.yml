@@ -26,18 +26,26 @@
 # filesystem shared with the calling workflow's other jobs - unlike a
 # single job's own sequential steps (which is how this worked before this
 # was split out), there's no "just read the file the previous step wrote"
-# option here. If the invoked skill ends up writing /tmp/claude_fix.patch
-# (plus /tmp/claude_pr_title.txt and /tmp/claude_pr_body.txt, and -
-# respond-to-issue only - optionally /tmp/claude_pr_base.txt, naming which
-# ROCm/xla branch the patch actually targets), plus - analyze-and-propose-fix
-# only - its own /tmp/claude_outcome.txt, /tmp/claude_issue_title.txt,
-# /tmp/claude_report_comment.txt, /tmp/claude_repro_command.json (its
-# output contract replaces posting to GitHub directly - see that skill),
-# this uploads whichever of them exist as an artifact under
-# `inputs.artifact_name`, scoped to the whole calling workflow run, for a
-# later job in the caller to download and act on. A caller that never
-# produces any of these simply omits `artifact_name`, though every current
-# caller sets one.
+# option here. If the invoked skill ends up writing $RUNNER_TEMP/claude_fix.patch
+# (plus $RUNNER_TEMP/claude_pr_body.txt, and - analyze-and-propose-fix only -
+# $RUNNER_TEMP/claude_report_comment.txt and $RUNNER_TEMP/claude_repro_command.json,
+# its output contract replaces posting to GitHub directly - see that skill),
+# plus $RUNNER_TEMP/claude_result.json - a single small JSON manifest
+# holding every scalar field a skill produces (`outcome`, `issue_title`,
+# `pr_title`, `pr_base`, whichever apply to that skill - see each one's own
+# Output contract) rather than one standalone file per field, this uploads
+# whichever of them exist as an artifact under `inputs.artifact_name`,
+# scoped to the whole calling workflow run, for a later job in the caller
+# to download and act on. A caller that never produces any of these simply
+# omits `artifact_name`, though every current caller sets one.
+#
+# $RUNNER_TEMP (not /tmp): the runner empties this directory at the start
+# and end of every job, even on a persistent self-hosted runner like
+# build-only-xla - unlike a literal /tmp/claude_* convention, this needs no
+# manual stale-file cleanup and can never collide with another job running
+# concurrently on the same physical host (confirmed as a real risk in
+# review on ROCm/xla#1720: two matrix legs sharing one host could otherwise
+# `rm -f` or overwrite each other's in-flight files).
 
 name: Claude Issue Triage
 
@@ -93,8 +101,12 @@ on:
         required: true
         type: number
       artifact_name:
-        description: 'If set, upload /tmp/claude_fix.patch (+ pr_title/pr_body) under this name when non-empty. Leave unset for skills that never produce a patch.'
+        description: 'If set, upload $RUNNER_TEMP/claude_fix.patch (+ pr_title/pr_body) under this name when non-empty. Leave unset for skills that never produce a patch.'
         required: false
+        type: string
+      container_name:
+        description: 'Unique name for this run''s rocmless sidecar container - callers compute this from their own matrix entry (e.g. "rocmless-${{ github.run_id }}-<job_id or comment_id>"), never a fixed literal. build-only-xla is a persistent, shared runner: a fixed container name lets one job''s startup cleanup (docker rm -f) kill another job''s still-running container mid-build if two ever land on the same host at once - confirmed as a real risk in review, ROCm/xla#1720.'
+        required: true
         type: string
         default: ''
 
@@ -106,7 +118,7 @@ jobs:
     # No job-level container: claude_auto_review.yml (also on build-only-xla)
     # runs claude-code-action straight on the bare host - only the actual
     # bazel/run_xla_ci_build.sh invocations the skill runs need the
-    # rocmless toolchain, reached via `docker exec rocmless-debug
+    # rocmless toolchain, reached via `docker exec ${{ inputs.container_name }}
     # <command>`, not a job-level container wrapping claude-code-action
     # itself. See rocm_infra_monitor.yml's git history for the fuller
     # rationale (self-hosted-runner container-exec quirks this avoids).
@@ -138,18 +150,6 @@ jobs:
       - name: Already handled, nothing to do
         if: steps.already_handled.outputs.skip == 'true'
         run: echo "Already acted on - skipping this run."
-
-      # build-only-xla is a persistent self-hosted runner, not an ephemeral
-      # one - a previous run that errored/timed out before the Claude step
-      # finished writing its own outputs could leave stale
-      # /tmp/claude_outcome.txt, /tmp/claude_repro_command.json, etc.
-      # behind. Without this, "Upload result files" below (if-no-files-found:
-      # ignore) would silently re-upload that stale run's files under this
-      # run's artifact name, and a downstream job (post_analysis_report/
-      # validate_solution) would act on another issue's analysis entirely.
-      - name: Clean up stale /tmp/claude_* files from a previous run
-        if: steps.already_handled.outputs.skip != 'true'
-        run: rm -f /tmp/claude_*
 
       # This is the exact commit the failing job itself checked out -
       # covers both the scheduled nightly (openxla/xla@main-at-the-time)
@@ -189,7 +189,13 @@ jobs:
           git fetch rocm-xla "${{ inputs.debug_pipeline_ref }}"
           # FETCH_HEAD is a single top-level ref (refs/FETCH_HEAD), not
           # namespaced under the remote name - "rocm-xla/FETCH_HEAD" is not
-          # a valid ref.
+          # a valid ref. Resolved and persisted immediately, before anything
+          # else in this job can move FETCH_HEAD: respond-to-issue's own
+          # capture step (capture_fix_patch.sh diff) needs the exact commit
+          # this overlay came from to diff an in-place edit to one of its
+          # own files (rocm-dev-infra has no shared history with this
+          # checkout to diff against any other way).
+          git rev-parse FETCH_HEAD > "$RUNNER_TEMP/claude_overlay_sha.txt"
           git restore --source=FETCH_HEAD --worktree -- .claude
           find .claude -type f | sort
 
@@ -229,19 +235,31 @@ jobs:
       # hand - see that script's own header for why (ROCm/xla#1720).
       - name: Snapshot working tree before any fix is applied
         if: steps.already_handled.outputs.skip != 'true'
-        run: build_tools/rocm/capture_fix_patch.sh snapshot /tmp/claude_git_baseline.txt
+        run: build_tools/rocm/capture_fix_patch.sh snapshot "$RUNNER_TEMP/claude_git_baseline.txt"
 
       # Only the actual bazel/run_xla_ci_build.sh invocations a skill runs
       # need the rocmless toolchain - start it here as a long-lived sidecar
-      # reached via `docker exec rocmless-debug <command>`. The workspace
-      # is bind-mounted at the identical path, so files a skill
-      # creates/reads directly on the host (BUILD files, gdb scripts,
+      # reached via `docker exec ${{ inputs.container_name }} <command>`.
+      # The workspace is bind-mounted at the identical path, so files a
+      # skill creates/reads directly on the host (BUILD files, gdb scripts,
       # bazel-testlogs output) are visible inside the container with no
       # extra copying.
       - name: Start rocmless container
         if: steps.already_handled.outputs.skip != 'true'
         run: |
-          docker run -d --name rocmless-debug \
+          # inputs.container_name is unique to this run/entry (callers
+          # compute it from their own matrix key), never a fixed literal -
+          # build-only-xla is a persistent, shared runner, and two jobs
+          # racing on the same hardcoded name would let one job's startup
+          # cleanup kill another job's still-running container mid-build,
+          # which is worse than the plain "name already in use" error a
+          # fixed name used to produce (confirmed as a real risk in review,
+          # ROCm/xla#1720). This `rm -f` guard only ever matches a
+          # leftover of *this exact* run/entry - e.g. a hard-cancelled
+          # previous attempt at the same entry that skipped its own "Stop
+          # rocmless container" (if: always()) cleanup.
+          docker rm -f "${{ inputs.container_name }}" || true
+          docker run -d --rm --name "${{ inputs.container_name }}" \
             -v "$(pwd)":"$(pwd)" -w "$(pwd)" \
             -v /data/temp-rbe-cert.crt:/data/temp-rbe-cert.crt:ro \
             -v /data/temp-rbe-cert.key:/data/temp-rbe-cert.key:ro \
@@ -276,7 +294,41 @@ jobs:
           anthropic_api_key: "sk-ant-dummy-gateway-key"
           allowed_bots: "github-actions[bot]"
           show_full_output: true
-          prompt: ${{ inputs.prompt }}
+          # OUTPUT_DIR and CONTAINER_NAME are injected here, once, rather
+          # than in each caller's own `inputs.prompt` text: every skill this
+          # reusable workflow invokes needs them. Both are given as
+          # already-resolved literal values (GitHub Actions expressions,
+          # evaluated before the agent ever sees this string), never as
+          # shell variables - Claude Code's own Bash permission check
+          # rejects any command the agent runs that contains an unresolved
+          # one ("a variable in this command can't be checked before it
+          # runs"), confirmed in production (ROCm/xla#1720): every skill
+          # instruction that told the agent to run a command containing
+          # literal `$RUNNER_TEMP` text was silently refused, so
+          # analyze-and-propose-fix/respond-to-mention/respond-to-issue
+          # wrote none of their output files at all, and every downstream
+          # step quietly found nothing (artifact uploads already tolerate
+          # that as the normal case, so nothing failed loudly). The
+          # deterministic steps in this same job (baseline snapshot,
+          # overlay SHA, container start/stop, upload) are plain shell, not
+          # agent-run, so they're unaffected and keep using `$RUNNER_TEMP`/
+          # `inputs.container_name` directly.
+          prompt: |
+            OUTPUT_DIR (substitute this literal path verbatim everywhere a
+            skill tells you to write a file "under OUTPUT_DIR" - it is
+            already resolved for you; never write or reference a shell
+            variable like $RUNNER_TEMP yourself, your Bash tool will refuse
+            any command that contains one): ${{ runner.temp }}
+
+            CONTAINER_NAME (substitute this literal value verbatim
+            everywhere a skill tells you to run `docker exec
+            CONTAINER_NAME ...` - this run's own rocmless sidecar container,
+            already started for you; never use the literal name
+            `rocmless-debug` shown as an example in some skills, and never
+            reference a shell variable - same reason as OUTPUT_DIR above):
+            ${{ inputs.container_name }}
+
+            ${{ inputs.prompt }}
           claude_args: |
             --allowedTools "${{ inputs.allowed_tools }}"
             --max-turns ${{ inputs.max_turns }}
@@ -298,32 +350,32 @@ jobs:
       # check rejects any command referencing a token it can't verify
       # ahead of time) - it only ever leaves result files behind (a patch
       # plus PR title/body if it ends up with something to apply; for
-      # analyze-and-propose-fix specifically, also its outcome/report/
-      # retitle/repro-command files - see that skill's Output contract). A
-      # later job in the calling workflow does the actual git/gh work and
-      # GitHub posting, entirely outside the agent - this just hands the
-      # files over. if-no-files-found: ignore covers every caller that
-      # simply never produces one of these (respond-to-mention/
-      # respond-to-issue never write the 4 analyze-and-propose-fix-only
-      # files; debug-only/investigative runs of any skill never write a
-      # patch at all) - fully backward compatible.
+      # analyze-and-propose-fix and respond-to-mention, also their
+      # outcome/repro-command files - respond-to-mention's own candidate
+      # fix is this same shape, see its Output contract; only
+      # analyze-and-propose-fix additionally writes report/retitle files,
+      # since only it posts no comment of its own - see each skill's Output
+      # contract). A later job in the calling workflow does the actual
+      # git/gh work and GitHub posting, entirely outside the agent - this
+      # just hands the files over. if-no-files-found: ignore covers every
+      # caller that simply never produces one of these (respond-to-issue
+      # never writes the outcome/repro-command files; debug-only/
+      # investigative runs of any skill never write a patch at all) - fully
+      # backward compatible.
       - name: Upload result files, if any were produced
         if: steps.already_handled.outputs.skip != 'true' && inputs.artifact_name != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ${{ inputs.artifact_name }}
           path: |
-            /tmp/claude_fix.patch
-            /tmp/claude_pr_title.txt
-            /tmp/claude_pr_body.txt
-            /tmp/claude_pr_base.txt
-            /tmp/claude_outcome.txt
-            /tmp/claude_issue_title.txt
-            /tmp/claude_report_comment.txt
-            /tmp/claude_repro_command.json
+            ${{ runner.temp }}/claude_fix.patch
+            ${{ runner.temp }}/claude_pr_body.txt
+            ${{ runner.temp }}/claude_result.json
+            ${{ runner.temp }}/claude_report_comment.txt
+            ${{ runner.temp }}/claude_repro_command.json
           if-no-files-found: ignore
           retention-days: 1
 
       - name: Stop rocmless container
         if: always()
-        run: docker rm -f rocmless-debug || true
+        run: docker rm -f "${{ inputs.container_name }}" || true
