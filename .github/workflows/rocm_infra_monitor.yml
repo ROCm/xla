@@ -513,7 +513,7 @@ jobs:
           name: "analyze-patch-${{ matrix.job_id }}"
           path: ${{ runner.temp }}
 
-      - name: Post report and retitle
+      - name: Post report
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -559,22 +559,32 @@ jobs:
           gh issue comment "${{ matrix.issue_number }}" --repo ROCm/xla \
             --body-file "$RUNNER_TEMP/claude_final_comment.txt"
 
-          if [ -n "$ISSUE_TITLE" ]; then
-            # Truncate to GitHub's 256-char issue title limit (the model
-            # never checks this itself) and don't let a retitle failure
-            # fail this entry's job - one bad title must not block
-            # validate_solution/apply_auto_verified_patch for every other
-            # entry in the matrix. `head -n1` first: the contract is
-            # "exactly one line", but a JSON string value can still encode
-            # an embedded `\n`, which `jq -r` would turn into a real
-            # newline. `cut -c` counts bytes, not characters, so this can
-            # still split a multi-byte UTF-8 character at the boundary -
-            # acceptable here since the whole call is already non-fatal and
-            # this is just a length cap, not a correctness requirement.
-            gh issue edit "${{ matrix.issue_number }}" --repo ROCm/xla \
-              --title "$(printf '%s' "$ISSUE_TITLE" | head -n1 | cut -c1-256)" \
-              || echo "Warning: could not retitle issue #${{ matrix.issue_number }}" >&2
+      - name: Retitle issue
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RESULT_JSON="$RUNNER_TEMP/claude_result.json"
+          ISSUE_TITLE=$(jq -r '.issue_title // empty' "$RESULT_JSON" 2>/dev/null)
+          if [ -z "$ISSUE_TITLE" ]; then
+            echo "No issue_title to apply for issue #${{ matrix.issue_number }} - already handled or nothing produced." >&2
+            exit 0
           fi
+
+          # Truncate to GitHub's 256-char issue title limit (the model
+          # never checks this itself) and don't let a retitle failure fail
+          # this entry's job - one bad title must not block
+          # validate_solution/apply_auto_verified_patch for every other
+          # entry in the matrix. `head -n1` first: the contract is "exactly
+          # one line", but a JSON string value can still encode an embedded
+          # `\n`, which `jq -r` would turn into a real newline. `cut -c`
+          # counts bytes, not characters, so this can still split a
+          # multi-byte UTF-8 character at the boundary - acceptable here
+          # since the whole call is already non-fatal and this is just a
+          # length cap, not a correctness requirement.
+          gh issue edit "${{ matrix.issue_number }}" --repo ROCm/xla \
+            --title "$(printf '%s' "$ISSUE_TITLE" | head -n1 | cut -c1-256)" \
+            || echo "Warning: could not retitle issue #${{ matrix.issue_number }}" >&2
 
   validate_solution:
     # Fully deterministic replacement for auto_verify's old call into the
