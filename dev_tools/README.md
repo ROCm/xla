@@ -71,8 +71,8 @@ setting, with `--repo_env=<VAR>=<value>`; the variables are documented in
 
 Worktrees run in parallel, each with its own bazel output base and server.
 One run per worktree: a second stops with `another run is using the XLA
-checkout ...` (the lock, `_hlo_eval_rbe/.lock`, is shared with
-`perf_tools/hlo_eval_tools/rbe_hlo_eval.sh`). On `rocm-jaxlib-v0.12.1` and
+checkout ...` (the lock, `_hlo_eval_rbe/.lock`, and the output base are
+shared with `perf_tools/hlo_eval_tools/rbe_hlo_eval.sh`). On `rocm-jaxlib-v0.12.1` and
 older, run `bazel clean --expunge` after the ROCm tarball changes.
 
 ## `xla_checkout.sh`
@@ -90,3 +90,30 @@ ref (fetched first), tag or SHA gets `worktrees/<ref with / replaced by ->`,
 detached. A second argument sets the name. An existing worktree is reused: one
 on a branch is never moved; a detached one is moved to the new commit unless it
 has local changes or a run is using it.
+
+## `bazel_output_bases.sh`
+
+Lists, stops and deletes Bazel output bases (40-70 GB each) by the worktree
+that uses them. See the `bazel-hygiene` skill for when to reuse, stop or delete
+one.
+
+```bash
+dev_tools/bazel_output_bases.sh list --no-size        # instant; without --no-size, du takes minutes
+dev_tools/bazel_output_bases.sh stop rocm-test-sharding
+dev_tools/bazel_output_bases.sh delete rocm-test-sharding        # dry run: what it would delete
+dev_tools/bazel_output_bases.sh delete rocm-test-sharding --yes
+```
+
+`list` shows each base under `~/.cache/bazel` (the default
+`_bazel_$USER/<md5>` ones, and any other there) with its
+size, last use, server (`up:<pid>`, `busy` while a client or a
+`run_test.sh`/`rbe_hlo_eval.sh` run holds its lock) and the last workspace
+that used it (from its `DO_NOT_BUILD_HERE`; `(gone)` if deleted). Sizes skip
+bases with a live server.
+
+`stop` and `delete` take a worktree name, a workspace path, or an output base
+name. `stop` kills the server by PID, without `bazel shutdown`, which with
+other startup options would start a new server. Both refuse while the base is
+in use. `delete --yes` stops the server, deletes the base, prints the space
+freed and the git commands to remove the worktree.
+`BAZEL_CACHE_ROOT` overrides `~/.cache/bazel`.

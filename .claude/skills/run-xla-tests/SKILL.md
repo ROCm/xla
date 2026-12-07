@@ -10,6 +10,11 @@ The script is `dev_tools/run_test.sh`, three directories up from this skill's
 base directory. Call it `$S`. Its options, configs, ROCm settings and parallel
 runs are documented in `dev_tools/README.md`; read it before the first run.
 
+First, read the [bazel-hygiene](../bazel-hygiene/SKILL.md) skill: one
+worktree and output base for all attempts (ask the user before reusing one you
+did not create), check disk and that the `--config`s exist in the checkout,
+and stop the servers you started at the end.
+
 ## Local or RBE
 
 - Use what the user asked for. Otherwise use RBE (`--config=rocm_rbe_internal`,
