@@ -22,9 +22,11 @@ limitations under the License.
 #include "absl/container/flat_hash_map.h"
 #include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/hlo/analysis/hlo_reachability.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/utils/hlo_query.h"
 #include "xla/literal.h"
@@ -116,9 +118,45 @@ bool IsSupportedBroadcast(const HloInstruction& hlo) {
           hlo.dimensions(0) == hlo.shape().dimensions().size() - 1);
 }
 
+// Returns true if the fusion that `hlo` is considered for is compiled to a
+// hipDNN graph.
+bool IsHipDnnFusion(const HloInstruction& hlo,
+                    const se::DeviceDescription& device_info) {
+  const HloModule* module = hlo.GetModule();
+  return module != nullptr &&
+         IsHipDnnConvFusionEnabled(module->config().debug_options(),
+                                   device_info.gpu_compute_capability());
+}
+
+// Returns true if `hlo` is an instruction that a hipDNN fusion may contain
+// besides its convolution and the epilogue `MatchHipDnnConvEpilogue` returns:
+// a scalar constant, or the broadcast of a scalar constant or of a rank-1
+// instruction. Those are the zeros of a ReLU, the bounds of a clamp and the
+// broadcast of a bias. Everything else has to stay outside: hipDNN declines a
+// graph in which an operation other than the activation has a constant
+// operand.
+bool IsHipDnnEpilogueOperand(const HloInstruction& hlo) {
+  if (hlo.opcode() == HloOpcode::kConstant) {
+    return ShapeUtil::IsScalar(hlo.shape());
+  }
+  if (hlo.opcode() != HloOpcode::kBroadcast) {
+    return false;
+  }
+  const HloInstruction* operand = hlo.operand(0);
+  return (operand->opcode() == HloOpcode::kConstant &&
+          ShapeUtil::IsScalar(operand->shape())) ||
+         operand->shape().dimensions().size() == 1;
+}
+
 bool IsEpilogueOpSupportedByCuDNN(const HloInstruction& hlo,
                                   bool can_fuse_reduce, bool is_nchw,
                                   const se::DeviceDescription& device_info) {
+  // The rules of cuDNN below do not apply to hipDNN. In particular, hipDNN
+  // fuses the epilogue of a convolution in either layout.
+  if (IsHipDnnFusion(hlo, device_info)) {
+    return IsHipDnnEpilogueOperand(hlo);
+  }
+
   if (is_nchw) {
     return false;
   }
@@ -213,9 +251,13 @@ HloInstruction* FuseTowardOperand(
     return it->second;
   }
   HloInstruction* fused_hlo;
+  // A hipDNN fusion gets its own copy of the operands it supports, however
+  // many users they have: hipDNN has no engine for a fusion that reads the
+  // broadcast of its bias or the constants of its activation from a parameter.
   if (IsEpilogueOpSupportedByCuDNN(*hlo, /*can_fuse_reduce=*/false, is_nchw,
                                    device_info) &&
-      (hlo->user_count() == 1 || IsCheapToDuplicate(hlo))) {
+      (hlo->user_count() == 1 || IsCheapToDuplicate(hlo) ||
+       IsHipDnnFusion(*hlo, device_info))) {
     HloInstruction::InstructionVector new_operands;
     for (int i = 0; i < hlo->operand_count(); ++i) {
       HloInstruction* operand = hlo->mutable_operand(i);

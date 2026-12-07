@@ -15,15 +15,19 @@ limitations under the License.
 #include "xla/backends/gpu/amdgpu_compiler.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "llvm/IR/Module.h"
 #include "mlir/IR/MLIRContext.h"
@@ -31,9 +35,12 @@ limitations under the License.
 #include "xla/backends/gpu/hlo/analysis/alias_info.h"
 #include "xla/backends/gpu/hlo/gpu_pipeline.h"
 #include "xla/backends/gpu/hlo/transforms/algebraic_simplifier.h"
+#include "xla/backends/gpu/hlo/transforms/conv_kind_assignment.h"
 #include "xla/backends/gpu/hlo/transforms/conv_padding_legalization.h"
 #include "xla/backends/gpu/hlo/transforms/conv_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fused_conv_rewriter.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_compiler.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/transforms/triangular_solve_rewriter.h"
 #include "xla/backends/gpu/target_lowering/amdgpu_backend.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -52,6 +59,7 @@ limitations under the License.
 #include "xla/service/compilation_stats.h"
 #include "xla/service/compiler.h"
 #include "xla/service/float_support.h"
+#include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu/target_constants.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/service/hlo_module_config.h"
@@ -62,10 +70,12 @@ limitations under the License.
 #include "xla/stream_executor/rocm/rocm_platform_id.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/stream_executor/stream_executor.h"
+#include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/threadpool.h"
 #include "xla/util.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/profiler/lib/scoped_annotation.h"
 
 namespace xla {
 namespace gpu {
@@ -97,7 +107,41 @@ class ConvBfloat16Support : public FloatSupport {
   bool is_conv_bf16_supported_;
 };
 
+// Returns OK if hipDNN can compile and run the convolutions of the modules
+// that are compiled for the device of `stream_exec`, and otherwise the reason
+// why --xla_gpu_enable_hipdnn cannot be honoured: XLA was built without
+// hipDNN, there is no device, or hipDNN cannot be used on it.
+absl::Status CheckHipDnnAvailable(se::StreamExecutor* stream_exec) {
+  absl::Status status = HipDnnFusionCompiler::CheckAvailable(stream_exec);
+  if (status.ok()) {
+    return status;
+  }
+  return tsl::errors::CreateWithUpdatedMessage(
+      status, absl::StrCat(
+                  "--xla_gpu_enable_hipdnn is set, but hipDNN cannot be used "
+                  "to compile convolutions: ",
+                  status.message(),
+                  "\nWithout the flag, convolutions are compiled for MIOpen."));
+}
+
 }  // namespace
+
+absl::StatusOr<std::unique_ptr<HloModule>> AMDGPUCompiler::RunHloPasses(
+    std::unique_ptr<HloModule> module, se::StreamExecutor* stream_exec,
+    const CompileOptions& options) {
+  // With --xla_gpu_enable_hipdnn, OptimizeHloConvolutionCanonicalization()
+  // hands the convolutions that hipDNN supports over to hipDNN for good: from
+  // there on they are not convolutions that MIOpen could run. So that the flag
+  // never ends in another library or in an error of a later pass, fail here
+  // if hipDNN cannot be used, with what is missing. The device of this
+  // compiler is a ROCm device, which is the other condition for hipDNN.
+  const DebugOptions& debug_options = module->config().debug_options();
+  if (debug_options.xla_gpu_enable_hipdnn() &&
+      !debug_options.xla_gpu_experimental_disable_binary_libraries()) {
+    ABSL_RETURN_IF_ERROR(CheckHipDnnAvailable(stream_exec));
+  }
+  return GpuCompiler::RunHloPasses(std::move(module), stream_exec, options);
+}
 
 absl::Status AMDGPUCompiler::OptimizeHloConvolutionCanonicalization(
     HloModule* hlo_module, const se::GpuComputeCapability& gpu_version,
@@ -118,6 +162,18 @@ absl::Status AMDGPUCompiler::OptimizeHloConvolutionCanonicalization(
   if (!hlo_module->config()
            .debug_options()
            .xla_gpu_experimental_disable_binary_libraries()) {
+    if (IsHipDnnConvFusionEnabled(hlo_module->config().debug_options(),
+                                  gpu_version)) {
+      // Give the convolutions that hipDNN supports a kind. They stay
+      // convolutions, which ConvFusionRewriter wraps into fusions that are
+      // compiled to hipDNN graphs. The passes below skip a convolution with a
+      // kind, except for ConvPaddingLegalization, which gives it the padding
+      // that hipDNN accepts. Without the flag the pass must not run: it would
+      // give kinds by the rules of cuDNN, for nothing to run them.
+      pipeline.AddPass<ConvKindAssignment>(gpu_version, dnn_version);
+    }
+    // The other convolutions, which are all convolutions without the flag,
+    // become CustomCalls to MIOpen.
     pipeline.AddPass<ConvRewriter>(gpu_version);
     pipeline.AddPass<ConvPaddingLegalization>();
     pipeline.AddPass<CudnnFusedConvRewriter>(gpu_version, dnn_version,
@@ -198,6 +254,39 @@ absl::Status AMDGPUCompiler::OptimizeHloPostLayoutAssignment(
           .status());
 
   return absl::OkStatus();
+}
+
+absl::Status AMDGPUCompiler::RunCudnnCompilerPasses(
+    HloModule* module, se::StreamExecutor* stream_exec,
+    const GpuTargetConfig& gpu_target_config, BinaryMap* dnn_compiled_graphs) {
+  const DebugOptions& debug_options = module->config().debug_options();
+  if (debug_options.xla_gpu_experimental_disable_binary_libraries()) {
+    return absl::OkStatus();
+  }
+  const se::DeviceDescription& gpu_device_info =
+      gpu_target_config.device_description;
+  // The fusions that are compiled here are the convolutions that hipDNN runs,
+  // which exist only with --xla_gpu_enable_hipdnn. Without the flag nothing of
+  // hipDNN is used, and hipDNN is not loaded.
+  if (!IsHipDnnConvFusionEnabled(debug_options,
+                                 gpu_device_info.gpu_compute_capability())) {
+    return absl::OkStatus();
+  }
+
+  tsl::profiler::ScopedAnnotation annotation([&] {
+    return absl::StrFormat("XlaCompileHipDnnFusion:#module=%s,program_id=%d#",
+                           module->name(), module->unique_id());
+  });
+  // Stream-annotated calls are wrapped into async computations on the parallel
+  // execution thread, and their hipDNN graphs must be compiled as well.
+  const absl::flat_hash_set<absl::string_view> execution_threads = {
+      HloInstruction::kMainExecutionThread,
+      HloInstruction::kParallelExecutionThread};
+  HipDnnFusionCompiler fusion_compiler(
+      stream_exec, gpu_device_info, *dnn_compiled_graphs, &hipdnn_graph_cache_);
+  // There is no compiler for custom calls, as there is for cuDNN: the custom
+  // calls of the convolutions that MIOpen runs are not compiled to graphs.
+  return fusion_compiler.Run(module, execution_threads).status();
 }
 
 AMDGPUCompiler::AMDGPUCompiler()

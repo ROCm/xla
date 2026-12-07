@@ -21,6 +21,7 @@ load(
 )
 load(
     "@local_config_rocm//rocm:build_defs.bzl",
+    "if_rocm_hipdnn",
     "rocm_version_number",
 )
 load("//xla:xla.default.bzl", "xla_cc_test")
@@ -34,6 +35,7 @@ load(
     "//xla/tsl:tsl.bzl",
     "internal_visibility",
 )
+load("//xla/tsl/platform:build_config.bzl", "tf_proto_library")
 load("//xla/tsl/platform:build_config_root.bzl", "if_static")
 load("//xla/tsl/platform:rules_cc.bzl", "cc_library")
 
@@ -709,6 +711,214 @@ cc_library(
     alwayslink = True,
 )
 
+# hipDNN is an optional part of a ROCm toolkit. The targets that need its
+# headers are left out of wildcard builds when the toolkit has none, see
+# if_rocm_hipdnn().
+_HIPDNN_ONLY_TAGS = if_rocm_hipdnn(
+    [],
+    ["manual"],
+)
+
+# The hipDNN frontend cannot be compiled without exceptions.
+_HIPDNN_COPTS = ["-fexceptions"]
+
+tf_proto_library(
+    name = "hip_dnn_graph_proto",
+    srcs = ["hip_dnn_graph.proto"],
+)
+
+cc_library(
+    name = "hipdnn_frontend_helpers",
+    srcs = ["hipdnn_frontend_helpers.cc"],
+    hdrs = ["hipdnn_frontend_helpers.h"],
+    copts = _HIPDNN_COPTS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ] + _HIPDNN_ONLY_TAGS,
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@local_config_rocm//rocm:hipdnn",
+    ],
+)
+
+xla_cc_test(
+    name = "hipdnn_frontend_helpers_test",
+    srcs = ["hipdnn_frontend_helpers_test.cc"],
+    copts = _HIPDNN_COPTS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ] + _HIPDNN_ONLY_TAGS,
+    deps = [
+        ":hipdnn_frontend_helpers",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_googletest//:gtest_main",
+        "@local_config_rocm//rocm:hipdnn",
+    ],
+)
+
+cc_library(
+    name = "hipdnn_plugin",
+    srcs = ["hip_dnn.cc"],
+    hdrs = ["hip_dnn.h"],
+    copts = _HIPDNN_COPTS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ] + _HIPDNN_ONLY_TAGS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":hip_dnn_graph_proto_cc",
+        ":hipdnn_frontend_helpers",
+        ":miopen_plugin",
+        ":rocm_platform_id",
+        ":rocm_status",
+        "//xla:status_macros",
+        "//xla/stream_executor:activate_context",
+        "//xla/stream_executor:data_type",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor:plugin_registry",
+        "//xla/stream_executor:scratch_allocator",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/cuda:cudnn_frontend_helpers",
+        "//xla/stream_executor/platform:initialize",
+        "//xla/tsl/platform:env",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/types:span",
+        "@local_config_rocm//rocm:hipdnn",
+        "@local_config_rocm//rocm:rocm_headers",
+        "@tsl//tsl/platform:ml_dtypes",
+    ],
+    alwayslink = True,
+)
+
+xla_cc_test(
+    name = "hip_dnn_support_test",
+    srcs = ["hip_dnn_support_test.cc"],
+    copts = _HIPDNN_COPTS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ] + _HIPDNN_ONLY_TAGS,
+    deps = [
+        ":hipdnn_plugin",
+        ":miopen_plugin",
+        "//xla/stream_executor:data_type",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor:mock_stream",
+        "//xla/stream_executor:scratch_allocator",
+        "//xla/stream_executor:stream",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/debugging:symbolize",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_main",
+        "@tsl//tsl/platform:ml_dtypes",
+    ],
+)
+
+xla_test(
+    name = "hip_dnn_test",
+    srcs = ["hip_dnn_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    copts = _HIPDNN_COPTS,
+    tags = [
+        "rocm-only",
+    ] + _HIPDNN_ONLY_TAGS,
+    deps = [
+        ":hip_dnn_graph_proto_cc",
+        ":hipdnn_plugin",
+        "//xla/stream_executor:activate_context",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_address_handle",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/cuda:cudnn_frontend_helpers",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_main",
+        "@local_config_rocm//rocm:hipdnn",
+    ],
+)
+
+# hipDNN is loaded once in a process, so each of these tests has to run in a
+# process in which hipDNN has not been used: there is a target for each.
+[
+    xla_test(
+        name = "hip_dnn_loading_test_" + name,
+        srcs = ["hip_dnn_loading_test.cc"],
+        args = ["--gtest_filter=HipDnnLoadingTest." + test_case],
+        backends = AMD_GPU_DEFAULT_BACKENDS,
+        copts = _HIPDNN_COPTS,
+        tags = [
+            "rocm-only",
+        ] + _HIPDNN_ONLY_TAGS,
+        deps = [
+            ":hip_dnn_graph_proto_cc",
+            ":hipdnn_plugin",
+            "//xla/stream_executor:device_address",
+            "//xla/stream_executor:device_address_handle",
+            "//xla/stream_executor:dnn",
+            "//xla/stream_executor:engine_options",
+            "//xla/stream_executor:platform",
+            "//xla/stream_executor:platform_manager",
+            "//xla/stream_executor:scratch_allocator",
+            "//xla/stream_executor:stream",
+            "//xla/stream_executor:stream_executor_address_allocator",
+            "//xla/stream_executor:stream_executor_h",
+            "@com_google_absl//absl/status",
+            "@com_google_absl//absl/status:status_macros",
+            "@com_google_absl//absl/status:status_matchers",
+            "@com_google_absl//absl/status:statusor",
+            "@com_google_absl//absl/strings",
+            "@com_google_absl//absl/strings:string_view",
+            "@com_google_googletest//:gtest_main",
+        ],
+    )
+    for name, test_case in [
+        ("first_graph_call", "LoadsHipDnnAtTheFirstGraphCall"),
+        ("unusable_backend", "ReportsABackendLibraryThatHipDnnCannotUse"),
+        ("missing_engines", "ReportsMissingMIOpenEngines"),
+    ]
+]
+
 cc_library(
     name = "hipsolver_wrapper",
     hdrs = ["hipsolver_wrapper.h"],
@@ -997,7 +1207,7 @@ cc_library(
         ":rocblas_plugin",
         ":rocm_platform",
         ":topk_kernel_rocm",
-    ],
+    ] + if_rocm_hipdnn([":hipdnn_plugin"]),
     alwayslink = 1,
 )
 

@@ -5338,6 +5338,7 @@ cc_library(
         ":while_thunk",
         "//xla:util",
         "//xla:xla_proto_cc",
+        "//xla/backends/gpu/hlo/transforms:hipdnn_fusion_utils",
         "//xla/backends/gpu/hlo/transforms/collectives:collective_ops_utils",
         "//xla/ffi:ffi_registry",
         "//xla/hlo/ir:hlo",

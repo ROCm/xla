@@ -21,6 +21,9 @@ def rocm_info():
       rocm_root: ROCm toolkit directory, relative to the `rocm` directory of
         this repository.
       rocm_version: The composite ROCm version number, e.g. 70200 for 7.2.0.
+      hipdnn_version: The composite version number of the hipDNN frontend
+        headers, e.g. 600 for 0.6.0, or 0 if the ROCm toolkit has no hipDNN
+        frontend that XLA can be built with.
       rocm_toolkit_path: Absolute path of the ROCm toolkit on the host.
       rocm_lib_paths: Colon-separated host library directories to add to the
         rpath when building against multiple ROCm installations. Empty unless
@@ -34,6 +37,7 @@ def rocm_info():
     return struct(
         rocm_root = _ROCM_ROOT,
         rocm_version = %{rocm_version_number},
+        hipdnn_version = %{hipdnn_version_number},
         rocm_toolkit_path = "%{rocm_toolkit_path}",
         rocm_lib_paths = "%{rocm_lib_paths}",
         rocm_rbe_docker_image = "%{rocm_rbe_docker_image}",
@@ -102,6 +106,15 @@ def if_rocm_hipblaslt(x):
     hipBlasLt is always available: kept for compatibility with Tensorflow.
     """
     return select({"//conditions:default": x})
+
+def if_rocm_hipdnn(if_true, if_false = []):
+    """Tests if the configured ROCm toolkit has a hipDNN frontend XLA can use.
+
+    hipDNN is an optional part of a ROCm toolkit. Like if_rocm_is_configured(),
+    this is decided when ROCm is configured and returns one of its arguments
+    as is, not a select(). It returns if_false when ROCm is not configured.
+    """
+    return if_true if %{hipdnn_version_number} != 0 else if_false
 
 def get_rbe_amdgpu_pool(is_single_gpu = False):
     return "%{single_gpu_rbe_pool}" if is_single_gpu else "%{multi_gpu_rbe_pool}"

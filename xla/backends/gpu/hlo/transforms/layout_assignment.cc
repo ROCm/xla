@@ -35,6 +35,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/types/span.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/utils/conv_utils.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -613,7 +614,10 @@ absl::Status GpuLayoutAssignment::AddBackendConstraints(
 
     const DebugOptions& debug_options =
         instruction->GetModule()->config().debug_options();
-    if (debug_options.xla_gpu_experimental_enable_conv_fusion() &&
+    // A convolution that becomes a cuDNN or a hipDNN fusion needs the layouts
+    // its library runs, like the custom calls above.
+    if ((debug_options.xla_gpu_experimental_enable_conv_fusion() ||
+         IsHipDnnConvFusionEnabled(debug_options, gpu_version_)) &&
         HloPredicateIsOp<HloOpcode::kConvolution>(instruction)) {
       ABSL_RETURN_IF_ERROR(AddBackendConstraintsToConvolution(
           Cast<HloConvolutionInstruction>(instruction), constraints));

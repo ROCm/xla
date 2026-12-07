@@ -15,14 +15,13 @@ limitations under the License.
 
 #include "xla/backends/gpu/hlo/gpu_pipeline.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/algorithm/container.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
@@ -33,6 +32,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/pass/hlo_pass_context.h"
+#include "xla/hlo/pass/hlo_pass_fix.h"
 #include "xla/hlo/pass/hlo_pass_options.h"
 #include "xla/hlo/pass/hlo_pass_pipeline.h"
 #include "xla/hlo/pass/hlo_pass_registry.h"
@@ -49,6 +49,7 @@ limitations under the License.
 #include "xla/shape_util.h"
 #include "xla/status_macros.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/window_util.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
@@ -270,6 +271,110 @@ TEST_F(GpuPipelineAlgebraicSimplifierTest,
       } else {
         EXPECT_THAT(root,
                     GmockMatch(m::Tuple(m::Parameter(0), m::Parameter(0))));
+      }
+    }
+  }
+}
+
+constexpr AlgebraicSimplifierMode kAllAlgebraicSimplifierModes[] = {
+    AlgebraicSimplifierMode::kLayoutInsensitive,
+    AlgebraicSimplifierMode::kPostFusionSimplification,
+    AlgebraicSimplifierMode::kLayoutNormalization,
+    AlgebraicSimplifierMode::kPostLayoutAssignment,
+    AlgebraicSimplifierMode::kAfterSimplifyFPConversions,
+    AlgebraicSimplifierMode::kGpuConvoluationCanonicalization,
+};
+
+// The convolutions that are compiled to hipDNN graphs keep the padding that
+// ConvPaddingLegalization gave them only if no later simplification folds a
+// pad into them.
+TEST_F(GpuPipelineAlgebraicSimplifierTest, HipDnnDisablesConvolutionRewrites) {
+  DebugOptions debug_options = GetDebugOptionsForTest();
+  debug_options.set_xla_gpu_enable_hipdnn(true);
+  for (AlgebraicSimplifierMode mode : kAllAlgebraicSimplifierModes) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    const AlgebraicSimplifierOptions options = GetAlgebraicSimplifierOptions(
+        mode, debug_options, /*is_cuda_platform=*/false);
+    EXPECT_FALSE(options.enable_folding_pad_into_convolution());
+    EXPECT_FALSE(options.enable_conv_operand_swap());
+  }
+}
+
+TEST_F(GpuPipelineAlgebraicSimplifierTest,
+       HipDnnFlagChangesNothingWhenOffOrOnCuda) {
+  const DebugOptions flag_off = GetDebugOptionsForTest();
+  ASSERT_FALSE(flag_off.xla_gpu_enable_hipdnn());
+  DebugOptions flag_on = flag_off;
+  flag_on.set_xla_gpu_enable_hipdnn(true);
+  for (AlgebraicSimplifierMode mode : kAllAlgebraicSimplifierModes) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    // Without the flag, pads are folded into convolutions on ROCm.
+    EXPECT_TRUE(GetAlgebraicSimplifierOptions(mode, flag_off,
+                                              /*is_cuda_platform=*/false)
+                    .enable_folding_pad_into_convolution());
+    // On CUDA the flag has no effect.
+    EXPECT_EQ(GetAlgebraicSimplifierOptions(mode, flag_on,
+                                            /*is_cuda_platform=*/true)
+                  .SerializeAsString(),
+              GetAlgebraicSimplifierOptions(mode, flag_off,
+                                            /*is_cuda_platform=*/true)
+                  .SerializeAsString());
+  }
+}
+
+// The convolutions below are in the form ConvPaddingLegalization leaves them
+// in: the padding hipDNN does not accept is applied by a pad or a slice.
+TEST_F(GpuPipelineAlgebraicSimplifierTest, HipDnnKeepsLegalizedPadding) {
+  constexpr absl::string_view kHloText = R"hlo(
+    HloModule legalized_convolutions
+
+    ENTRY main {
+      input = f32[2,3,7,8] parameter(0)
+      filter = f32[4,3,3,3] parameter(1)
+      gradients = f32[2,4,7,7] parameter(2)
+      zero = f32[] constant(0)
+      padded_input = f32[2,3,8,11] pad(input, zero), padding=0_0x0_0x0_1x1_2
+      dilated_filter = f32[4,3,5,5] pad(filter, zero), padding=0_0x0_0x0_0_1x0_0_1
+      fprop = f32[2,4,4,7] convolution(padded_input, dilated_filter), window={size=5x5}, dim_labels=bf01_oi01->bf01, convolution_kind=fprop
+      dgrad = f32[2,3,15,15] convolution(gradients, filter), window={size=3x3 pad=2_2x2_2 lhs_dilate=2x2}, dim_labels=bf01_io01->bf01, convolution_kind=dgrad
+      sliced_dgrad = f32[2,3,14,14] slice(dgrad), slice={[0:2], [0:3], [0:14], [0:14]}
+      wgrad = f32[4,3,2,5] convolution(padded_input, gradients), window={size=7x7}, dim_labels=fb01_io01->fb01, convolution_kind=wgrad
+      ROOT result = (f32[2,4,4,7], f32[2,3,14,14], f32[4,3,2,5]) tuple(fprop, sliced_dgrad, wgrad)
+    })hlo";
+  for (AlgebraicSimplifierMode mode : kAllAlgebraicSimplifierModes) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    for (bool enable_hipdnn : {true, false}) {
+      SCOPED_TRACE(enable_hipdnn);
+      ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                           ParseAndReturnVerifiedModule(kHloText));
+      DebugOptions debug_options = GetDebugOptionsForTest();
+      debug_options.set_xla_gpu_enable_hipdnn(enable_hipdnn);
+      HloPassFix<AlgebraicSimplifier> simplifier(GetAlgebraicSimplifierOptions(
+          mode, debug_options, /*is_cuda_platform=*/false));
+      EXPECT_THAT(simplifier.Run(module.get()), IsOkAndHolds(!enable_hipdnn));
+      const HloInstruction* root =
+          module->entry_computation()->root_instruction();
+      if (enable_hipdnn) {
+        EXPECT_THAT(
+            root,
+            GmockMatch(m::Tuple(
+                m::Convolution(m::Pad(m::Parameter(0), m::ConstantScalar(0)),
+                               m::Pad(m::Parameter(1), m::ConstantScalar(0))),
+                m::Slice(m::Convolution(m::Parameter(2), m::Parameter(1))),
+                m::Convolution(m::Pad(m::Parameter(0), m::ConstantScalar(0)),
+                               m::Parameter(2)))));
+      } else {
+        // The pads are folded into the windows, which become asymmetric.
+        EXPECT_THAT(
+            root,
+            GmockMatch(m::Tuple(
+                m::Convolution(m::Parameter(0), m::Parameter(1)),
+                m::Slice(m::Convolution(m::Parameter(2), m::Parameter(1))),
+                m::Convolution(m::Parameter(0), m::Parameter(2)))));
+        EXPECT_FALSE(
+            window_util::HasSymmetricPadding(root->operand(0)->window()));
+        EXPECT_FALSE(
+            window_util::HasSymmetricPadding(root->operand(2)->window()));
       }
     }
   }

@@ -38,6 +38,10 @@ TEST(DebugOptionsRuntimeFieldsTest, ListsFieldsThatChangeExecution) {
       DebugOptions::kXlaGpuDeviceExecutionWarnStuckTimeoutFieldNumber));
   // An empty value makes loading fail with the NaN checker in DUMP mode.
   EXPECT_TRUE(IsRuntimeDebugOptionsField(DebugOptions::kXlaDumpToFieldNumber));
+  // Read by the command buffer conversion pass when the executable is loaded:
+  // it keeps the thunks that run hipDNN graphs out of command buffers.
+  EXPECT_TRUE(
+      IsRuntimeDebugOptionsField(DebugOptions::kXlaGpuEnableHipdnnFieldNumber));
 }
 
 TEST(DebugOptionsRuntimeFieldsTest, OmitsCompileOnlyAndDiagnosticsFields) {

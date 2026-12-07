@@ -1,0 +1,43 @@
+// Copyright 2026 The OpenXLA Authors. All Rights Reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+// ==============================================================================
+
+syntax = "proto3";
+
+package stream_executor.gpu;
+
+// The serialized form of a hipDNN graph with a built execution plan: what
+// HipDnnGraph::Serialize() writes and HipDnnSupport::DeserializeGraph() reads.
+//
+// hipDNN serializes the execution plan with the graph only for engines that
+// support it, and the MIOpen engines, which run the convolutions, do not. The
+// plan then has to be built again when the graph is deserialized. `engine_id`
+// and `workspace_size` record what that takes: the engine the plan was built
+// on, and the size of the workspace buffer that the compiler allocated for it,
+// which the plan built at run time must not exceed.
+//
+// The fields are optional so that DeserializeGraph() can tell a missing value
+// from zero.
+message HipDnnGraphProto {
+  // The graph as written by hipdnn_frontend::graph::Graph::serialize().
+  optional bytes graph = 1;
+
+  // Id of the hipDNN engine the execution plan was built on. Engine ids are
+  // 64-bit hashes of the engine names.
+  optional sfixed64 engine_id = 2;
+
+  // Size in bytes of the workspace that the execution plan needed when it was
+  // built.
+  optional int64 workspace_size = 3;
+}

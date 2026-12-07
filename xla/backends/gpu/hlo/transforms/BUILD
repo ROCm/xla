@@ -1,3 +1,4 @@
+load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_hipdnn", "if_rocm_is_configured")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:lit.bzl", "enforce_glob", "lit_test_suite")
 load("//xla:xla.default.bzl", "xla_cc_test")
@@ -11,6 +12,10 @@ load(
 )
 load("//xla/tsl:tsl.bzl", "if_google", "if_oss")
 load("//xla/tsl/platform:build_config_root.bzl", "if_static")
+load(
+    "//xla/tsl/platform/default:cuda_build_defs.bzl",
+    "if_cuda_is_configured",
+)
 
 package(
     # copybara:uncomment default_applicable_licenses = ["//tensorflow:license"],
@@ -580,17 +585,35 @@ xla_cc_test(
     name = "conv_padding_legalization_test",
     srcs = ["conv_padding_legalization_test.cc"],
     deps = [
+        ":conv_kind_assignment",
         ":conv_padding_legalization",
+        ":conv_rewriter",
+        ":cudnn_fused_conv_rewriter",
+        "//xla:literal",
+        "//xla:literal_util",
         "//xla:shape_util",
         "//xla:window_util",
         "//xla:xla_data_proto_cc",
+        "//xla/backends/gpu/hlo/utils:conv_utils",
+        "//xla/hlo/evaluator:hlo_evaluator",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:hlo_hardware_independent_test_base",
         "//xla/hlo/testlib:pattern_matcher_gmock",
         "//xla/hlo/testlib:test",
         "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/service:hlo_module_config",
+        "//xla/service:hlo_proto_cc",
         "//xla/service:pattern_matcher",
         "//xla/service/gpu:cublas_cudnn",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:semantic_version",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "//xla/tests:literal_test_util",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
     ],
 )
@@ -693,6 +716,7 @@ cc_library(
     srcs = ["conv_kind_assignment.cc"],
     hdrs = ["conv_kind_assignment.h"],
     deps = [
+        ":hipdnn_fusion_utils",
         "//xla:shape_util",
         "//xla:util",
         "//xla:window_util",
@@ -762,15 +786,19 @@ xla_cc_test(
         "//xla/hlo/testlib:pattern_matcher_gmock",
         "//xla/hlo/testlib:test",
         "//xla/hlo/testlib:test_helpers",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/service:hlo_module_config",
         "//xla/service:hlo_proto_cc",
         "//xla/service:pattern_matcher",
         "//xla/service:shape_inference",
         "//xla/stream_executor:device_description",
         "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
         "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/strings:string_view",
@@ -869,6 +897,7 @@ cc_library(
     srcs = ["cudnn_fusion_utils.cc"],
     hdrs = ["cudnn_fusion_utils.h"],
     deps = [
+        ":hipdnn_fusion_utils",
         "//xla:literal",
         "//xla:shape_util",
         "//xla:xla_data_proto_cc",
@@ -881,6 +910,45 @@ cc_library(
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log:check",
+    ],
+)
+
+# Does not depend on hipDNN or on ROCm: the passes that use it are part of
+# every build.
+cc_library(
+    name = "hipdnn_fusion_utils",
+    srcs = ["hipdnn_fusion_utils.cc"],
+    hdrs = ["hipdnn_fusion_utils.h"],
+    deps = [
+        "//xla:literal",
+        "//xla:shape_util",
+        "//xla:window_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/service:hlo_proto_cc",
+        "//xla/stream_executor:device_description",
+    ],
+)
+
+xla_cc_test(
+    name = "hipdnn_fusion_utils_test",
+    srcs = ["hipdnn_fusion_utils_test.cc"],
+    deps = [
+        ":hipdnn_fusion_utils",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/parser:hlo_parser",
+        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "//xla/stream_executor/sycl:oneapi_compute_capability",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
     ],
 )
 
@@ -1230,7 +1298,6 @@ xla_test(
         "no_mac",
     ],
     deps = [
-        ":compiled_cudnn_graph_cache",
         ":cudnn_fusion_compiler",
         "//xla:comparison_util",
         "//xla:xla_data_proto_cc",
@@ -1288,6 +1355,295 @@ xla_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+# hipDNN is an optional part of a ROCm SDK. ":hipdnn_fusion_compiler" is the
+# target to depend on: it is the compiler if the SDK has hipDNN, and otherwise
+# a stub whose functions return an error. The targets that need the headers of
+# hipDNN are left out of wildcard builds when the SDK has none, see
+# if_rocm_hipdnn().
+_HIPDNN_ONLY_TAGS = if_rocm_hipdnn(
+    [],
+    ["manual"],
+)
+
+# The hipDNN frontend cannot be compiled without exceptions.
+_HIPDNN_COPTS = ["-fexceptions"]
+
+cc_library(
+    name = "hipdnn_fusion_compiler_impl",
+    srcs = [
+        "hipdnn_fusion_compiler.cc",
+        "hipdnn_fusion_compiler.h",
+    ],
+    copts = _HIPDNN_COPTS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ] + _HIPDNN_ONLY_TAGS,
+    visibility = ["//visibility:private"],
+    deps = [
+        ":compiled_cudnn_graph_cache",
+        ":cudnn_fusion_utils",
+        ":hipdnn_fusion_utils",
+        "//xla:comparison_util",
+        "//xla:shape_util",
+        "//xla:status_macros",
+        "//xla:util",
+        "//xla:xla_data_proto_cc",
+        "//xla/backends/gpu/hlo/utils:conv_utils",
+        "//xla/codegen/emitters:computation_fingerprint",
+        "//xla/hlo/ir:dfs_hlo_visitor_with_default",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/pass:hlo_pass",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:dump",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cudnn_support_utils",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/service/gpu:stream_executor_util",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/cuda:cudnn_frontend_helpers",
+        "//xla/stream_executor/rocm:hipdnn_frontend_helpers",
+        "//xla/stream_executor/rocm:hipdnn_plugin",
+        "//xla/stream_executor/rocm:rocm_platform_id",
+        "//xla/tsl/platform:errors",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@local_config_rocm//rocm:hipdnn",
+        "@tsl//tsl/platform:tensor_float_32_utils",
+    ],
+)
+
+cc_library(
+    name = "hipdnn_fusion_compiler_stub",
+    srcs = [
+        "hipdnn_fusion_compiler.h",
+        "hipdnn_fusion_compiler_stub.cc",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":compiled_cudnn_graph_cache",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/pass:hlo_pass",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_library(
+    name = "hipdnn_fusion_compiler",
+    hdrs = ["hipdnn_fusion_compiler.h"],
+    deps = if_rocm_hipdnn(
+        [":hipdnn_fusion_compiler_impl"],
+        [":hipdnn_fusion_compiler_stub"],
+    ) + [
+        ":compiled_cudnn_graph_cache",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/pass:hlo_pass",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+xla_test(
+    name = "hipdnn_fusion_compiler_test",
+    srcs = ["hipdnn_fusion_compiler_test.cc"],
+    backends = [AMD_GPU_ANY_BACKEND],
+    tags = [
+        "rocm-only",
+    ] + _HIPDNN_ONLY_TAGS,
+    deps = [
+        ":compiled_cudnn_graph_cache",
+        ":hipdnn_fusion_compiler",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
+        "//xla/hlo/ir:hlo",
+        "//xla/service:hlo_module_config",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/service/gpu:cudnn_support_utils",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/rocm:hip_dnn_graph_proto_cc",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+        "@jsoncpp_git//:jsoncpp",
+    ],
+)
+
+# What the tests of convolution fusions need from the library that runs these
+# fusions on the GPU under test: cuDNN on CUDA, hipDNN on ROCm. The tests
+# depend on :dnn_conv_fusion_test_util, which is the implementation for the
+# platform that the build is configured for (docs/avoiding_ifdefs.md).
+cc_library(
+    name = "dnn_conv_fusion_test_util_cuda",
+    testonly = True,
+    srcs = [
+        "dnn_conv_fusion_test_util.h",
+        "dnn_conv_fusion_test_util_cuda.cc",
+    ],
+    tags = [
+        "cuda-only",
+        "gpu",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":compiled_cudnn_graph_cache",
+        ":cudnn_fusion_compiler",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/core/autotuner:backends_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_library(
+    name = "dnn_conv_fusion_test_util_rocm",
+    testonly = True,
+    srcs = [
+        "dnn_conv_fusion_test_util.h",
+        "dnn_conv_fusion_test_util_rocm.cc",
+    ],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":compiled_cudnn_graph_cache",
+        ":hipdnn_fusion_compiler",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/core/autotuner:backends_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+cc_library(
+    name = "dnn_conv_fusion_test_util",
+    testonly = True,
+    hdrs = ["dnn_conv_fusion_test_util.h"],
+    deps = if_cuda_is_configured([
+        ":dnn_conv_fusion_test_util_cuda",
+    ]) + if_rocm_is_configured([
+        ":dnn_conv_fusion_test_util_rocm",
+    ]) + [
+        ":compiled_cudnn_graph_cache",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+# The tests of the compilers of convolution fusions that cuDNN and hipDNN
+# share. The tests of one of them only are cudnn_fusion_compiler_test and
+# hipdnn_fusion_compiler_test.
+xla_test(
+    name = "conv_fusion_compiler_test",
+    srcs = ["conv_fusion_compiler_test.cc"],
+    # hipDNN is an optional part of a ROCm SDK.
+    backend_tags = {
+        AMD_GPU_ANY_BACKEND: [] + _HIPDNN_ONLY_TAGS,
+    },
+    backends = [
+        "a100",
+        "h100",
+        "b200",
+        AMD_GPU_ANY_BACKEND,
+    ],
+    tags = ["no_mac"],
+    deps = [
+        ":compiled_cudnn_graph_cache",
+        ":dnn_conv_fusion_test_util",
+        "//xla:comparison_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
+        "//xla/hlo/ir:hlo",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
     ],
 )
@@ -2455,6 +2811,7 @@ cc_library(
     srcs = ["layout_assignment.cc"],
     hdrs = ["layout_assignment.h"],
     deps = [
+        ":hipdnn_fusion_utils",
         "//xla:shape_layout",
         "//xla:shape_util",
         "//xla:util",
