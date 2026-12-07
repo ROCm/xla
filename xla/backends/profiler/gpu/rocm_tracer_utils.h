@@ -18,7 +18,6 @@ limitations under the License.
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -212,9 +211,20 @@ class AnnotationMap {
   // Constructed with a capacity of 0, i.e. retaining nothing. Reset() sets the
   // capacity, and RocmTracer::Enable() calls it before any callback can fire.
   AnnotationMap() = default;
+
+  // Everything recorded for one correlation id. Missing fields are empty / 0.
+  struct Info {
+    absl::string_view annotation;
+    absl::string_view roctx_range;
+    int64_t scope_range_id = 0;
+  };
+
   void Add(uint64_t correlation_id, const std::string& annotation,
            absl::string_view roctx_range = {},
            absl::Span<const int64_t> scope_range_ids = {});
+  // Prefer this over the single-field lookups on hot paths: one lock and one
+  // hash probe instead of three.
+  Info LookUpInfo(uint64_t correlation_id);
   absl::string_view LookUp(uint64_t correlation_id);
   absl::string_view LookUpRoctxRange(uint64_t correlation_id);
   int64_t LookUpScopeRangeId(uint64_t correlation_id);
@@ -228,21 +238,26 @@ class AnnotationMap {
   void Reset(uint64_t max_annotation_strings);
 
  private:
+  static constexpr size_t kInitialCorrelationMapCapacity = size_t{1} << 15;
+
+  // Pointers into AnnotationMapImpl::annotations; null when not recorded.
+  struct Entry {
+    const std::string* annotation = nullptr;
+    const std::string* roctx_range = nullptr;
+    int64_t scope_range_id = 0;
+  };
+
   struct AnnotationMapImpl {
-    // The population/consumption of annotations might happen from multiple
-    // callback/activity api related threads.
+    // Add() runs on the thread issuing the HIP call while lookups run on the
+    // rocprofiler callback thread, so the critical sections here are directly
+    // on the HIP launch path.
     absl::Mutex mutex;
     // Annotation tends to be repetitive, use a hash_set to store the strings,
-    // and use a reference_wrapper into the set in the maps. node_hash_set
-    // guarantees pointer and reference stability on rehash, so the stored
-    // references remain valid for the lifetime of the set.
+    // and point into the set from the map. node_hash_set guarantees pointer
+    // stability on rehash, so the stored pointers remain valid for the
+    // lifetime of the set.
     absl::node_hash_set<std::string> annotations ABSL_GUARDED_BY(mutex);
-    absl::flat_hash_map<uint64_t, std::reference_wrapper<const std::string>>
-        correlation_map ABSL_GUARDED_BY(mutex);
-    absl::flat_hash_map<uint64_t, std::reference_wrapper<const std::string>>
-        roctx_range_map ABSL_GUARDED_BY(mutex);
-    absl::flat_hash_map<uint64_t, int64_t> scope_range_id_map
-        ABSL_GUARDED_BY(mutex);
+    absl::flat_hash_map<uint64_t, Entry> correlation_map ABSL_GUARDED_BY(mutex);
     ScopeRangeIdTree scope_range_id_tree ABSL_GUARDED_BY(mutex);
   };
   AnnotationMapImpl map_;

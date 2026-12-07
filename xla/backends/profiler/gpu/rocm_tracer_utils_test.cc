@@ -179,6 +179,57 @@ TEST(AnnotationMapTest, StoresRoctxRangeWhenAnnotationEmpty) {
       << "roctx_range_map must store the label even with no annotation";
 }
 
+TEST(AnnotationMapTest, LookUpInfoReturnsAllFields) {
+  AnnotationMap map;
+  map.Reset(1024);
+  const int64_t ids[] = {10, 11};
+  map.Add(5, "op", "range", ids);
+
+  const AnnotationMap::Info info = map.LookUpInfo(5);
+  EXPECT_EQ(info.annotation, "op");
+  EXPECT_EQ(info.roctx_range, "range");
+  EXPECT_EQ(info.scope_range_id, 11);
+
+  const AnnotationMap::Info missing = map.LookUpInfo(6);
+  EXPECT_TRUE(missing.annotation.empty());
+  EXPECT_TRUE(missing.roctx_range.empty());
+  EXPECT_EQ(missing.scope_range_id, 0);
+}
+
+TEST(AnnotationMapTest, LookUpInfoLeavesUnrecordedFieldsEmpty) {
+  AnnotationMap map;
+  map.Reset(1024);
+  map.Add(1, /*annotation=*/"", "range_only", {});
+  map.Add(2, "op_only", {}, {});
+
+  const AnnotationMap::Info roctx_only = map.LookUpInfo(1);
+  EXPECT_TRUE(roctx_only.annotation.empty());
+  EXPECT_EQ(roctx_only.roctx_range, "range_only");
+  EXPECT_EQ(roctx_only.scope_range_id, 0);
+
+  const AnnotationMap::Info op_only = map.LookUpInfo(2);
+  EXPECT_EQ(op_only.annotation, "op_only");
+  EXPECT_TRUE(op_only.roctx_range.empty());
+}
+
+TEST(AnnotationMapTest, RoctxRangeSharesInternedString) {
+  // The same label reached through annotation and ROCTX range is interned once.
+  AnnotationMap map;
+  map.Reset(1024);
+  map.Add(1, "shared", {}, {});
+  map.Add(2, /*annotation=*/"", "shared", {});
+  EXPECT_EQ(map.LookUp(1).data(), map.LookUpRoctxRange(2).data());
+}
+
+TEST(AnnotationMapTest, FirstRecordedFieldWins) {
+  AnnotationMap map;
+  map.Reset(1024);
+  map.Add(1, "first", {}, {});
+  map.Add(1, "second", "range", {});
+  EXPECT_EQ(map.LookUp(1), "first");
+  EXPECT_EQ(map.LookUpRoctxRange(1), "range");
+}
+
 }  // namespace
 }  // namespace profiler
 }  // namespace xla
