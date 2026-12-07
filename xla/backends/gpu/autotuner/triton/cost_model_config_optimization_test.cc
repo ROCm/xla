@@ -478,6 +478,30 @@ TEST_F(CostModelConfigOptimizationHloTest, OrigamiRespectsMaxSameMnk) {
   }
 }
 
+TEST_F(CostModelConfigOptimizationHloTest, TopKeepsDefaultSetWhenNothingEstimates) {
+  const se::DeviceDescription mi300 = TestGpuDeviceInfo::AMDMI300DeviceInfo();
+  auto [module, dot] = GetHloModuleAndDot_F32_1024_1024_1024();
+
+  // Nothing is estimable, so `top` has no set to override with and must not
+  // leave the autotuner empty-handed.
+  std::vector<TritonGemmConfig> all_configs = {
+      TritonGemmConfig(0, 0, 0, 2, 4, 1, false)};
+  std::vector<TritonGemmConfig> default_configs = {
+      TritonGemmConfig(64, 64, 32, 2, 4, 1, false)};
+
+  DebugOptions debug_options = module->config().debug_options();
+  debug_options.set_xla_gpu_experimental_use_origami_cost_model(true);
+  (*debug_options
+        .mutable_xla_gpu_experimental_cost_model_gemm_tiling_options())["top"] =
+      "10";
+
+  ASSERT_OK_AND_ASSIGN(
+      std::vector<TritonGemmConfig> optimized,
+      OptimizeConfigsWithCostModel(dot, all_configs, default_configs, mi300,
+                                   debug_options, &mlir_context_));
+  EXPECT_THAT(optimized, Contains(default_configs[0]));
+}
+
 TEST_F(CostModelConfigOptimizationHloTest, OrigamiFallsBackOnCudaTarget) {
   const se::DeviceDescription h100 = TestGpuDeviceInfo::H100SXMDeviceInfo();
   auto [module, dot] = GetHloModuleAndDot_F32_1024_1024_1024();
