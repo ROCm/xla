@@ -66,9 +66,14 @@ build:tsan --copt -fno-omit-frame-pointer
 build:tsan --copt -O1
 build:tsan --run_under=//build_tools/rocm:sanitizer_wrapper
 build:tsan --@rules_ml_toolchain//common:dynamic_sanitizer_runtime
+# Thin numeric ::testing::Range parameter sweeps (see xla/tests/test_sweep_step.h).
+# They only vary the data on a single code path, so under sanitizers they add
+# runtime without adding race/memory-error coverage.
+build:tsan --test_env=XLA_TEST_SWEEP_STEP_MULTIPLIER=10
 
 build:asan --run_under=//build_tools/rocm:sanitizer_wrapper
 build:asan --@rules_ml_toolchain//common:dynamic_sanitizer_runtime
+build:asan --test_env=XLA_TEST_SWEEP_STEP_MULTIPLIER=10
 
 build:ci_single_gpu --config=rocm_base
 

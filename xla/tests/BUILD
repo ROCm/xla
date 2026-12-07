@@ -3304,6 +3304,7 @@ xla_test(
         ":client_library_test_runner_mixin",
         ":hlo_pjrt_interpreter_reference_mixin",
         ":hlo_pjrt_test_base",
+        ":test_sweep_step",
         ":xla_internal_test_main",  # fixdeps: keep
         "//xla:error_spec",
         "//xla:shape_util",
@@ -3681,6 +3682,26 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "test_sweep_step",
+    testonly = True,
+    srcs = ["test_sweep_step.cc"],
+    hdrs = ["test_sweep_step.h"],
+    deps = [
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+xla_cc_test(
+    name = "test_sweep_step_test",
+    srcs = ["test_sweep_step_test.cc"],
+    deps = [
+        ":test_sweep_step",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
 xla_test(
     name = "constraint_propagator_test",
     srcs = ["constraint_propagator_test.cc"],
@@ -3937,6 +3958,7 @@ xla_test(
     deps = [
         ":hlo_pjrt_test_base",
         ":literal_test_util",
+        ":test_sweep_step",
         ":xla_internal_test_main",
         "//xla:array2d",
         "//xla:error_spec",

@@ -43,6 +43,7 @@ limitations under the License.
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/stream_executor/trace_command_buffer_factory.h"
+#include "xla/tests/test_sweep_step.h"
 #include "xla/tsl/lib/core/status_test_util.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
@@ -649,7 +650,7 @@ TEST_P(GpuCommandBufferCaseTest, ConditionalMultiCase) {
 }
 
 INSTANTIATE_TEST_SUITE_P(ConditionalMultipleCaseTest, GpuCommandBufferCaseTest,
-                         testing::Range(1, 32),
+                         testing::Range(1, 32, xla::test::SweepStep(1)),
                          testing::PrintToStringParamName());
 
 TEST_F(GpuCommandBufferTest, ConditionalCase) {
