@@ -104,11 +104,11 @@ on:
         description: 'If set, upload $RUNNER_TEMP/claude_fix.patch (+ pr_title/pr_body) under this name when non-empty. Leave unset for skills that never produce a patch.'
         required: false
         type: string
+        default: ''
       container_name:
-        description: 'Unique name for this run''s rocmless sidecar container - callers compute this from their own matrix entry (e.g. "rocmless-${{ github.run_id }}-<job_id or comment_id>"), never a fixed literal. build-only-xla is a persistent, shared runner: a fixed container name lets one job''s startup cleanup (docker rm -f) kill another job''s still-running container mid-build if two ever land on the same host at once - confirmed as a real risk in review, ROCm/xla#1720.'
+        description: 'Unique name for this run''s rocmless sidecar container - callers compute this from their own matrix entry (e.g. "rocmless-" + the run ID + a job_id or comment_id), never a fixed literal. build-only-xla is a persistent, shared runner: a fixed container name lets one job''s startup cleanup (docker rm -f) kill another job''s still-running container mid-build if two ever land on the same host at once - confirmed as a real risk in review, ROCm/xla#1720.'
         required: true
         type: string
-        default: ''
 
 jobs:
   invoke:
