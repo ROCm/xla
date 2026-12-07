@@ -4,7 +4,7 @@ description: Triggered when an authorized ROCm/xla collaborator posts a new `@cl
 argument-hint: "[ci-repo] [issue-number] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
-allowed-tools: Bash(gh issue comment *), Bash(gh api *), Bash(gh search prs *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh run view *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git blame *), Bash(docker exec rocmless-debug *), Bash(build_tools/rocm/*), Bash(bazel *), Bash(gdb *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
+allowed-tools: Bash(gh issue comment *), Bash(gh api *), Bash(gh search prs *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh run view *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git blame *), Bash(git add *), Bash(git reset *), Bash(docker exec rocmless-debug *), Bash(build_tools/rocm/*), Bash(bazel *), Bash(gdb *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
 ---
 
 # Respond to an @claude Mention on an Ordinary Issue

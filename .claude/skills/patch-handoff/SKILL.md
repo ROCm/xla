@@ -32,11 +32,20 @@ the files.
 
 1. **Capture the fix as a patch**, nothing else:
    ```
-   git diff > /tmp/claude_fix.patch
+   git add -A
+   git diff --cached > /tmp/claude_fix.patch
+   git reset
    ```
-   The working tree should have exactly the fix applied and nothing else
+   **Do not use a plain `git diff` here** - it only shows changes to files
+   Git already tracks, so it silently omits any brand-new file your fix
+   created, and the patch then can't recreate that file wherever it's
+   applied. `git add -A` stages every change (new, modified, and deleted
+   files alike) so `git diff --cached` captures all of it in one patch;
+   `git reset` immediately un-stages again, leaving the working tree
+   exactly as it was - still just the fix applied, nothing committed. The
+   working tree should have exactly the fix applied and nothing else
    touched at this point, so this is exactly the fix, no more - don't
-   `git add`/`git commit`/`git checkout -b` anything.
+   `git commit`/`git checkout -b` anything.
 
 2. **If (and only if) your skill's patches can target more than one base
    branch** (`respond-to-issue` - the overlaid `rocm-dev-infra` tooling vs.

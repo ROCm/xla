@@ -90,7 +90,7 @@ else).
 | `claude_issue_title.txt` | always | exactly one line - see Step 5b |
 | `claude_report_comment.txt` | always | the entire final-report comment body - see Step 5 |
 | `claude_repro_command.json` | always (Step 1 always extracts one) | the exact original invocation, structured - see Step 1 |
-| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | `git diff` output, nothing else |
+| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | `git add -A && git diff --cached` output (never a plain `git diff` - see Step 2), nothing else |
 | `claude_pr_title.txt` / `claude_pr_body.txt` | whenever `claude_fix.patch` is written | see Step 2's PR-draft note |
 
 ## Step 1 — Understand what actually failed
@@ -214,15 +214,25 @@ directly:
   with no ROCm equivalent, a shape/dtype/type mismatch, a recently-changed
   default the failing configuration doesn't account for.
 - **Hard requirement: if you find a concrete culprit here, write the fix as
-  an actual `git diff` (into `claude_fix.patch`, per the Output contract
-  above), not only described in prose.** Spend a bit more of your budget on
-  this than you might otherwise - the automatic validation pipeline
-  downstream needs something to `git apply`; a prose-only description, no
-  matter how precise, cannot be validated automatically. Still report it as
-  a *hypothesis*, not a verified fix (see Step 5) - only fall back to
+  an actual diff (into `claude_fix.patch`, per the Output contract above),
+  not only described in prose.** Spend a bit more of your budget on this
+  than you might otherwise - the automatic validation pipeline downstream
+  needs something to `git apply`; a prose-only description, no matter how
+  precise, cannot be validated automatically. Still report it as a
+  *hypothesis*, not a verified fix (see Step 5) - only fall back to
   describing it in prose, with no patch file, in a genuine
   budget-exhaustion case where writing the diff itself isn't feasible in
   the time left.
+  - **Capture it as `git add -A && git diff --cached > /tmp/claude_fix.patch`,
+    never a plain `git diff`.** A plain `git diff` only shows changes to
+    files Git already tracks - if your fix adds a brand-new file (a new
+    ROCm-only code path, a new BUILD target), that file is silently missing
+    from the patch and `validate_solution`'s `git apply` then can't
+    recreate it, so the whole validation silently no-ops instead of testing
+    your actual fix. `git add -A` stages everything (new, modified, and
+    deleted files alike) first; follow immediately with `git reset` to
+    un-stage again so the working tree itself stays exactly as you left it
+    (still just the fix applied, nothing committed).
 - If nothing in the code is a clear enough candidate after a genuine read
   (don't force a conclusion from a shallow skim, but don't keep reading
   indefinitely either - see the self-limiting rule above), say so plainly
@@ -376,7 +386,8 @@ if Steps 2/3 actually ran and finished within budget): before reporting,
 re-run the exact originally-failing target/test case one more time and
 confirm it now passes. Then report with:
 - A short root-cause summary.
-- The fix as a diff, from `git diff`, in a \`\`\`diff fenced code block
+- The fix as a diff, from `git add -A && git diff --cached` (never a plain
+  `git diff` - see Step 2's note on why), in a \`\`\`diff fenced code block
   (also captured verbatim in `claude_fix.patch` per the Output contract).
 - The command you used to confirm it passes, and its outcome.
 
