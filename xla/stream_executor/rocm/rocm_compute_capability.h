@@ -171,9 +171,7 @@ class RocmComputeCapability {
 
   bool gfx1250() const { return gfx_version() == "gfx1250"; }
 
-  bool rdna() const {
-      return IsThisGfxInAnyList(kRdnaGfxVersions);
-  }
+  bool rdna() const { return IsThisGfxInAnyList(kRdnaGfxVersions); }
 
   bool has_nhwc_layout_support() const { return gfx9_mi100_or_later(); }
 
