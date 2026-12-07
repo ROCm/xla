@@ -230,8 +230,12 @@ TEST(RocmTracerTest, MemoryBandwidthMatchesDeviceDescription) {
   // No SMI device has domain ffff, so the agent's arch picks the per-gfx
   // peak...
   agent.domain = 0xffff;
-  EXPECT_THAT(ProfilerMemoryBandwidth(agent),
-              Optional(device_description_bandwidth("ffff:00:00.0", "gfx942")));
+  for (const char* arch : {"gfx942", "gfx950"}) {
+    agent.name = arch;
+    EXPECT_THAT(ProfilerMemoryBandwidth(agent),
+                Optional(device_description_bandwidth("ffff:00:00.0", arch)))
+        << arch;
+  }
   // ...or, for an arch without one, the formula on the agent's clock and width.
   agent.name = "gfx90a";
   EXPECT_THAT(ProfilerMemoryBandwidth(agent),
