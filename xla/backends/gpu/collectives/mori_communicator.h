@@ -143,6 +143,14 @@ class MoriCommunicator : public GpuCommunicator {
   // (--xla_gpu_enable_gxl_ragged_all_to_all) with MORI kernels.
   GxlCommunicator* gxl_communicator() const final { return gxl_.get(); }
 
+  // Exposes the underlying MORI CollectivesFacade as the opaque platform
+  // communicator handle, so external FFI handlers can retrieve it via the
+  // collectives FFI extension (XLA_FFI_Communicator*) and reinterpret it as
+  // a mori::ccl::CollectivesFacade*.
+  PlatformCommunicatorHandle platform_comm() const final {
+    return PlatformCommunicatorHandle{facade_.get()};
+  }
+
  private:
   class GxlAdapter;
 

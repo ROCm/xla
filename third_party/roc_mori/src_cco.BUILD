@@ -16,8 +16,8 @@
 # src/cco/BUILD.bazel by tf_http_archive (see workspace.bzl).
 #
 # Mirrors the host-side mori_cco target in src/cco/CMakeLists.txt: a single
-# host TU (cco_init.cpp) layered on top of mori_application (which CMake
-# whole-archives into libmori_cco.so). The device wrapper
+# host TU (cco_init.cpp, plus the proxy-engine stub) layered on top of
+# mori_application (which CMake whole-archives into libmori_cco.so). The device wrapper
 # device/cco_device_wrapper.cpp is excluded here — like the shmem device
 # wrapper, it is JIT/prebuilt into bitcode elsewhere, not part of this lib.
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
@@ -26,7 +26,11 @@ package(default_visibility = ["//visibility:public"])
 
 cc_library(
     name = "mori_cco",
-    srcs = ["cco_init.cpp"],
+    srcs = [
+        "cco_init.cpp",
+        "cco_proxy_engine.hpp",
+        "cco_proxy_engine_stub.cpp",
+    ],
     copts = ["-std=c++17"],
     # PUBLIC BUILD_CCO_SDMA=1 mirrors src/cco/CMakeLists.txt: it must match the
     # value every dependent that includes mori/cco/cco.hpp compiles with.

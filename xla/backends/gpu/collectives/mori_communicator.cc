@@ -14,9 +14,11 @@ limitations under the License.
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -64,6 +66,18 @@ size_t ToMoriByteCount(PrimitiveType dtype, size_t count) {
     count *= 2;
   }
   return count * primitive_util::BitWidth(dtype) / 8;
+}
+
+// Like se::gpu::ToStatus, but logs the HIP error at the point of failure so a
+// MORI facade error (which otherwise only surfaces wherever the propagated
+// status is eventually printed) is visible immediately in the run log.
+absl::Status ToStatus(hipError_t result, absl::string_view detail = "") {
+  if (result == hipSuccess) {
+    return absl::OkStatus();
+  }
+  absl::Status status = stream_executor::gpu::ToStatus(result, detail);
+  LOG(ERROR) << "MORI collective failed: " << status;
+  return status;
 }
 
 absl::StatusOr<mori::ccl::DataType> ToMoriDataType(PrimitiveType dtype) {
