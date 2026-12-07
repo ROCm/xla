@@ -19,8 +19,10 @@ limitations under the License.
 
 #include "xla/backends/profiler/gpu/rocm_tracer.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -81,6 +83,21 @@ thread_local absl::InlinedVector<uint64_t, 4> tls_stream_stack = {0};
 // callback reads the current label on EVERY HIP call. Dies with the thread,
 // so no per-thread bookkeeping outlives it.
 thread_local std::vector<RoctxFrame> tls_roctx_stack;
+
+// Upper bound on events handed to the collector per collector_mutex_
+// acquisition. Batching amortises the lock, but EmitMarkerEvent() takes the
+// same lock on application threads, so one batch must not hold it for a whole
+// rocprofiler buffer.
+constexpr size_t kMaxEventsPerCollectorLock = 64;
+
+void SetAnnotationInfo(AnnotationMap& annotation_map,
+                       RocmTracerEvent* trace_event) {
+  AnnotationMap::Info info =
+      annotation_map.LookUpInfo(trace_event->correlation_id);
+  trace_event->annotation = info.annotation;
+  trace_event->roctx_range = info.roctx_range;
+  trace_event->scope_range_id = info.scope_range_id;
+}
 
 }  // namespace
 
@@ -208,19 +225,14 @@ void RocmTracer::HipApiEvent(const rocprofiler_record_header_t* hdr,
   trace_event->end_time_ns = rec.end_timestamp;
   trace_event->device_id = RocmTracerEvent::kInvalidDeviceId;
   trace_event->correlation_id = rec.correlation_id.internal;
-  trace_event->annotation =
-      annotation_map()->LookUp(trace_event->correlation_id);
-  trace_event->roctx_range =
-      annotation_map()->LookUpRoctxRange(trace_event->correlation_id);
-  trace_event->scope_range_id =
-      annotation_map()->LookUpScopeRangeId(trace_event->correlation_id);
+  SetAnnotationInfo(annotation_map_, trace_event);
   trace_event->thread_id = rec.thread_id;
   trace_event->stream_id = RocmTracerEvent::kInvalidStreamId;
   trace_event->kernel_info = KernelDetails{};
 
   {
-    // bounds-check name table: kind and operation
-    absl::MutexLock lock(kernel_lock_);
+    // bounds-check name table: kind and operation. name_info_ is filled once
+    // in InitProfiling() before any context starts, so no lock is needed.
     const size_t kind = static_cast<size_t>(rec.kind);
     if (kind < name_info_.size()) {
       const auto& vec = name_info_[kind];
@@ -306,12 +318,7 @@ void RocmTracer::MemcpyEvent(const rocprofiler_record_header_t* hdr,
   trace_event->start_time_ns = rec.start_timestamp;
   trace_event->end_time_ns = rec.end_timestamp;
   trace_event->correlation_id = rec.correlation_id.internal;
-  trace_event->annotation =
-      annotation_map()->LookUp(trace_event->correlation_id);
-  trace_event->roctx_range =
-      annotation_map()->LookUpRoctxRange(trace_event->correlation_id);
-  trace_event->scope_range_id =
-      annotation_map()->LookUpScopeRangeId(trace_event->correlation_id);
+  SetAnnotationInfo(annotation_map_, trace_event);
   trace_event->thread_id = rec.thread_id;
   // HIP stream handle set by stream_external_correlation_callback().
   trace_event->stream_id = rec.correlation_id.external.value;
@@ -342,12 +349,7 @@ void RocmTracer::KernelEvent(const rocprofiler_record_header_t* hdr,
   trace_event->end_time_ns = rec.end_timestamp;
   trace_event->device_id = agents_[kinfo.agent_id.handle].id.handle;
   trace_event->correlation_id = rec.correlation_id.internal;
-  trace_event->annotation =
-      annotation_map()->LookUp(trace_event->correlation_id);
-  trace_event->roctx_range =
-      annotation_map()->LookUpRoctxRange(trace_event->correlation_id);
-  trace_event->scope_range_id =
-      annotation_map()->LookUpScopeRangeId(trace_event->correlation_id);
+  SetAnnotationInfo(annotation_map_, trace_event);
   trace_event->thread_id = rec.thread_id;
   // HIP stream handle set by stream_external_correlation_callback().
   trace_event->stream_id = rec.correlation_id.external.value;
@@ -364,6 +366,9 @@ void RocmTracer::KernelEvent(const rocprofiler_record_header_t* hdr,
       .func_ptr = nullptr,
   };
 
+  // CodeObjectCallback() inserts into kernel_info_ when code objects load,
+  // which can happen while dispatch records are being drained.
+  absl::ReaderMutexLock lock(kernel_lock_);
   auto it = kernel_info_.find(kinfo.kernel_id);
   if (it != kernel_info_.end()) {
     trace_event->name = it->second.name;
@@ -498,6 +503,17 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
     return;
   }
 
+  std::vector<RocmTracerEvent> events;
+  events.reserve(std::min(num_headers, kMaxEventsPerCollectorLock));
+  auto hand_off = [&] {
+    if (events.empty()) return;
+    absl::MutexLock lock(collector_mutex_);
+    if (collector()) {
+      collector()->AddEvents(absl::MakeSpan(events));
+    }
+    events.clear();
+  };
+
   for (size_t i = 0; i < num_headers; i++) {
     RocmTracerEvent event;
     auto header = headers[i];
@@ -521,11 +537,12 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
         continue;
     }  // switch
 
-    absl::MutexLock lock(collector_mutex_);
-    if (collector()) {
-      collector()->AddEvent(std::move(event), false);
+    events.push_back(std::move(event));
+    if (events.size() == kMaxEventsPerCollectorLock) {
+      hand_off();
     }
   }  // for
+  hand_off();
 }
 
 void RocmTracer::CodeObjectCallback(

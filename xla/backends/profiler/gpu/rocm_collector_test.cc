@@ -17,15 +17,18 @@ limitations under the License.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/container/flat_hash_set.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "tsl/profiler/protobuf/xplane.pb.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
 #include "xla/tsl/profiler/utils/xplane_utils.h"
@@ -242,6 +245,123 @@ TEST(RocmCollectorTest, MultipleActivitiesPerCorrelationIdAllExported) {
   EXPECT_TRUE(seen_names.contains("kernel_a"));
   EXPECT_TRUE(seen_names.contains("kernel_b"));
   EXPECT_TRUE(seen_names.contains("kernel_c"));
+}
+
+namespace {
+
+RocmTracerEvent MakeKernelApiEvent(uint64_t correlation_id) {
+  RocmTracerEvent e;
+  e.type = RocmTracerEventType::Kernel;
+  e.source = RocmTracerEventSource::ApiCallback;
+  e.domain = RocmTracerEventDomain::HIP_API;
+  e.name = "hipLaunchKernel";
+  e.correlation_id = correlation_id;
+  e.thread_id = 999;
+  e.kernel_info = KernelDetails{};
+  return e;
+}
+
+RocmTracerEvent MakeKernelActivityEvent(uint64_t correlation_id,
+                                        absl::string_view name,
+                                        uint64_t start_ns) {
+  RocmTracerEvent e;
+  e.type = RocmTracerEventType::Kernel;
+  e.source = RocmTracerEventSource::Activity;
+  e.domain = RocmTracerEventDomain::HIP_OPS;
+  e.name = std::string(name);
+  e.correlation_id = correlation_id;
+  e.start_time_ns = start_ns;
+  e.end_time_ns = start_ns + 100;
+  e.device_id = 100;
+  e.stream_id = 123;
+  e.kernel_info = KernelDetails{};
+  return e;
+}
+
+// "<name>@<offset_ps>" for every event on the GPU plane, sorted.
+std::vector<std::string> DeviceEvents(XSpace& space) {
+  const auto* gpu_plane =
+      FindOrAddMutablePlaneWithName(&space, "/device:GPU:0");
+  std::vector<std::string> events;
+  for (const auto& line : gpu_plane->lines()) {
+    for (const auto& ev : line.events()) {
+      events.push_back(
+          absl::StrCat(gpu_plane->event_metadata().at(ev.metadata_id()).name(),
+                       "@", ev.offset_ps()));
+    }
+  }
+  std::sort(events.begin(), events.end());
+  return events;
+}
+
+}  // namespace
+
+// The tracer hands events over in batches; the result must match adding them
+// one at a time.
+TEST(RocmCollectorTest, AddEventsBatchMatchesAddEvent) {
+  RocmTraceCollectorOptions options;
+  options.max_callback_api_events = 100;
+  options.max_activity_api_events = 100;
+  options.max_annotation_strings = 100;
+  options.num_gpus = 1;
+
+  std::vector<RocmTracerEvent> batch;
+  for (uint64_t id = 1; id <= 4; ++id) {
+    batch.push_back(MakeKernelApiEvent(id));
+    batch.push_back(MakeKernelActivityEvent(id, absl::StrCat("kernel_", id),
+                                            3000 + 200 * id));
+  }
+
+  RocmTraceCollectorImpl batched(options, /*start_walltime_ns=*/1000,
+                                 /*start_gputime_ns=*/2000);
+  batched.AddEvents(absl::MakeSpan(batch));
+  batched.Flush();
+  XSpace batched_space;
+  batched.Export(&batched_space);
+
+  RocmTraceCollectorImpl single(options, /*start_walltime_ns=*/1000,
+                                /*start_gputime_ns=*/2000);
+  for (uint64_t id = 1; id <= 4; ++id) {
+    single.AddEvent(MakeKernelApiEvent(id), /*is_auxiliary=*/false);
+    single.AddEvent(MakeKernelActivityEvent(id, absl::StrCat("kernel_", id),
+                                            3000 + 200 * id),
+                    /*is_auxiliary=*/false);
+  }
+  single.Flush();
+  XSpace single_space;
+  single.Export(&single_space);
+
+  const std::vector<std::string> batched_events = DeviceEvents(batched_space);
+  EXPECT_EQ(batched_events.size(), 4u);
+  EXPECT_EQ(batched_events, DeviceEvents(single_space));
+}
+
+// rocprofiler-sdk tags every activity record HIP_OPS, so a cap that only
+// counted HIP_API activities never applied and the activity map grew without
+// bound for the whole session.
+TEST(RocmCollectorTest, ActivityEventsRespectMaxActivityApiEvents) {
+  RocmTraceCollectorOptions options;
+  options.max_callback_api_events = 100;
+  options.max_activity_api_events = 2;
+  options.max_annotation_strings = 100;
+  options.num_gpus = 1;
+
+  RocmTraceCollectorImpl collector(options, /*start_walltime_ns=*/1000,
+                                   /*start_gputime_ns=*/2000);
+  constexpr uint64_t kCorrelationId = 9;
+  collector.AddEvent(MakeKernelApiEvent(kCorrelationId),
+                     /*is_auxiliary=*/false);
+  for (int i = 0; i < 5; ++i) {
+    collector.AddEvent(
+        MakeKernelActivityEvent(kCorrelationId, absl::StrCat("kernel_", i),
+                                3000 + 200 * i),
+        /*is_auxiliary=*/false);
+  }
+  collector.Flush();
+  XSpace space;
+  collector.Export(&space);
+
+  EXPECT_EQ(DeviceEvents(space).size(), 2u);
 }
 
 // ---------------------------------------------------------------------------

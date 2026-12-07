@@ -32,6 +32,7 @@ limitations under the License.
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/types/span.h"
 #include "rocm/include/hip/hip_runtime.h"
 #include "rocm/include/rocprofiler-sdk/fwd.h"
 #include "rocm/include/rocprofiler-sdk/rocprofiler.h"
@@ -555,7 +556,18 @@ void PerDeviceCollector::GetDeviceCapabilities(
 void RocmTraceCollectorImpl::AddEvent(RocmTracerEvent&& event,
                                       bool is_auxiliary) {
   absl::MutexLock lock(event_maps_mutex_);
+  AddEventLocked(std::move(event), is_auxiliary);
+}
 
+void RocmTraceCollectorImpl::AddEvents(absl::Span<RocmTracerEvent> events) {
+  absl::MutexLock lock(event_maps_mutex_);
+  for (RocmTracerEvent& event : events) {
+    AddEventLocked(std::move(event), /*is_auxiliary=*/false);
+  }
+}
+
+void RocmTraceCollectorImpl::AddEventLocked(RocmTracerEvent&& event,
+                                            bool is_auxiliary) {
   // Generic events (e.g. ROCTX/NVTX markers) have no GPU-side activity
   // counterpart. Route them directly to standalone_events_ so they bypass
   // ApiActivityInfoExchange and are flushed straight to per_device_collector_.
@@ -587,7 +599,9 @@ void RocmTraceCollectorImpl::AddEvent(RocmTracerEvent&& event,
   if (event.source == RocmTracerEventSource::ApiCallback) {
     if (!is_auxiliary) {
       if (num_callback_events_ >= options_.max_callback_api_events) {
-        LOG(WARNING)
+        // Once the cap is hit every later HIP call lands here, and this runs
+        // on the thread that drains the rocprofiler buffer.
+        LOG_FIRST_N(WARNING, 1)
             << "!!! Number of callback events = " << num_callback_events_
             << " is greater than/equal to the max callback api events = "
             << options_.max_callback_api_events
@@ -606,25 +620,21 @@ void RocmTraceCollectorImpl::AddEvent(RocmTracerEvent&& event,
       PrintRocmTracerEvent(event, ". Dropped!");
     }
   } else if (event.source == RocmTracerEventSource::Activity) {
-    if (event.domain == RocmTracerEventDomain::HIP_API) {
-      // we do not count HIP_OPS activities.
-      if (num_activity_events_ >= options_.max_activity_api_events) {
-        LOG_FIRST_N(WARNING, 1)
-            << "Number of activity events (" << num_activity_events_
-            << ") has reached the configured limit "
-               "(xla_gpu_rocm_max_trace_events="
-            << options_.max_activity_api_events
-            << "). To collect more GPU events, increase "
-               "XLA_FLAGS=--xla_gpu_rocm_max_trace_events=<value>.";
-        return;
-      }
-
-      num_activity_events_++;
+    // Every activity record rocprofiler-sdk produces is in the HIP_OPS
+    // domain, so the cap must not be keyed on domain or it never applies.
+    if (num_activity_events_ >= options_.max_activity_api_events) {
+      LOG_FIRST_N(WARNING, 1)
+          << "Number of activity events (" << num_activity_events_
+          << ") has reached the configured limit "
+             "(xla_gpu_rocm_max_trace_events="
+          << options_.max_activity_api_events
+          << "). To collect more GPU events, increase "
+             "XLA_FLAGS=--xla_gpu_rocm_max_trace_events=<value>.";
+      return;
     }
+    num_activity_events_++;
 
-    auto [it, _] = activity_ops_events_map_.emplace(
-        event.correlation_id, std::vector<RocmTracerEvent>{});
-    it->second.push_back(std::move(event));
+    activity_ops_events_map_[event.correlation_id].push_back(std::move(event));
   } else {
     VLOG(3) << "Dropping unknown event: " << (int)event.source
             << " domain: " << (int)event.domain;

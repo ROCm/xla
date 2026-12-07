@@ -16,12 +16,14 @@ limitations under the License.
 #ifndef XLA_BACKENDS_PROFILER_GPU_ROCM_COLLECTOR_H_
 #define XLA_BACKENDS_PROFILER_GPU_ROCM_COLLECTOR_H_
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
@@ -30,6 +32,7 @@ limitations under the License.
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/types/span.h"
 #include "rocm/include/hip/hip_runtime.h"
 #include "rocprofiler-sdk/agent.h"
 #include "tsl/profiler/protobuf/xplane.pb.h"
@@ -144,6 +147,13 @@ class RocmTraceCollector {
   // (which can set sticky hipGetLastError for non-visible devices on ROCm 7+).
   virtual void SetGpuAgents(std::vector<rocprofiler_agent_v0_t> /*agents*/) {}
   virtual void AddEvent(RocmTracerEvent&& event, bool is_auxiliary) = 0;
+  // Takes ownership of the (non-auxiliary) events by moving out of the span.
+  // Implementations can override this to amortise locking over a batch.
+  virtual void AddEvents(absl::Span<RocmTracerEvent> events) {
+    for (RocmTracerEvent& event : events) {
+      AddEvent(std::move(event), /*is_auxiliary=*/false);
+    }
+  }
   virtual void OnEventsDropped(const std::string& reason,
                                uint64_t num_events) = 0;
   virtual void Flush() = 0;
@@ -197,13 +207,23 @@ class RocmTraceCollectorImpl : public RocmTraceCollector {
         num_activity_events_(0),
         start_walltime_ns_(start_walltime_ns),
         start_gputime_ns_(start_gputime_ns),
-        num_gpus_(options.num_gpus) {}
+        num_gpus_(options.num_gpus) {
+    // Events are added on the rocprofiler callback thread, which drains a
+    // lossless buffer: while a rehash runs the buffer fills and HIP API calls
+    // on application threads block. RocmTracerEvent is large, so each rehash
+    // moves a lot of memory; reserving keeps short captures rehash-free.
+    api_events_map_.reserve(std::min<uint64_t>(options.max_callback_api_events,
+                                               kInitialEventMapCapacity));
+    activity_ops_events_map_.reserve(std::min<uint64_t>(
+        options.max_activity_api_events, kInitialEventMapCapacity));
+  }
 
   void SetGpuAgents(std::vector<rocprofiler_agent_v0_t> agents) override {
     gpu_agents_ = std::move(agents);
   }
 
   void AddEvent(RocmTracerEvent&& event, bool is_auxiliary) override;
+  void AddEvents(absl::Span<RocmTracerEvent> events) override;
   void Flush() override;
   void Export(tsl::profiler::XSpace* space) override;
   void SetScopeRangeIdTree(ScopeRangeIdTree tree) override {
@@ -217,6 +237,11 @@ class RocmTraceCollectorImpl : public RocmTraceCollector {
   }
 
  private:
+  static constexpr size_t kInitialEventMapCapacity = size_t{1} << 15;
+
+  void AddEventLocked(RocmTracerEvent&& event, bool is_auxiliary)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(event_maps_mutex_);
+
   std::atomic<int> num_callback_events_;
   std::atomic<int> num_activity_events_;
   uint64_t start_walltime_ns_;
