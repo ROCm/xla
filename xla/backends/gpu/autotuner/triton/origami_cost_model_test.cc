@@ -303,6 +303,38 @@ ENTRY e {
             absl::StatusCode::kUnimplemented);
 }
 
+TEST_F(OrigamiDotCostModelTest, FusedConvertIsPricedAtTheMemoryWidth) {
+  // The rhs is read as f32 and converted, so it moves twice the bytes the
+  // dot's bf16 operand suggests. Pricing it as bf16 understates the traffic.
+  constexpr absl::string_view kConverted = R"(
+HloModule m
+ENTRY e {
+  a = bf16[64,4096]{1,0} parameter(0)
+  p = f32[4096,128256]{1,0} parameter(1)
+  b = bf16[4096,128256]{1,0} convert(p)
+  ROOT d = bf16[64,128256]{1,0} dot(a, b),
+      lhs_contracting_dims={1}, rhs_contracting_dims={0}
+})";
+  constexpr absl::string_view kNative = R"(
+HloModule m
+ENTRY e {
+  a = bf16[64,4096]{1,0} parameter(0)
+  b = bf16[4096,128256]{1,0} parameter(1)
+  ROOT d = bf16[64,128256]{1,0} dot(a, b),
+      lhs_contracting_dims={1}, rhs_contracting_dims={0}
+})";
+  std::vector<TritonGemmConfig> configs = {Config(64, 64, 64, 2, 4)};
+
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI350X()));
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto converted, model->EstimateRunTimes(ParseDot(kConverted), configs));
+  TF_ASSERT_OK_AND_ASSIGN(auto native,
+                          model->EstimateRunTimes(ParseDot(kNative), configs));
+  ASSERT_EQ(converted.size(), 1);
+  ASSERT_EQ(native.size(), 1);
+  EXPECT_GT(converted.at(configs[0]), native.at(configs[0]));
+}
+
 TEST_F(OrigamiDotCostModelTest, BatchedDotIsModelled) {
   constexpr absl::string_view kHlo = R"(
 HloModule m

@@ -46,7 +46,9 @@ limitations under the License.
 #include "origami/origami.hpp"
 #include "origami/types.hpp"
 #include "xla/backends/gpu/autotuner/triton/origami_cost_model.h"
+#include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/layout_util.h"
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/matmul_utils.h"
@@ -253,8 +255,58 @@ transpose_t ContractingIsMinor(const Shape& shape, int64_t contracting_dim) {
 struct DotShape {
   int64_t b, m, n, k;
   int64_t lhs_contracting, rhs_contracting;
+  // What the MFMA consumes, after any fused convert.
   PrimitiveType lhs_type, rhs_type, out_type;
+  // What the kernel reads from memory, and how it is laid out there. Equal to
+  // the dot's view unless a convert, transpose or bitcast is fused in.
+  PrimitiveType lhs_mem_type, rhs_mem_type;
+  transpose_t a_transpose, b_transpose;
 };
+
+// Follows an operand back to the value the kernel actually loads, through the
+// elementwise and layout ops a GEMM fusion folds in. Returns the dot's own
+// operand when the chain is anything else, which is always safe: it is what
+// the model saw before.
+struct MemoryOperand {
+  const HloInstruction* instr;
+  int64_t contracting;
+};
+
+MemoryOperand ResolveMemoryOperand(const HloInstruction* operand,
+                                   int64_t contracting) {
+  while (true) {
+    switch (operand->opcode()) {
+      case HloOpcode::kConvert:
+      case HloOpcode::kCopy:
+        // Same logical shape, so the contracting dimension is unchanged.
+        operand = operand->operand(0);
+        break;
+      case HloOpcode::kBitcast: {
+        // Only follow a pure layout change; a reshaping bitcast would need the
+        // dimension remapped and is not worth the risk.
+        const Shape& in = operand->operand(0)->shape();
+        if (in.dimensions() != operand->shape().dimensions()) {
+          return {operand, contracting};
+        }
+        operand = operand->operand(0);
+        break;
+      }
+      case HloOpcode::kTranspose: {
+        // dimensions(i) says which input dim becomes output dim i, so the
+        // contracting dim maps straight through.
+        if (contracting >= operand->dimensions().size()) {
+          return {operand, contracting};
+        }
+        const int64_t mapped = operand->dimensions(contracting);
+        operand = operand->operand(0);
+        contracting = mapped;
+        break;
+      }
+      default:
+        return {operand, contracting};
+    }
+  }
+}
 
 // TODO: these are the dot's types and layouts, not the fusion parameter's.
 // A fused convert changes the DRAM width, a fused transpose which dimension
@@ -290,6 +342,15 @@ absl::StatusOr<DotShape> GetDotShape(const HloDotInstruction* dot) {
   s.lhs_type = lhs.element_type();
   s.rhs_type = rhs.element_type();
   s.out_type = dot->shape().element_type();
+
+  const MemoryOperand a =
+      ResolveMemoryOperand(dot->operand(0), s.lhs_contracting);
+  const MemoryOperand b =
+      ResolveMemoryOperand(dot->operand(1), s.rhs_contracting);
+  s.lhs_mem_type = a.instr->shape().element_type();
+  s.rhs_mem_type = b.instr->shape().element_type();
+  s.a_transpose = ContractingIsMinor(a.instr->shape(), a.contracting);
+  s.b_transpose = ContractingIsMinor(b.instr->shape(), b.contracting);
   return s;
 }
 
@@ -405,10 +466,13 @@ class OrigamiDotCostModel::Impl {
  private:
   absl::StatusOr<problem_t> MakeProblem(const HloDotInstruction* dot,
                                         const DotShape& shape) const {
-    std::optional<data_type_t> lhs = ToOrigamiDtype(shape.lhs_type);
-    std::optional<data_type_t> rhs = ToOrigamiDtype(shape.rhs_type);
+    std::optional<data_type_t> lhs = ToOrigamiDtype(shape.lhs_mem_type);
+    std::optional<data_type_t> rhs = ToOrigamiDtype(shape.rhs_mem_type);
     std::optional<data_type_t> out = ToOrigamiDtype(shape.out_type);
-    if (!lhs.has_value() || !rhs.has_value() || !out.has_value()) {
+    std::optional<data_type_t> mi_lhs = ToOrigamiDtype(shape.lhs_type);
+    std::optional<data_type_t> mi_rhs = ToOrigamiDtype(shape.rhs_type);
+    if (!lhs.has_value() || !rhs.has_value() || !out.has_value() ||
+        !mi_lhs.has_value() || !mi_rhs.has_value()) {
       return absl::UnimplementedError(
           absl::StrCat("Origami does not model element types ",
                        PrimitiveType_Name(shape.lhs_type), "x",
@@ -419,19 +483,19 @@ class OrigamiDotCostModel::Impl {
     problem_t problem;
     problem.size = dim3_t(shape.m, shape.n, shape.k);
     problem.batch = std::max<int64_t>(shape.b, 1);
-    problem.a_transpose =
-        ContractingIsMinor(dot->operand(0)->shape(), shape.lhs_contracting);
-    problem.b_transpose =
-        ContractingIsMinor(dot->operand(1)->shape(), shape.rhs_contracting);
+    // Traffic and coalescing follow what memory holds; a fused convert makes
+    // these wider than the dot's own operand types.
+    problem.a_transpose = shape.a_transpose;
+    problem.b_transpose = shape.b_transpose;
     problem.a_dtype = *lhs;
     problem.b_dtype = *rhs;
     problem.c_dtype = *out;
     problem.d_dtype = *out;
-    // The MFMA type follows the inputs, not the output.
+    // The MFMA runs on the converted values, so it keeps the dot's types.
     problem.mi_dtype = primitive_util::BitWidth(shape.lhs_type) <=
                                primitive_util::BitWidth(shape.rhs_type)
-                           ? *lhs
-                           : *rhs;
+                           ? *mi_lhs
+                           : *mi_rhs;
     problem.a_mx_block_size = 0;
     problem.b_mx_block_size = 0;
     problem.num_cus = 0;
