@@ -69,7 +69,10 @@ on:
       - "build_tools/rocm/get_runs_since.sh"
       - "build_tools/rocm/collect_run_failures.sh"
       - "build_tools/rocm/collect_claude_debug_targets.sh"
+      - "build_tools/rocm/collect_duplicate_candidates.sh"
+      - "build_tools/rocm/apply_duplicate_matches.sh"
       - ".claude/skills/debug-nightly-failure/SKILL.md"
+      - ".claude/skills/check-root-cause-duplicate/SKILL.md"
       - ".claude/skills/respond-to-mention/SKILL.md"
       - ".claude/skills/already-handled-check/SKILL.md"
       - ".claude/skills/gpu-debugging/SKILL.md"
@@ -173,6 +176,125 @@ jobs:
             "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
           echo "new_failures=${TARGETS}" >> "$GITHUB_OUTPUT"
 
+  check_duplicates:
+    # Second dedup layer, on top of (never instead of) collect_claude_debug_targets.sh's
+    # own job/step-signature dedup above: that one only knows WHICH step
+    # failed, not WHY, so the same underlying bug routinely trips several
+    # different signatures and gets a separate tracking issue + debug run
+    # each time (e.g. #1712/#1713/#1714 in ROCm/xla - one upstream LLM
+    # breakage, three issues). This job compares every signature that
+    # survived that first pass as genuinely new against every other open,
+    # *already-analyzed* rocm-infra-error issue (Step 7b of
+    # debug-nightly-failure only rewrites an issue's title away from the
+    # generic placeholder once it has a real root cause, so an unrewritten
+    # title cheaply means "nothing to compare against yet"). A confident
+    # match still keeps its own issue (so the signature stays individually
+    # visible) but gets cross-linked and dropped from the debug matrix below
+    # instead of getting a full, separate debug run - never auto-closed,
+    # a human decides whether to actually merge/close it.
+    #
+    # build-only-xla, not ubuntu-latest (unlike `monitor` above): this is
+    # the pool already proven to reach the LLM gateway (see the `debug` job
+    # below) - ubuntu-latest has never needed to before.
+    name: Check for root-cause duplicates
+    runs-on: build-only-xla
+    needs: monitor
+    if: needs.monitor.outputs.new_failures != '[]'
+    outputs:
+      # Same shape/contract as monitor.outputs.new_failures - the input,
+      # minus whatever this job confidently matched to an existing issue.
+      # `debug`/`auto_verify`/`apply_auto_verified_patch` read this output
+      # instead of monitor's directly.
+      new_failures: ${{ steps.apply.outputs.new_failures }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEBUG_PIPELINE_REF }}
+          persist-credentials: false
+
+      - name: Prepare comparison prompt
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A quoted heredoc ('JSON_EOF') does no shell expansion at all on
+          # its body, so the templated JSON (always one compact line, from
+          # jq -c) can't be broken by anything it contains.
+          cat > new_failures.json <<'JSON_EOF'
+          ${{ needs.monitor.outputs.new_failures }}
+          JSON_EOF
+
+          build_tools/rocm/collect_duplicate_candidates.sh \
+            new_failures.json "${MONITORED_REPO}" \
+            duplicate_prompt.txt duplicate_valid_refs.json
+
+          if [ -s duplicate_prompt.txt ]; then
+            echo "has_candidates=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_candidates=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ask Claude which failures match an existing root cause
+        # Minimal, single-purpose invocation of the check-root-cause-duplicate
+        # skill - no checkout-dependent tools, no repo exploration, no gh/git
+        # access at all, just read the comparison data collect_duplicate_candidates.sh
+        # already wrote to disk and write a JSON verdict back to disk. The
+        # prompt itself is short and fixed (just the two file paths) - the
+        # actual comparison data and instructions never pass through this
+        # step's own YAML at all, only through the shared job filesystem.
+        if: steps.prepare.outputs.has_candidates == 'true'
+        id: ask
+        timeout-minutes: 5
+        uses: anthropics/claude-code-action@v1
+        env:
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          ANTHROPIC_CUSTOM_HEADERS: |
+            Ocp-Apim-Subscription-Key: ${{ secrets.LLM_GATEWAY_KEY }}
+            user: ${{ secrets.USER_NTID }}
+          ANTHROPIC_MODEL: "Claude-Haiku-4.5"
+          ANTHROPIC_DEFAULT_OPUS_MODEL: "Claude-Opus-5.5"
+          ANTHROPIC_DEFAULT_SONNET_MODEL: "Claude-Sonnet-4.6"
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: "Claude-Haiku-4.5"
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          anthropic_api_key: "sk-ant-dummy-gateway-key"
+          allowed_bots: "github-actions[bot]"
+          show_full_output: true
+          prompt: |
+            Run the /check-root-cause-duplicate skill.
+            INPUT_FILE: duplicate_prompt.txt
+            OUTPUT_FILE: claude_matches.json
+          claude_args: |
+            --allowedTools "Skill,Read,Write"
+            --max-turns 5
+          settings: |
+            {
+              "hasCompletedOnboarding": true
+            }
+
+      - name: Apply validated matches
+        id: apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.prepare.outputs.has_candidates }}" != "true" ]; then
+            echo "No candidates to compare against - passing failures through unchanged." >&2
+            FILTERED=$(cat new_failures.json)
+          else
+            # The skill may not have run at all (gateway/model hiccup) or may
+            # not have written valid JSON - apply_duplicate_matches.sh itself
+            # treats anything that isn't a well-formed JSON array as "no
+            # matches", so a problem here fails safe (full debug run,
+            # same as if this whole job didn't exist) rather than blocking
+            # real failure reporting.
+            [ -s claude_matches.json ] || echo '[]' > claude_matches.json
+            FILTERED=$(build_tools/rocm/apply_duplicate_matches.sh \
+              new_failures.json claude_matches.json duplicate_valid_refs.json \
+              "${MONITORED_REPO}")
+          fi
+          echo "new_failures=${FILTERED}" >> "$GITHUB_OUTPUT"
+
   debug:
     # Each matrix entry has its own dedicated issue_number (one issue per
     # failure signature now), but the job/step signature is still what a
@@ -183,12 +305,20 @@ jobs:
     # GPU test execution onto a remote RBE worker instead
     # (--strategy=TestRunner=remote,local - see SKILL.md).
     name: "Debug: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
-    needs: monitor
-    if: needs.monitor.outputs.new_failures != '[]'
+    needs: check_duplicates
+    # A plain `if:` overrides the default implicit `success()` gate on
+    # `needs:`, so this has to re-check check_duplicates.result itself -
+    # that job legitimately skips (mirroring monitor's own "nothing new"
+    # case), and without this, needs.check_duplicates.outputs.new_failures
+    # would read as an empty string rather than '[]', which would make the
+    # second half of this condition true and then crash on
+    # fromJson('') below instead of just skipping like monitor's "nothing
+    # new" case always has.
+    if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.monitor.outputs.new_failures) }}
+        include: ${{ fromJson(needs.check_duplicates.outputs.new_failures) }}
     uses: ./.github/workflows/claude_issue_triage.yml
     with:
       repository: ${{ matrix.repository }}
@@ -250,12 +380,13 @@ jobs:
     # verification - digging deeper, trying a different approach, devising
     # a new solution - see rocm_infra_agent.yml.
     name: "Auto-verify: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
-    needs: [monitor, debug]
-    if: needs.monitor.outputs.new_failures != '[]'
+    needs: [check_duplicates, debug]
+    # See `debug`'s own `if:` above for why this checks .result explicitly.
+    if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.monitor.outputs.new_failures) }}
+        include: ${{ fromJson(needs.check_duplicates.outputs.new_failures) }}
     uses: ./.github/workflows/claude_issue_triage.yml
     with:
       repository: ${{ matrix.repository }}
@@ -327,8 +458,9 @@ jobs:
 
   apply_auto_verified_patch:
     name: "Apply fix: ${{ matrix.job_name }} / ${{ matrix.step_name }}"
-    needs: [monitor, auto_verify]
-    if: needs.monitor.outputs.new_failures != '[]'
+    needs: [check_duplicates, auto_verify]
+    # See `debug`'s own `if:` above for why this checks .result explicitly.
+    if: needs.check_duplicates.result == 'success' && needs.check_duplicates.outputs.new_failures != '[]'
     # Needs to push a branch and open a draft PR, unlike `monitor`/`debug`
     # (read-mostly, aside from issue/label edits) - scoped here, not at
     # the workflow level.
@@ -345,7 +477,7 @@ jobs:
       # artifact" as the normal/expected outcome for every entry that
       # wasn't verified (no fix was ever proposed, or it didn't pan out).
       matrix:
-        include: ${{ fromJson(needs.monitor.outputs.new_failures) }}
+        include: ${{ fromJson(needs.check_duplicates.outputs.new_failures) }}
     uses: ./.github/workflows/claude_apply_patch.yml
     with:
       repository: ${{ matrix.repository }}
