@@ -83,6 +83,23 @@ OrigamiKey KeyOfOrigamiConfig(const config_t& c) {
 // Separates Origami's rank within a tie; well below any real estimate.
 constexpr absl::Duration kRankEpsilon = absl::Nanoseconds(1);
 
+// Why MakeOrigamiConfig turned a config down, aggregated per dot.
+struct RejectionCounts {
+  int64_t bad_dims = 0;
+  int64_t over_lds = 0;
+  int64_t no_mfma = 0;
+  int64_t untabulated_mfma = 0;
+
+  int64_t total() const {
+    return bad_dims + over_lds + no_mfma + untabulated_mfma;
+  }
+  std::string ToString() const {
+    return absl::StrCat(total(), " (", bad_dims, " bad dims, ", over_lds,
+                        " over LDS, ", no_mfma, " no MFMA, ",
+                        untabulated_mfma, " MFMA not in Origami's table)");
+  }
+};
+
 using MatrixInstructionSet =
     absl::flat_hash_set<std::tuple<int64_t, int64_t, int64_t>>;
 
@@ -309,10 +326,11 @@ class OrigamiDotCostModel::Impl {
 
     absl::flat_hash_map<OrigamiKey, config_t> by_key;
     std::vector<std::pair<TritonGemmConfig, OrigamiKey>> runnable;
+    RejectionCounts rejected;
     runnable.reserve(configs.size());
     for (const TritonGemmConfig& config : configs) {
       std::optional<config_t> c = MakeOrigamiConfig(
-          config, lhs_bits, rhs_bits, operand_bits, valid_mi);
+          config, lhs_bits, rhs_bits, operand_bits, valid_mi, rejected);
       if (!c.has_value()) continue;
       OrigamiKey key = KeyOfOrigamiConfig(*c);
       by_key.try_emplace(key, *c);
@@ -379,7 +397,8 @@ class OrigamiDotCostModel::Impl {
       return absl::NotFoundError("Origami priced none of the configs");
     }
     VLOG(2) << "Origami priced " << priced.size() << " distinct inputs ("
-            << recovered << " recovered) for " << configs.size() << " configs";
+            << recovered << " recovered) for " << runnable.size() << " of "
+            << configs.size() << " configs; rejected " << rejected.ToString();
     return estimates;
   }
 
@@ -421,19 +440,36 @@ class OrigamiDotCostModel::Impl {
 
   std::optional<config_t> MakeOrigamiConfig(
       const TritonGemmConfig& config, int64_t lhs_bits, int64_t rhs_bits,
-      int64_t operand_bits, const MatrixInstructionSet& valid_mi) const {
+      int64_t operand_bits, const MatrixInstructionSet& valid_mi,
+      RejectionCounts& rejected) const {
     if (config.block_m <= 0 || config.block_n <= 0 || config.block_k <= 0) {
+      ++rejected.bad_dims;
       return std::nullopt;
     }
     const int64_t lds_bytes =
         TritonSharedMemoryBytes(config, lhs_bits, rhs_bits, async_copy_);
-    if (lds_bytes > shared_memory_limit_) return std::nullopt;
+    if (lds_bytes > shared_memory_limit_) {
+      ++rejected.over_lds;
+      VLOG(3) << "Origami rejected " << config.block_m << "x" << config.block_n
+              << "x" << config.block_k << "_s" << config.num_stages << "_w"
+              << config.num_warps << ": " << lds_bytes << " B > "
+              << shared_memory_limit_ << " B of LDS";
+      return std::nullopt;
+    }
     const int mfma_size = config.mfma_size > 0 ? config.mfma_size : 16;
     std::optional<MatrixInstruction> mi =
         GetMatrixInstruction(gfx_, operand_bits, mfma_size);
-    if (!mi.has_value()) return std::nullopt;
+    if (!mi.has_value()) {
+      ++rejected.no_mfma;
+      return std::nullopt;
+    }
     // get_mi_latency falls back to 32 cycles for an unknown shape.
-    if (!valid_mi.contains({mi->m, mi->n, mi->k})) return std::nullopt;
+    if (!valid_mi.contains({mi->m, mi->n, mi->k})) {
+      ++rejected.untabulated_mfma;
+      VLOG(3) << "Origami rejected mfma " << mi->m << "x" << mi->n << "x"
+              << mi->k << ": not in its latency table";
+      return std::nullopt;
+    }
 
     config_t c;
     // Passed through narrower than the MFMA: Origami ceil-divides mt by mi,

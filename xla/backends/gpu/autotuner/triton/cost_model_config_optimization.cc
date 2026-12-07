@@ -493,14 +493,6 @@ absl::StatusOr<std::vector<TritonGemmConfig>> OptimizeConfigsWithCostModel(
             << current_set.rbegin()->first;
   }
 
-  // An empty set means every estimate failed, not that no config is wanted.
-  // `top` and `filter` drop the original set, so without this the autotuner
-  // gets nothing and the fusion goes untuned.
-  if (current_set.empty()) {
-    VLOG(1) << "Cost Model: no config could be estimated, keeping the "
-               "original set";
-    must_keep_original_configs = true;
-  }
   return detail::FillConfigListFromEstimates(
       current_set, must_keep_original_configs
                        ? optimized_configs
