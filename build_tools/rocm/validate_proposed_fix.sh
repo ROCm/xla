@@ -51,6 +51,9 @@
 # Output (outcome_out_file, exactly one line, one of):
 #   never_reproduced    - the unmodified tree already passed; nothing to
 #                          differentially validate against.
+#   patch_out_of_scope  - the patch touches AGENTS.md or .claude/, which
+#                          belong to this pipeline's own tooling overlay,
+#                          never a real fix (see below).
 #   patch_apply_failed  - the patch no longer applies cleanly to this exact
 #                          commit (should essentially never happen).
 #   fix_insufficient     - applying the fix did not make the target pass.
@@ -85,6 +88,20 @@ fi
 if [ ! -s "$PATCH_FILE" ]; then
     echo "Error: ${PATCH_FILE} is missing or empty" >&2
     exit 1
+fi
+
+# Deterministic backstop, independent of whatever the proposing skill's own
+# capture instructions say: a nightly-failure fix has no legitimate reason
+# to touch this pipeline's own `.claude/` tooling or `AGENTS.md`. Both are
+# only present in this checkout because of the rocm-dev-infra overlay
+# claude_issue_triage.yml restores over it, never because of the fix itself
+# - confirmed in production (ROCm/xla#1720), where an overly broad patch
+# capture picked up `.claude/skills` (a symlink on `main`, replaced by a
+# real directory from the overlay) and `AGENTS.md` as unrelated deletions.
+if grep -qE '^diff --git a/(AGENTS\.md|\.claude/)' "$PATCH_FILE"; then
+    echo "Error: ${PATCH_FILE} touches AGENTS.md or .claude/ - out of scope for a nightly-failure fix" >&2
+    echo "patch_out_of_scope" > "$OUTCOME_OUT"
+    exit 0
 fi
 
 KIND=$(jq -r '.kind' "$REPRO_JSON")

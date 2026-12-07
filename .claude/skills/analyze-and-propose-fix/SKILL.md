@@ -90,7 +90,7 @@ else).
 | `claude_issue_title.txt` | always | exactly one line - see Step 5b |
 | `claude_report_comment.txt` | always | the entire final-report comment body - see Step 5 |
 | `claude_repro_command.json` | always (Step 1 always extracts one) | the exact original invocation, structured - see Step 1 |
-| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | `git diff` output, with any brand-new file(s) first marked via `git add -N` (never `git add -A` - see Step 2), nothing else |
+| `claude_fix.patch` | whenever Step 2C (or 2A/2B with a locally-applicable diff) produces a concrete diff - see the hard requirement in Step 2 | `git diff -- <touched paths>` output (explicit pathspec, never a bare `git diff`), with any brand-new file(s) first marked via `git add -N` (never `git add -A` - see Step 2), nothing else |
 | `claude_pr_title.txt` / `claude_pr_body.txt` | whenever `claude_fix.patch` is written | see Step 2's PR-draft note |
 
 ## Step 1 — Understand what actually failed
@@ -223,25 +223,38 @@ directly:
   describing it in prose, with no patch file, in a genuine
   budget-exhaustion case where writing the diff itself isn't feasible in
   the time left.
-  - **Capture it with `git diff > /tmp/claude_fix.patch`, after first
-    `git add -N --` marking any brand-new file(s) the fix created - never
-    `git add -A`.** A plain `git diff` only shows changes to files Git
-    already tracks - if your fix adds a brand-new file (a new ROCm-only
-    code path, a new BUILD target), that file is silently missing from the
-    patch and `validate_solution`'s `git apply` then can't recreate it, so
-    the whole validation silently no-ops instead of testing your actual
-    fix. `git add -N -- <new file(s)>` (intent-to-add) marks just those
-    paths as tracked without staging their content, which is enough for
-    `git diff` to include them as new-file additions. **Do not use
-    `git add -A`**: this checkout also has the `rocm-dev-infra` pipeline
-    tooling overlaid on top as untracked, non-ignored files
-    (`.github/workflows/...`, `build_tools/rocm/...`, `ci-metrics/`,
-    `debug_tools/`, `perf-metrics/`, `perf_tools/`, `scaling_book/`, plus a
-    restored `.claude/`), and `-A` would stage all of that too, polluting
-    the patch with the whole pipeline tree - confirmed in production
-    (ROCm/xla#1720). Follow with `git reset -- <new file(s)>` to un-mark
-    them again so the working tree itself stays exactly as you left it
-    (still just the fix applied, nothing staged or committed).
+  - **Capture it with `git diff -- <every path you touched> >
+    /tmp/claude_fix.patch`, after first `git add -N --` marking any
+    brand-new file(s) the fix created - never a bare `git diff` with no
+    pathspec, and never `git add -A`.**
+    - A plain `git diff` (no `-N`) only shows changes to files Git already
+      tracks - if your fix adds a brand-new file (a new ROCm-only code
+      path, a new BUILD target), that file is silently missing from the
+      patch and `validate_solution`'s `git apply` then can't recreate it,
+      so the whole validation silently no-ops instead of testing your
+      actual fix. `git add -N -- <new file(s)>` (intent-to-add) marks just
+      those paths as tracked without staging their content, which is
+      enough for `git diff` to include them as new-file additions.
+    - **Do not use `git add -A`**: this checkout also has the
+      `rocm-dev-infra` pipeline tooling overlaid on top as untracked,
+      non-ignored files (`.github/workflows/...`, `build_tools/rocm/...`,
+      `ci-metrics/`, `debug_tools/`, `perf-metrics/`, `perf_tools/`,
+      `scaling_book/`, plus a restored `.claude/`), and `-A` would stage
+      all of that too, polluting the patch with the whole pipeline tree.
+    - **Do not drop the `-- <touched paths>` pathspec from the `git diff`
+      itself, even after avoiding `-A`.** This checkout also has
+      `.claude/skills` (a tracked symlink on `main`) replaced by a real
+      directory, and `AGENTS.md` missing from the working tree - neither
+      caused by your fix. A bare `git diff` with no pathspec picks up both
+      as deletions anyway, which then makes `validate_solution`'s
+      `git apply --check` fail (`patch_apply_failed`, permanently not
+      retried) - confirmed in production (ROCm/xla#1720). Naming only the
+      paths you actually touched avoids this regardless of whatever else is
+      sitting in the working tree.
+
+    Follow with `git reset -- <new file(s)>` to un-mark any `-N`'d files
+    again so the working tree itself stays exactly as you left it (still
+    just the fix applied, nothing staged or committed).
 - If nothing in the code is a clear enough candidate after a genuine read
   (don't force a conclusion from a shallow skim, but don't keep reading
   indefinitely either - see the self-limiting rule above), say so plainly
@@ -395,10 +408,11 @@ if Steps 2/3 actually ran and finished within budget): before reporting,
 re-run the exact originally-failing target/test case one more time and
 confirm it now passes. Then report with:
 - A short root-cause summary.
-- The fix as a diff, captured per Step 2's note (`git diff`, with any
-  brand-new file(s) first marked via `git add -N` - never `git add -A`), in
-  a \`\`\`diff fenced code block (also captured verbatim in
-  `claude_fix.patch` per the Output contract).
+- The fix as a diff, captured per Step 2's note (`git diff -- <touched
+  paths>`, with any brand-new file(s) first marked via `git add -N` - never
+  a bare `git diff` with no pathspec, and never `git add -A`), in a
+  \`\`\`diff fenced code block (also captured verbatim in `claude_fix.patch`
+  per the Output contract).
 - The command you used to confirm it passes, and its outcome.
 
 **Not resolved**: report with:

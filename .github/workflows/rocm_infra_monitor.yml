@@ -718,6 +718,8 @@ jobs:
               BODY="${MARKER}"$'\n'"❌ **Not applicable** — still green even after reverting the fix, so the earlier green wasn't caused by it (worker/cache noise, or the original failure itself was flaky). (validated automatically)" ;;
             patch_apply_failed)
               BODY="${MARKER}"$'\n'"⚠️ Proposed fix no longer applies cleanly to this commit — needs a human look. (validated automatically)" ;;
+            patch_out_of_scope)
+              BODY="${MARKER}"$'\n'"⚠️ Proposed fix touches \`AGENTS.md\` or \`.claude/\` — out of scope for an automatic fix, needs a human look. (validated automatically)" ;;
             verified)
               BODY="${MARKER}"$'\n'"✅ **Verified** — opening a draft PR with the fix now. A follow-up comment will link to it once opened. (validated automatically)" ;;
             *)

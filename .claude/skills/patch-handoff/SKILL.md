@@ -30,15 +30,16 @@ whatever you leave at the fixed paths below as an artifact, which the apply
 job then downloads. None of that is your concern; you only need to write
 the files.
 
-1. **Capture the fix as a patch**, nothing else:
+1. **Capture the fix as a patch**, nothing else. List every path your fix
+   touched (modified, created, or deleted) explicitly - **never a bare
+   `git diff` with no pathspec, and never `git add -A`:**
    ```
-   git add -N -- <any brand-new file(s) your fix created, space separated>
-   git diff > /tmp/claude_fix.patch
-   git reset -- <those same new file(s)>
+   git add -N -- <any brand-new file(s) your fix created>
+   git diff -- <every path your fix touched: modified, created, deleted>
+   git reset -- <any brand-new file(s) from the first line>
    ```
-   If your fix touched no new files (only modified/deleted ones Git already
-   tracks), skip the `add -N`/`reset` entirely and just use a plain
-   `git diff > /tmp/claude_fix.patch`.
+   (skip the `add -N`/`reset` lines entirely if your fix created no new
+   files - just `git diff -- <touched paths> > /tmp/claude_fix.patch`.)
 
    **Do not use `git add -A`.** Every job that runs this skill works in a
    checkout that also has this pipeline's own `rocm-dev-infra` tooling
@@ -47,23 +48,35 @@ the files.
    `perf_tools/`, `scaling_book/`, plus a restored `.claude/`) - see
    `claude_issue_triage.yml`'s overlay step. None of that is your fix. A
    bare `git add -A` stages all of it too, so `claude_fix.patch` ends up
-   adding the whole pipeline tree as new files on top of the real fix -
-   confirmed in production (ROCm/xla#1720): `git apply --check` then fails
-   wherever those files already exist, and for a `main`-targeted fix it
-   would instead open a PR dumping the whole tooling tree into `main`.
+   adding the whole pipeline tree as new files on top of the real fix.
 
-   **Do not use a plain `git diff` alone either** - it only shows changes to
-   files Git already tracks, so it silently omits any brand-new file your
-   fix created, and the patch then can't recreate that file wherever it's
-   applied. `git add -N` (intent-to-add) marks just the path(s) you name as
-   tracked, without staging their content - enough for a plain `git diff`
-   to include them as new-file additions, without ever touching the
-   untracked overlay files you didn't name. `git reset -- <those paths>`
-   immediately un-marks them again, leaving the working tree exactly as it
-   was - still just the fix applied, nothing staged or committed. The
-   working tree should have exactly the fix applied and nothing else
-   touched at this point, so this is exactly the fix, no more - don't
-   `git commit`/`git checkout -b` anything.
+   **Do not use a bare `git diff` with no pathspec either - not even after
+   avoiding `-A`.** Two problems, both confirmed in production
+   (ROCm/xla#1720):
+   - It only shows changes to files Git already tracks, so it silently
+     omits any brand-new file your fix created, and the patch then can't
+     recreate that file wherever it's applied. `git add -N` (intent-to-add)
+     marks just the path(s) you name as tracked, without staging their
+     content - enough for `git diff` to include them as new-file additions.
+   - The checkout has more already changed in the working tree than just
+     your fix, independent of the overlay above: `claude_issue_triage.yml`
+     restores `.claude/` from this pipeline's own branch, which replaces
+     the tracked `.claude/skills` **symlink** with a real directory - Git
+     sees that as a deletion of the symlink. `AGENTS.md` is also missing
+     from the working tree in these jobs. A bare `git diff`, with no
+     pathspec, picks up both of these as part of "your" patch even though
+     you never touched either file - and `validate_solution`'s later
+     `git apply --check` then fails, or (for a `main`-targeted fix from the
+     manual paths) the opened PR deletes `AGENTS.md`.
+
+   Naming only the paths you actually touched in the `git diff --`
+   invocation itself avoids all of this, deterministically, regardless of
+   whatever else is sitting in the working tree. `git reset -- <those
+   paths>` immediately un-marks any `-N`'d new files again, leaving the
+   working tree exactly as it was - still just the fix applied, nothing
+   staged or committed. The working tree should have exactly the fix
+   applied and nothing else touched at this point, so this is exactly the
+   fix, no more - don't `git commit`/`git checkout -b` anything.
 
 2. **If (and only if) your skill's patches can target more than one base
    branch** (`respond-to-issue` - the overlaid `rocm-dev-infra` tooling vs.

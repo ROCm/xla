@@ -267,6 +267,24 @@ jobs:
             echo "::warning::Verified patch no longer applies cleanly to ${FETCH_REF} - needs a manual rebase"
             exit 0
           fi
+
+          # Deterministic backstop, independent of whatever the proposing
+          # skill's own capture instructions say: a `main`-targeted patch
+          # has no legitimate reason to touch this pipeline's own
+          # `.claude/` tooling or `AGENTS.md` - both only end up in a
+          # checkout that ran this pipeline because of the rocm-dev-infra
+          # overlay, never because of a real fix. Confirmed in production
+          # (ROCm/xla#1720): an overly broad patch capture once added
+          # `.claude/skills` (a symlink on `main`, replaced by a real
+          # directory from the overlay) and `AGENTS.md` as unrelated
+          # deletions - which this would otherwise have silently merged
+          # into a draft PR against `main`. Not a concern for
+          # `rocm-dev-infra` itself, which legitimately owns those paths.
+          if [ "$BASE_BRANCH" = "main" ] && grep -qE '^diff --git a/(AGENTS\.md|\.claude/)' /tmp/claude_fix.patch; then
+            echo "::warning::Patch touches AGENTS.md or .claude/ on a main-targeted fix - out of scope, needs a human look"
+            exit 0
+          fi
+
           git -C "$WORKDIR" apply /tmp/claude_fix.patch
 
           COMMIT_NAME="github-actions[bot]"
