@@ -2456,6 +2456,46 @@ TEST_F(TritonEmitterTest, RocmWavesPerEuZeroOmitsAttribute) {
       << "waves_per_eu=0 should not set amdgpu-waves-per-eu attribute";
 }
 
+class XcdTileOrderTritonEmitterTest : public TritonEmitterTest {
+ public:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options = TritonEmitterTest::GetDebugOptionsForTest();
+    debug_options.set_xla_gpu_experimental_xcd_aware_tile_order(true);
+    return debug_options;
+  }
+};
+
+TEST_F(XcdTileOrderTritonEmitterTest, GroupSizeDoesNotChangeDotResults) {
+  if (GpuComputeCapability().IsCuda()) {
+    GTEST_SKIP() << "The XCD-aware tile order is ROCm-specific";
+  }
+  constexpr absl::string_view kHloTextTemplate = R"(
+fusion {
+  fdot.p0 = bf16[1024,512] parameter(0)
+  fdot.p1 = bf16[512,2048] parameter(1)
+  ROOT fdot.root = bf16[1024,2048] dot(fdot.p0, fdot.p1),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0},
+    backend_config={sizes:[64]}
+}
+
+ENTRY e {
+  p0 = bf16[1024,512] parameter(0)
+  p1 = bf16[512,2048] parameter(1)
+  ROOT fusion = bf16[1024,2048] fusion(p0, p1), kind=kCustom, calls=fusion,
+    backend_config={"fusion_backend_config":{
+      "kind":"__triton_nested_gemm_fusion",
+      "block_level_fusion_config":{
+        "output_tiles":[{"sizes":["64", "64"]}],
+        "num_warps":"4","num_ctas":"1","num_stages":"1",
+        "group_size":"$0"}}}
+})";
+  // Same math, different tile order: the results must match bit for bit.
+  EXPECT_TRUE(RunAndCompareTwoModules(absl::Substitute(kHloTextTemplate, 1),
+                                      absl::Substitute(kHloTextTemplate, 8),
+                                      kExactMatch,
+                                      /*run_hlo_passes=*/false));
+}
+
 class ScanTritonEmitterTest : public TritonEmitterTest {
  protected:
   // Returns arguments for the entry computation of `module` filled with small

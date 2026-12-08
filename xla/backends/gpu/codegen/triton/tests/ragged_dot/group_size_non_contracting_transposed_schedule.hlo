@@ -1,7 +1,8 @@
 // RUN: fusion_to_triton %s | FileCheck %s
 
-// The schedule traverses M faster than N, so the remapped id has to be packed
-// with M as the minor dimension.
+// The schedule traverses M faster than N. The grid is read off the schedule,
+// so N becomes the grouped dimension and M the minor one, with no special case
+// for the swap.
 // CHECK-DAG: #xla.indexing_map<"(pid) -> ((pid mod 8) * 8), domain: pid in [0, 63]">
 // CHECK-DAG: #xla.indexing_map<"(pid) -> ((pid / 8) * 16), domain: pid in [0, 63]">
 // CHECK-LABEL: xtile.entry_func @triton_fn(
@@ -15,8 +16,8 @@
 // CHECK:      %[[OFFSET:.*]] = arith.remsi %[[REM]], %[[SIZE]]
 // CHECK:      %[[OUTER:.*]] = arith.addi %[[FIRST]], %[[OFFSET]]
 // CHECK:      %[[INNER:.*]] = arith.divsi %[[REM]], %[[SIZE]]
-// CHECK:      %[[SCALED:.*]] = arith.muli %[[INNER]], %c8_i32
-// CHECK:      %[[FLAT:.*]] = arith.addi %[[SCALED]], %[[OUTER]]
+// CHECK:      %[[SCALED:.*]] = arith.muli %[[OUTER]], %c8_i32
+// CHECK:      %[[FLAT:.*]] = arith.addi %[[SCALED]], %[[INNER]]
 // CHECK:      %[[REMAPPED:.*]] = arith.index_cast %[[FLAT]] {xla.range = [0 : index, 63 : index]} : i32 to index
 // CHECK-NOT:  xla.apply_indexing #{{.*}}(%[[PID]])
 // CHECK:      xla.apply_indexing #{{.*}}(%[[REMAPPED]])

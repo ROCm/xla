@@ -149,6 +149,10 @@ TritonDotFusionSearchSpace::TritonDotFusionSearchSpace(
                                   ->config()
                                   .debug_options()
                                   .xla_gpu_exhaustive_tiling_search();
+  xcd_aware_tile_order_ = dot->GetModule()
+                              ->config()
+                              .debug_options()
+                              .xla_gpu_experimental_xcd_aware_tile_order();
   has_concatenate_ = HloBfsAnyOf({dot}, [](const HloInstruction* instr) {
     return instr->opcode() == HloOpcode::kConcatenate;
   });
@@ -178,6 +182,11 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::GenerateConfigs(
             .rocm_compute_capability()
             ->has_mfma_instr_support()) {
       ExtendConfigs(configs, &TritonDotFusionSearchSpace::AddMfmaSizeParameter);
+    }
+    if (xcd_aware_tile_order_ &&
+        device_description_.num_accelerator_complex_dies() > 1) {
+      ExtendConfigs(configs,
+                    &TritonDotFusionSearchSpace::AddGroupSizeParameter);
     }
   }
 
@@ -226,6 +235,12 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::OptimizeConfigSet(
         std::clamp(config.block_k, min_contracting_tile_size_,
                    GetMaxContractingTileSize({config.block_m, config.block_n}));
 
+    // The hint tables carry no group_size, so matching on it would drop every
+    // swizzled variant and leave the default path unable to use the XCD-aware
+    // order at all. Compare on the tile only and let both variants through.
+    if (xcd_aware_tile_order_) {
+      config.group_size = 1;
+    }
     VLOG(10) << "Adding config to hint filter: " << config.ToString();
     filter.insert(config);
     // Mirror `AddWarpSpecializationParameter`, so hints also keep the
@@ -240,7 +255,11 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::OptimizeConfigSet(
 
   std::vector<TritonGemmConfig> result_configs;
   for (const TritonGemmConfig& config : configs) {
-    if (!filter.contains(config)) {
+    TritonGemmConfig key = config;
+    if (xcd_aware_tile_order_) {
+      key.group_size = 1;
+    }
+    if (!filter.contains(key)) {
       continue;
     }
     VLOG(10) << "Filtering out configs based on hints: surviving config = "
@@ -739,6 +758,32 @@ void TritonDotFusionSearchSpace::AddMfmaSizeParameter(
   new_config.config.mfma_size = mfma_size;
   VLOG(10) << "Adding mfma_size parameter: config = " << new_config.ToString();
   updated_configs.push_back(new_config);
+}
+
+void TritonDotFusionSearchSpace::AddGroupSizeParameter(
+    const ConfigWithNotes& config,
+    std::vector<ConfigWithNotes>& updated_configs) const {
+  updated_configs.push_back(config);
+  // A single row or column of tiles leaves nothing to reorder. Both
+  // orientations are checked since the schedule may traverse 'n' first.
+  if (CeilOfRatio<int64_t>(lhs_parallel_size_, config.config.block_m) <= 1 ||
+      CeilOfRatio<int64_t>(rhs_parallel_size_, config.config.block_n) <= 1) {
+    return;
+  }
+  // Measured across 23 swizzled winners on MI300X and MI350X, no two-value
+  // subset suffices: 4 wins 35% of dots, 8 wins 26%, 16 wins 39%. Offering
+  // only {1, 8} -- the value inherited from the deleted legacy emitter's
+  // hardcoded GROUP_SIZE_M -- costs a median 0.21% and up to 1.9% on the
+  // large-grid shapes where the reordering helps most. So the default path
+  // enumerates the same set as the exhaustive one.
+  static constexpr int kGroupSizeValues[] = {4, 8, 16};
+  for (int group_size : kGroupSizeValues) {
+    ConfigWithNotes new_config = config;
+    new_config.config.group_size = group_size;
+    VLOG(10) << "Adding group_size parameter: config = "
+             << new_config.ToString();
+    updated_configs.push_back(new_config);
+  }
 }
 
 int MfmaSizeToTry(int block_m, int block_n) {

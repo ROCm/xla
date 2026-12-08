@@ -2150,7 +2150,12 @@ message DebugOptions {
   }
   optional TempBufferMode xla_gpu_experimental_temp_buffer_mode = 593;
 
-  // Next id: 595
+  // AMD only: lets the Triton dot emitter reorder tiles so each XCD gets a
+  // contiguous block (see BlockLevelFusionConfig.group_size), and lets the
+  // ROCm dot search space enumerate group_size > 1. Default false.
+  optional bool xla_gpu_experimental_xcd_aware_tile_order = 595;
+
+  // Next id: 596
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

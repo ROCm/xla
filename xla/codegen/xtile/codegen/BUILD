@@ -82,6 +82,25 @@ cc_library(
 )
 
 cc_library(
+    name = "tile_order",
+    srcs = ["tile_order.cc"],
+    hdrs = ["tile_order.h"],
+    compatible_with = get_compatible_with_portable(),
+    deps = ["@com_google_absl//absl/log:check"],
+)
+
+xla_cc_test(
+    name = "tile_order_test",
+    srcs = ["tile_order_test.cc"],
+    deps = [
+        ":tile_order",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "fusion_emitter",
     srcs = [
         "fusion_emitter.cc",
@@ -93,6 +112,7 @@ cc_library(
     deps = [
         ":dot_algorithms",
         ":emitter_helpers",
+        ":tile_order",
         "//xla:autotuning_proto_cc",
         "//xla:permutation_util",
         "//xla:shape_util",

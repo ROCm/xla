@@ -57,6 +57,7 @@ using ::testing::Ge;
 using ::testing::IsEmpty;
 using ::testing::Le;
 using ::testing::Lt;
+using ::testing::UnorderedElementsAre;
 
 // Returns a matcher that verifies that each container element that matches
 // `filter` also matches `matcher`, and that there is at least one such element.
@@ -101,6 +102,11 @@ auto MfmaSizeIs(MatcherType matcher) {
   return Field("mfma_size", &TritonGemmConfig::mfma_size, matcher);
 }
 
+template <typename MatcherType>
+auto GroupSizeIs(MatcherType matcher) {
+  return Field("group_size", &TritonGemmConfig::group_size, matcher);
+}
+
 auto IsValidConfig() {
   return AllOf(BlockMIs(Ge(1)), BlockNIs(Ge(1)), BlockKIs(Ge(1)),
                NumStagesIs(Ge(1)), NumWarpsIs(Ge(1)), NumCtasIs(Ge(1)));
@@ -138,6 +144,12 @@ ENTRY e {
 
   TritonDotFusionSearchSpace MakeSearchSpace(VerifiedHloModule* module) {
     return TritonDotFusionSearchSpace(device_description_, GetDot(module));
+  }
+
+  void EnableXcdAwareTileOrder(VerifiedHloModule* module) {
+    auto debug_options = module->config().debug_options();
+    debug_options.set_xla_gpu_experimental_xcd_aware_tile_order(true);
+    module->mutable_config().set_debug_options(debug_options);
   }
 };
 
@@ -513,6 +525,21 @@ TEST_F(DotSearchSpaceTest, RestrictsConfigsToHints) {
       ElementsAre(matching_hint));
 }
 
+TEST_F(DotSearchSpaceTest, HintFilterIsExactWithoutTheExperimentFlag) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  TritonGemmConfig hint = {/*block_m=*/32,  /*block_n=*/32,
+                           /*block_k=*/32,  /*num_stages=*/1,
+                           /*num_warps=*/4, /*num_ctas=*/1};
+  TritonGemmConfig swizzled = hint;
+  swizzled.group_size = 8;
+
+  EXPECT_THAT(search_space.OptimizeConfigSet({hint, swizzled}, {hint}),
+              ElementsAre(hint));
+}
+
 TEST_F(DotSearchSpaceTest, ReturnsNonEmptySetForUnusualHints) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
                        GetDefaultDotModule(/*lhs_parallel_dim=*/4096,
@@ -693,6 +720,86 @@ TEST_F(RocmDotSearchSpaceTest, NarrowDotDoesNotGetMfmaSizeConfigs) {
 
   EXPECT_THAT(search_space.GenerateConfigs(),
               AllOf(Not(IsEmpty()), Each(MfmaSizeIs(Eq(0)))));
+}
+
+TEST_F(RocmDotSearchSpaceTest, GeneratesGroupSizeConfigs) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  EnableXcdAwareTileOrder(module.get());
+  device_description_.set_num_accelerator_complex_dies(8);
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  EXPECT_THAT(search_space.GenerateConfigs(),
+              AllOf(Not(IsEmpty()), Contains(GroupSizeIs(Eq(1))),
+                    Contains(GroupSizeIs(Eq(4))), Contains(GroupSizeIs(Eq(8))),
+                    Contains(GroupSizeIs(Eq(16))),
+                    Each(GroupSizeIs(AnyOf(1, 4, 8, 16)))));
+}
+
+TEST_F(RocmDotSearchSpaceTest, NoGroupSizeConfigsWithoutTheExperimentFlag) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  device_description_.set_num_accelerator_complex_dies(8);
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  EXPECT_THAT(search_space.GenerateConfigs(),
+              AllOf(Not(IsEmpty()), Each(GroupSizeIs(Eq(1)))));
+}
+
+TEST_F(RocmDotSearchSpaceTest, NoGroupSizeConfigsWithoutAnXcdCount) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  EnableXcdAwareTileOrder(module.get());
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  EXPECT_THAT(search_space.GenerateConfigs(),
+              AllOf(Not(IsEmpty()), Each(GroupSizeIs(Eq(1)))));
+}
+
+TEST_F(RocmDotSearchSpaceTest, NarrowDotDoesNotGetGroupSizeConfigs) {
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<VerifiedHloModule> module,
+      GetDefaultDotModule(/*lhs_parallel_dim=*/1024, /*rhs_parallel_dim=*/8));
+  EnableXcdAwareTileOrder(module.get());
+  device_description_.set_num_accelerator_complex_dies(8);
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  EXPECT_THAT(search_space.GenerateConfigs(),
+              AllOf(Not(IsEmpty()), Each(GroupSizeIs(Eq(1)))));
+}
+
+TEST_F(DotSearchSpaceTest, CudaDoesNotGetGroupSizeConfigs) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  EnableXcdAwareTileOrder(module.get());
+  device_description_.set_num_accelerator_complex_dies(8);
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  EXPECT_THAT(search_space.GenerateConfigs(),
+              AllOf(Not(IsEmpty()), Each(GroupSizeIs(Eq(1)))));
+}
+
+TEST_F(RocmDotSearchSpaceTest, HintFilterKeepsSwizzledVariantsOfAHintedTile) {
+  // The hint tables carry no group_size. Without normalising it away, every
+  // swizzled variant is filtered out and the default (non-exhaustive) path
+  // can never use the XCD-aware order.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       GetDefaultDotModule());
+  EnableXcdAwareTileOrder(module.get());
+  device_description_.set_num_accelerator_complex_dies(8);
+  TritonDotFusionSearchSpace search_space = MakeSearchSpace(module.get());
+
+  TritonGemmConfig hint = {/*block_m=*/32,  /*block_n=*/32,
+                           /*block_k=*/32,  /*num_stages=*/1,
+                           /*num_warps=*/4, /*num_ctas=*/1};
+  TritonGemmConfig swizzled = hint;
+  swizzled.group_size = 8;
+  TritonGemmConfig other_tile = hint;
+  other_tile.block_n = 64;
+
+  EXPECT_THAT(
+      search_space.OptimizeConfigSet({hint, swizzled, other_tile}, {hint}),
+      UnorderedElementsAre(hint, swizzled));
 }
 
 }  // namespace
