@@ -78,6 +78,8 @@ EXCLUDED_TESTS=(
     "Convolve1D_1x2x5_1x2x2_WithPadding/1.Types"
     "StreamExecutorGpuClientTest.NumaNode"
     "ConvolutionTest.Convolve3D_1x4x2x3x3_2x2x2x3x3_Valid"
+    # Mixed FP4xFP8 scaled-dot needs the newer Triton from rocm-jaxlib-v0.11.2.
+    "MxScaledDotExecutionTest.MxFp4Fp8MixedBatchedCorrectness"
 )
 
 for arg in "$@"; do
