@@ -17,6 +17,7 @@ syntax = "proto3";
 
 package xla.gpu;
 
+import "xla/backends/gpu/runtime/kernel_spec_table.proto";
 import "xla/backends/gpu/runtime/thunk.proto";
 import "xla/service/cpu/executable.proto";
 import "xla/service/gpu/dense_data_intermediate.proto";
@@ -121,6 +122,8 @@ message GpuExecutableProto {
   // OOMs, includes the Hlo op metadata for every buffer associated with each
   // allocation.
   string buffer_allocations_debug_summary = 16;
+
+  KernelSpecTableProto kernel_spec_table = 999;
 
   reserved 7;
 }
