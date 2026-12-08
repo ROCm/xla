@@ -133,8 +133,8 @@ class GpuAotCompilationResultTest : public ::testing::Test {
         stream_executor::BlockDim(), stream_executor::ThreadDim(),
         /*shared_memory_bytes=*/23};
     for (int i = 0; i < num_custom_kernels; ++i) {
-      thunk_sequence.Emplace<CustomKernelThunk>(
-          thunk_info, custom_kernel, emitters::KernelArguments({}));
+      thunk_sequence.Emplace<CustomKernelThunk>(thunk_info, custom_kernel,
+                                                emitters::KernelArguments({}));
     }
 
     auto hlo_module = std::make_unique<HloModule>("test_module_with_shape",
