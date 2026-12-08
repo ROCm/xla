@@ -96,7 +96,7 @@ class RocmTracer {
 
  protected:
   // protected constructor for injecting mock cupti interface for testing.
-  RocmTracer() = default;
+  RocmTracer();
 
   void HipApiEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
   void KernelEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
@@ -163,6 +163,8 @@ class RocmTracer {
   callback_name_info name_info_;
   agent_info_map_t agents_;
   std::vector<rocprofiler_agent_v0_t> gpu_agents_;
+
+  std::vector<RocmTracerEvent> events_cache_;
 
  public:
   // Disable copy and move.

@@ -51,11 +51,11 @@ limitations under the License.
 #include "rocm/include/rocprofiler-sdk/marker.h"
 #include "rocm/include/rocprofiler-sdk/registration.h"
 #include "rocm/include/rocprofiler-sdk/rocprofiler.h"
-#include "tsl/platform/abi.h"
 #include "xla/backends/profiler/gpu/rocm_collector.h"
 #include "xla/backends/profiler/gpu/rocm_tracer_utils.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/profiler/backends/cpu/annotation_stack.h"
+#include "tsl/platform/abi.h"
 
 namespace xla {
 namespace profiler {
@@ -88,7 +88,7 @@ thread_local std::vector<RoctxFrame> tls_roctx_stack;
 // acquisition. Batching amortises the lock, but EmitMarkerEvent() takes the
 // same lock on application threads, so one batch must not hold it for a whole
 // rocprofiler buffer.
-constexpr size_t kMaxEventsPerCollectorLock = 64;
+constexpr size_t kMaxEventsPerCollectorLock = 2048;
 
 void SetAnnotationInfo(AnnotationMap& annotation_map,
                        RocmTracerEvent* trace_event) {
@@ -160,6 +160,8 @@ RocmTracer& RocmTracer::GetRocmTracerSingleton() {
   static RocmTracer obj;
   return obj;
 }
+
+RocmTracer::RocmTracer() { events_cache_.reserve(kMaxEventsPerCollectorLock); }
 
 bool RocmTracer::IsAvailable() const {
   return !activity_tracing_enabled_ && !api_tracing_enabled_;  // &&NumGpus()
@@ -503,23 +505,24 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
     return;
   }
 
-  std::vector<RocmTracerEvent> events;
-  events.reserve(std::min(num_headers, kMaxEventsPerCollectorLock));
-  auto hand_off = [&] {
-    if (events.empty()) return;
+  // VLOG(1) << "rocprofiler buffer callback with " << num_headers << "
+  // headers";
+
+  events_cache_.clear();
+  auto hand_off = [&, this] {
+    if (events_cache_.empty()) return;
     absl::MutexLock lock(collector_mutex_);
     if (collector()) {
-      collector()->AddEvents(absl::MakeSpan(events));
+      collector()->AddEvents(absl::MakeSpan(events_cache_));
     }
-    events.clear();
+    events_cache_.clear();
   };
 
   for (size_t i = 0; i < num_headers; i++) {
-    RocmTracerEvent event;
     auto header = headers[i];
-
     if (header->category != ROCPROFILER_BUFFER_CATEGORY_TRACING) continue;
 
+    auto& event = events_cache_.emplace_back();
     switch (header->kind) {
       case ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API:
         HipApiEvent(header, &event);
@@ -537,8 +540,7 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
         continue;
     }  // switch
 
-    events.push_back(std::move(event));
-    if (events.size() == kMaxEventsPerCollectorLock) {
+    if (events_cache_.size() == kMaxEventsPerCollectorLock) {
       hand_off();
     }
   }  // for
