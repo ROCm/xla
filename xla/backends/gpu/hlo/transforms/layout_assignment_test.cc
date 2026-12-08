@@ -978,6 +978,106 @@ ENTRY entry {
       absl_testing::IsOkAndHolds(true));
 }
 
+// On ROCm with --xla_gpu_enable_hipdnn, a convolution with a kind is compiled
+// to a hipDNN graph and gets the layouts of a ROCm convolution.
+TEST_F(LayoutAssignmentTest, HipDnnConvolutionLayoutAssignment) {
+  const char* hlo = R"(
+ENTRY entry {
+  p0 = f32[1,64,64,16]{3,2,1,0} parameter(0)
+  p1 = f32[32,3,3,16]{3,2,1,0} parameter(1)
+  ROOT conv = f32[1,64,64,32]{3,2,1,0} convolution(p0, p1),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=b10f_o10i->b10f,
+    feature_group_count=1, convolution_kind=fprop
+})";
+  const se::GpuComputeCapability rocm_cc{se::RocmComputeCapability{"gfx950"}};
+
+  struct TestCase {
+    bool enable_hipdnn;
+    bool force_nhwc;
+    const char* expected;
+  };
+  const TestCase test_cases[] = {
+      // We start from b10f_o10i->b10f. ROCm convolutions are NCHW_OIHW->NCHW
+      // by default, which is the layout {1,2,3,0} for the operands and the
+      // result.
+      {/*enable_hipdnn=*/true, /*force_nhwc=*/false, R"(
+// CHECK-DAG: [[P0:[^ ]+]] = {{.*}} parameter(0)
+// CHECK-DAG: [[P1:[^ ]+]] = {{.*}} parameter(1)
+// CHECK-DAG: [[COPY_P0:[^ ]+]] = {{.*}}{1,2,3,0} copy([[P0]])
+// CHECK-DAG: [[COPY_P1:[^ ]+]] = {{.*}}{1,2,3,0} copy([[P1]])
+// CHECK:     [[CONV:[^ ]+]] = {{.*}}{1,2,3,0} convolution([[COPY_P0]], [[COPY_P1]])
+)"},
+      // NHWC_OHWI->NHWC is the layout {3,1,2,0}.
+      {/*enable_hipdnn=*/true, /*force_nhwc=*/true, R"(
+// CHECK-DAG: [[P0:[^ ]+]] = {{.*}} parameter(0)
+// CHECK-DAG: [[P1:[^ ]+]] = {{.*}} parameter(1)
+// CHECK-DAG: [[COPY_P0:[^ ]+]] = {{.*}}{3,1,2,0} copy([[P0]])
+// CHECK-DAG: [[COPY_P1:[^ ]+]] = {{.*}}{3,1,2,0} copy([[P1]])
+// CHECK:     [[CONV:[^ ]+]] = {{.*}}{3,1,2,0} convolution([[COPY_P0]], [[COPY_P1]])
+)"},
+      // Without the flag the convolution imposes no layout.
+      {/*enable_hipdnn=*/false, /*force_nhwc=*/false, R"(
+// CHECK-NOT: copy
+// CHECK-DAG: [[P0:[^ ]+]] = {{.*}} parameter(0)
+// CHECK-DAG: [[P1:[^ ]+]] = {{.*}} parameter(1)
+// CHECK:     [[CONV:[^ ]+]] = {{.*}}{3,2,1,0} convolution([[P0]], [[P1]])
+// CHECK-NOT: copy
+)"},
+  };
+  for (const TestCase& test_case : test_cases) {
+    SCOPED_TRACE(test_case.expected);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
+                         ParseAndReturnVerifiedModule(hlo));
+    DebugOptions debug_options = hlo_module->config().debug_options();
+    debug_options.set_xla_gpu_enable_hipdnn(test_case.enable_hipdnn);
+    debug_options.set_xla_gpu_force_conv_nhwc(test_case.force_nhwc);
+    hlo_module->mutable_config().set_debug_options(debug_options);
+
+    ComputationLayout computation_layout(
+        hlo_module->entry_computation()->ComputeProgramShape());
+    GpuLayoutAssignment layout_assignment(&computation_layout, rocm_cc,
+                                          default_device_description_);
+    EXPECT_THAT(layout_assignment.Run(hlo_module.get()),
+                absl_testing::IsOkAndHolds(true));
+    EXPECT_THAT(
+        RunFileCheck(hlo_module->ToString(HloPrintOptions::ShortParsable()),
+                     test_case.expected),
+        absl_testing::IsOkAndHolds(true));
+  }
+}
+
+// The flag has no effect on a device that is not a ROCm device.
+TEST_F(LayoutAssignmentTest, HipDnnFlagDoesNotConstrainConvolutionOnCuda) {
+  const char* hlo = R"(
+ENTRY entry {
+  p0 = f32[1,64,64,16]{3,2,1,0} parameter(0)
+  p1 = f32[32,3,3,16]{3,2,1,0} parameter(1)
+  ROOT conv = f32[1,64,64,32]{3,2,1,0} convolution(p0, p1),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=b10f_o10i->b10f,
+    feature_group_count=1, convolution_kind=fprop
+})";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
+                       ParseAndReturnVerifiedModule(hlo));
+  DebugOptions debug_options = hlo_module->config().debug_options();
+  debug_options.set_xla_gpu_enable_hipdnn(true);
+  hlo_module->mutable_config().set_debug_options(debug_options);
+
+  ComputationLayout computation_layout(
+      hlo_module->entry_computation()->ComputeProgramShape());
+  GpuLayoutAssignment layout_assignment(&computation_layout,
+                                        se::CudaComputeCapability::Hopper(),
+                                        default_device_description_);
+  EXPECT_THAT(layout_assignment.Run(hlo_module.get()),
+              absl_testing::IsOkAndHolds(true));
+  EXPECT_THAT(
+      RunFileCheck(hlo_module->ToString(HloPrintOptions::ShortParsable()), R"(
+// CHECK-NOT: copy
+// CHECK:     [[CONV:[^ ]+]] = {{.*}}{3,2,1,0} convolution
+// CHECK-NOT: copy
+)"),
+      absl_testing::IsOkAndHolds(true));
+}
+
 TEST_F(LayoutAssignmentTest, F64CuDNNConvolutionHasNCHWLayoutPostHopper) {
   const char* hlo = R"(
 ENTRY entry {

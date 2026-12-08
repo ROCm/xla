@@ -13,10 +13,12 @@
 # limitations under the License.
 # ==============================================================================
 
+load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_hipdnn")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_test")
 load(
     "//xla/tests:build_defs.bzl",
+    "AMD_GPU_ANY_BACKEND",
     "GPU_DEFAULT_BACKENDS",
     "NVIDIA_GPU_DEFAULT_BACKENDS",
     "xla_test",
@@ -133,6 +135,50 @@ xla_test(
         # For non-GEMM cuDNN fusions.
         "@local_config_cuda//cuda:cudnn_engines_tensor_ir",
     ]),
+)
+
+# The tests of compiling and running convolution fusions that cuDNN and
+# hipDNN share. The tests of cuDNN fusions only are in cudnn_test.
+xla_test(
+    name = "conv_fusion_execution_test",
+    srcs = ["conv_fusion_execution_test.cc"],
+    # hipDNN is an optional part of a ROCm SDK. Without it the test is left
+    # out of wildcard builds.
+    backend_tags = {
+        AMD_GPU_ANY_BACKEND: if_rocm_hipdnn(
+            [],
+            ["manual"],
+        ),
+    },
+    backends = NVIDIA_GPU_DEFAULT_BACKENDS + [AMD_GPU_ANY_BACKEND],
+    shard_count = 20,
+    deps = [
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/gpu/hlo/transforms:dnn_conv_fusion_test_util",
+        "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/service:hlo_module_config",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service:hlo_runner_interface",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/tests:hlo_interpreter_reference_mixin",
+        "//xla/tests:literal_test_util",
+        "//xla/tests:test_utils",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+    ],
 )
 
 xla_test(

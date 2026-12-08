@@ -633,6 +633,19 @@ TEST(DebugOptions,
   EXPECT_TRUE(use_cache);
 }
 
+TEST(DebugOptions, EnableHipDnnDefaultIsFalse) {
+  EXPECT_FALSE(DefaultDebugOptionsIgnoringFlags().xla_gpu_enable_hipdnn());
+}
+
+TEST(DebugOptions, EnableHipDnnFlagsParsing) {
+  DebugOptions opts = DefaultDebugOptionsIgnoringFlags();
+  std::vector<tsl::Flag> flags;
+  MakeDebugOptionsFlags(&flags, &opts);
+  std::vector<std::string> flag_args = {"--xla_gpu_enable_hipdnn=true"};
+  EXPECT_TRUE(tsl::Flags::Parse(flag_args, flags));
+  EXPECT_TRUE(opts.xla_gpu_enable_hipdnn());
+}
+
 TEST(DebugOptions, ResetFlagValuesPreservesCudaDataDirFromEnv) {
   // Allocates the process-wide flags before the reset under test.
   (void)GetDebugOptionsFromFlags();

@@ -885,6 +885,11 @@ message DebugOptions {
 
   optional bool xla_gpu_enable_highest_priority_async_stream = 216;
 
+  // If true, XLA:GPU on ROCm rewrites the convolutions hipDNN supports as
+  // fusions that are compiled to hipDNN graphs. Other convolutions, and all
+  // convolutions when the flag is false, use MIOpen.
+  optional bool xla_gpu_enable_hipdnn = 594;
+
   // If true, will enable host memory offloading on a device.
   optional bool xla_gpu_enable_host_memory_offloading = 296;
 
@@ -2144,7 +2149,7 @@ message DebugOptions {
   }
   optional TempBufferLiveOutMode xla_gpu_experimental_temp_buffer_mode = 593;
 
-  // Next id: 594
+  // Next id: 595
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

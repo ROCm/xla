@@ -18,6 +18,7 @@ limitations under the License.
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,11 +35,13 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fusion_utils.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/hlo/analysis/hlo_reachability.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
@@ -236,9 +239,31 @@ std::pair<HloInstruction*, HloInstruction*> TryFuseConvolutionPrologue(
 
 HloInstruction* CreateGpuConvFusion(
     HloInstruction* convolution, std::vector<HloInstruction*>& fusion_outputs,
-    const se::DeviceDescription& device_info) {
-  std::vector<HloInstruction*> fusible_users =
-      GetAllReachableAndFusible(convolution, fusion_outputs, device_info);
+    const se::DeviceDescription& device_info, bool fuse_epilogue) {
+  std::vector<HloInstruction*> fusible_users;
+  // The bias of a hipDNN epilogue.
+  HloInstruction* hipdnn_bias = nullptr;
+  if (!fuse_epilogue) {
+    fusion_outputs.push_back(convolution);
+  } else if (IsHipDnnConvFusionEnabled(
+                 convolution->GetModule()->config().debug_options(),
+                 device_info.gpu_compute_capability())) {
+    // hipDNN has one fused pattern, so there is nothing to search for.
+    if (std::optional<HipDnnConvEpilogue> epilogue =
+            MatchHipDnnConvEpilogue(*convolution)) {
+      if (epilogue->bias_add != nullptr) {
+        fusible_users.push_back(epilogue->bias_add);
+        hipdnn_bias = epilogue->bias;
+      }
+      fusible_users.push_back(epilogue->activation);
+      fusion_outputs.push_back(epilogue->activation);
+    } else {
+      fusion_outputs.push_back(convolution);
+    }
+  } else {
+    fusible_users =
+        GetAllReachableAndFusible(convolution, fusion_outputs, device_info);
+  }
 
   HloComputation::Builder builder = CreateConvFusionBuilder(convolution);
 
@@ -256,6 +281,16 @@ HloInstruction* CreateGpuConvFusion(
   HloInstruction* fused_conv = builder.AddInstruction(
       convolution->CloneWithNewOperands(convolution->shape(), {lhs, rhs}));
   fused_hlo_map[convolution] = fused_conv;
+
+  if (hipdnn_bias != nullptr) {
+    // hipDNN reads the bias from an input of its graph, whatever instruction
+    // computes it.
+    HloInstruction* fused_bias =
+        builder.AddInstruction(HloInstruction::CreateParameter(
+            fusion_params.size(), hipdnn_bias->shape(), hipdnn_bias->name()));
+    fusion_params.push_back(hipdnn_bias);
+    CHECK(fused_hlo_map.insert({hipdnn_bias, fused_bias}).second);
+  }
 
   FuseTowardUsers(builder, fusion_params, fusible_users, fused_hlo_map,
                   device_info, IsNCHW(convolution));
@@ -289,8 +324,9 @@ HloInstruction* CreateGpuConvFusion(
       new_computation));
 }
 
-absl::StatusOr<bool> RunOnInstruction(
-    HloInstruction* conv, const se::DeviceDescription& device_info) {
+absl::StatusOr<bool> RunOnInstruction(HloInstruction* conv,
+                                      const se::DeviceDescription& device_info,
+                                      bool fuse_epilogue) {
   if (DynCast<HloConvolutionInstruction>(conv)->convolution_kind() ==
       CONVOLUTION_KIND_UNSET) {
     return false;
@@ -298,7 +334,7 @@ absl::StatusOr<bool> RunOnInstruction(
 
   std::vector<HloInstruction*> fusion_outputs;
   HloInstruction* conv_fusion =
-      CreateGpuConvFusion(conv, fusion_outputs, device_info);
+      CreateGpuConvFusion(conv, fusion_outputs, device_info, fuse_epilogue);
   if (conv_fusion == nullptr) {
     return false;
   }
@@ -329,8 +365,9 @@ absl::StatusOr<bool> RunOnInstruction(
   return true;
 }
 
-absl::StatusOr<bool> RunOnComputation(
-    HloComputation* computation, const se::DeviceDescription& device_info) {
+absl::StatusOr<bool> RunOnComputation(HloComputation* computation,
+                                      const se::DeviceDescription& device_info,
+                                      bool fuse_epilogue) {
   std::vector<HloInstruction*> convs;
   for (auto* hlo : computation->instructions()) {
     if (HloPredicateIsOp<HloOpcode::kConvolution>(hlo)) {
@@ -340,7 +377,8 @@ absl::StatusOr<bool> RunOnComputation(
 
   bool changed = false;
   for (HloInstruction* conv : convs) {
-    ABSL_ASSIGN_OR_RETURN(bool result, RunOnInstruction(conv, device_info));
+    ABSL_ASSIGN_OR_RETURN(bool result,
+                          RunOnInstruction(conv, device_info, fuse_epilogue));
     changed |= result;
   }
   return changed;
@@ -355,8 +393,9 @@ absl::StatusOr<bool> ConvFusionRewriter::RunImpl(
   bool changed = false;
   for (HloComputation* computation :
        module->MakeNonfusionComputations(execution_threads)) {
-    ABSL_ASSIGN_OR_RETURN(bool result,
-                          RunOnComputation(computation, device_info_));
+    ABSL_ASSIGN_OR_RETURN(
+        bool result,
+        RunOnComputation(computation, device_info_, fuse_epilogue_));
     changed |= result;
   }
   XLA_VLOG_LINES(2, "ConvFusionRewriter::Run(), after:\n" + module->ToString());

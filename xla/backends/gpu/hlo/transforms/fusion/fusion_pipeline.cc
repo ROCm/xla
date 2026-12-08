@@ -19,7 +19,6 @@ limitations under the License.
 #include <utility>
 
 #include "mlir/IR/MLIRContext.h"
-#include "tsl/platform/threadpool.h"
 #include "xla/backends/core/mlir_context_pool.h"
 #include "xla/backends/gpu/cost_model/gpu_hlo_cost_analysis.h"
 #include "xla/backends/gpu/hlo/analysis/alias_info.h"
@@ -30,6 +29,7 @@ limitations under the License.
 #include "xla/backends/gpu/hlo/transforms/fusion/multi_output_fusion.h"
 #include "xla/backends/gpu/hlo/transforms/fusion/multi_phase_fusion.h"
 #include "xla/backends/gpu/hlo/transforms/fusion/priority_fusion.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/transforms/ragged_dot_fusion_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/sort_iota_fusion.h"
 #include "xla/backends/gpu/hlo/transforms/variadic_op_splitter.h"
@@ -47,6 +47,7 @@ limitations under the License.
 #include "xla/stream_executor/device_description.h"
 #include "xla/tsl/platform/threadpool.h"
 #include "xla/xla.pb.h"
+#include "tsl/platform/threadpool.h"
 
 namespace xla {
 namespace gpu {
@@ -71,15 +72,24 @@ HloPassPipeline FusionPipeline(
   fusion.AddPass<SortIotaFusion>();
 
   // Rewrite convs into conv fusions.
+  const bool is_hipdnn_enabled = IsHipDnnConvFusionEnabled(
+      debug_options, gpu_device_info.gpu_compute_capability());
   if (!debug_options.xla_gpu_experimental_disable_binary_libraries() &&
-      debug_options.xla_gpu_experimental_enable_conv_fusion()) {
+      (debug_options.xla_gpu_experimental_enable_conv_fusion() ||
+       is_hipdnn_enabled)) {
     HloConstantFolding::Options constant_folding_options;
     constant_folding_options.is_layout_sensitive = true;
     constant_folding_options.can_fold_shape = [](const Shape& shape) {
       return ShapeUtil::IsEffectiveScalar(shape);
     };
     fusion.AddPass<HloConstantFolding>(constant_folding_options);
-    fusion.AddPass<ConvCanonicalizer>();
+    // ConvCanonicalizer prepares convolutions for cuDNN: it pads the feature
+    // dimensions of 16-bit float convolutions and narrows the operands of
+    // integer ones. hipDNN needs neither and would run the padded convolution
+    // as it is.
+    if (!is_hipdnn_enabled) {
+      fusion.AddPass<ConvCanonicalizer>();
+    }
     fusion.AddPass<ConvFusionRewriter>(gpu_device_info);
   }
 

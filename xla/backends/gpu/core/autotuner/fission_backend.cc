@@ -361,6 +361,16 @@ bool FissionBackend::IsSupported(const HloInstruction& instr) {
   if (instr.opcode() != HloOpcode::kFusion) {
     return false;
   }
+  if (codegen_backend_->backend() == autotuner::Backend::HIPDNN) {
+    // hipDNN fission takes the convolution of a fusion out of it, for hipDNN to
+    // run the convolution on its own: where it has no plan for the fusion as
+    // it is, and as another candidate where it has one. There is nothing to
+    // take apart in a fusion without a convolution, or in one that is a
+    // convolution only.
+    const HloInstruction* conv = hlo_query::GetFirstInstructionWithOpcode(
+        *instr.fused_instructions_computation(), HloOpcode::kConvolution);
+    return conv != nullptr && conv != instr.fused_expression_root();
+  }
   if (hlo_query::ContainsInstrWithOpcode(instr.fused_instructions_computation(),
                                          {HloOpcode::kScaledDot})) {
     // The scale operands of a cuDNN scaled dot fusion are already padded and

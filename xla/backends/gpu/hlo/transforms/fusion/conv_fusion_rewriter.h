@@ -45,11 +45,20 @@ namespace gpu {
 // When a compatible subgraph is found, it is replaced with an HloFusion
 // instruction. The instruction can be emitted by cuDNN and exectuted using
 // cuDNN's graph API.
+//
+// On ROCm with --xla_gpu_enable_hipdnn the fusions are compiled to hipDNN
+// graphs instead. hipDNN fuses no prologue and only the epilogue that
+// MatchHipDnnConvEpilogue returns: an optional bias followed by a ReLU or a
+// clamp. There is no search, and the layout of the convolution, its feature
+// groups and the number of its spatial dimensions do not matter.
 
 class ConvFusionRewriter : public HloModulePass {
  public:
-  explicit ConvFusionRewriter(const se::DeviceDescription& device_info)
-      : device_info_(device_info) {}
+  // If `fuse_epilogue` is false, the users of a convolution stay outside of its
+  // fusion.
+  explicit ConvFusionRewriter(const se::DeviceDescription& device_info,
+                              bool fuse_epilogue = true)
+      : device_info_(device_info), fuse_epilogue_(fuse_epilogue) {}
 
   absl::string_view name() const override { return "conv-fusion-rewriter"; }
 
@@ -60,6 +69,7 @@ class ConvFusionRewriter : public HloModulePass {
 
  private:
   const se::DeviceDescription& device_info_;
+  const bool fuse_epilogue_;
 };
 
 }  // namespace gpu

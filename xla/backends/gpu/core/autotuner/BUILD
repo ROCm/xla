@@ -1,4 +1,4 @@
-load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_is_configured")
+load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_hipdnn", "if_rocm_is_configured")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_binary", "xla_cc_test")
 load(
@@ -823,6 +823,41 @@ xla_test(
     ],
 )
 
+# Does not depend on hipDNN: it uses it through
+# //xla/backends/gpu/hlo/transforms:hipdnn_fusion_compiler, which is a stub if
+# the ROCm SDK has no hipDNN.
+cc_library(
+    name = "hipdnn",
+    srcs = ["hipdnn.cc"],
+    hdrs = ["hipdnn.h"],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    deps = [
+        ":gpu_codegen_backend",
+        "//xla:autotuning_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/core/autotuner:backends_proto_cc",
+        "//xla/backends/core/autotuner:codegen_backend",
+        "//xla/backends/gpu/hlo/transforms:hipdnn_fusion_compiler",
+        "//xla/backends/gpu/hlo/transforms:hipdnn_fusion_utils",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:compiler",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+    ],
+)
+
 cc_library(
     name = "factory_rocm",
     srcs = ["factory_rocm.cc"],
@@ -835,6 +870,7 @@ cc_library(
         ":factory",
         ":fission_backend",
         ":hipblaslt",
+        ":hipdnn",
         ":miopen",
         ":native_emitter",
         ":triton",
@@ -844,7 +880,9 @@ cc_library(
         "//xla/backends/core/autotuner:codegen_backend",
         "//xla/backends/gpu/hlo/transforms:dot_algorithm_rewriter",
         "//xla/backends/gpu/hlo/transforms:gemm_rewriter",
+        "//xla/backends/gpu/hlo/transforms:hipdnn_fusion_utils",
         "//xla/backends/gpu/hlo/transforms:scaled_dot_rewriter",
+        "//xla/backends/gpu/hlo/transforms/fusion:conv_fusion_rewriter",
         "//xla/hlo/analysis:alias_info",
         "//xla/hlo/pass:hlo_pass_pipeline",
         "//xla/service:compiler",
@@ -1267,6 +1305,65 @@ xla_test(
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest_main",
+    ],
+)
+
+xla_test(
+    name = "hipdnn_test",
+    srcs = ["hipdnn_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    # hipDNN is an optional part of a ROCm SDK. Without it the backend has no
+    # configs, and the test is left out of wildcard builds.
+    tags = [
+        "rocm-only",
+    ] + if_rocm_hipdnn(
+        [],
+        ["manual"],
+    ),
+    use_legacy_runtime = True,
+    deps = [
+        ":factory",
+        ":factory_rocm",
+        ":fission_backend",
+        ":hipdnn",
+        "//xla:autotuning_proto_cc",
+        "//xla:shape_util",
+        "//xla:xla_proto_cc",
+        "//xla/backends/core:mlir_context_pool",
+        "//xla/backends/core/autotuner:backends_proto_cc",
+        "//xla/backends/core/autotuner:codegen_backend",
+        "//xla/backends/gpu:amdgpu_compiler",
+        "//xla/backends/gpu:amdgpu_compiler_impl",
+        "//xla/backends/gpu/codegen/emitters:mlir_kernel_emitter",
+        "//xla/backends/gpu/hlo/analysis:alias_info",
+        "//xla/backends/gpu/hlo/transforms/fusion:conv_fusion_rewriter",
+        "//xla/backends/gpu/target_config",
+        "//xla/hlo/analysis:symbolic_map",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/pass:hlo_pass_pipeline",
+        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:compiler",
+        "//xla/service:executable",
+        "//xla/service:hlo_module_config",
+        "//xla/service:platform_util",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description_proto_cc",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:stream_executor_address_allocator",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/platform:platform_object_registry",
+        "//xla/stream_executor/rocm:rocm_platform_id",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+        "@llvm-project//mlir:IR",
     ],
 )
 

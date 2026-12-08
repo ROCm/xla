@@ -93,7 +93,8 @@ AutotuneDecision AllowRegSpillsForGpuInstruction(
   // epilogue of the GEMM fusion. These fusions are allowed to spill as they
   // have limited configs and can still be faster.
   if (backend == autotuner::Backend::CUBLASLT_FISSION ||
-      backend == autotuner::Backend::CUDNN_FISSION) {
+      backend == autotuner::Backend::CUDNN_FISSION ||
+      backend == autotuner::Backend::HIPDNN_FISSION) {
     return AutotuneDecision::Allow();
   }
   if (instruction.opcode() == HloOpcode::kCustomCall) {
@@ -522,6 +523,8 @@ std::vector<autotuner::Backend> GetEnabledBackendTypes(
     disabled_autotune_backends.push_back(autotuner::Backend::HIPBLASLT);
     disabled_autotune_backends.push_back(autotuner::Backend::MIOPEN);
     disabled_autotune_backends.push_back(autotuner::Backend::HIPBLASLT_FISSION);
+    disabled_autotune_backends.push_back(autotuner::Backend::HIPDNN);
+    disabled_autotune_backends.push_back(autotuner::Backend::HIPDNN_FISSION);
   }
 
   if ((debug_options.xla_gpu_exclude_nondeterministic_ops() ||

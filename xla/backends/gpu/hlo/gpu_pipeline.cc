@@ -174,8 +174,17 @@ AlgebraicSimplifierOptions GetAlgebraicSimplifierOptions(
   opts.set_enable_conditional_simplification(true);
   opts.set_enable_fold_transpose_into_scatter(true);
 
-  if (is_cuda_platform &&
-      debug_options.xla_gpu_experimental_enable_conv_fusion()) {
+  // ConvPaddingLegalization gives the convolutions that become cuDNN fusions
+  // on CUDA, or hipDNN fusions on ROCm, the padding their library accepts and
+  // applies the rest with explicit pads. Folding a pad into a convolution would
+  // undo that, and swapping the operands of a convolution would invalidate its
+  // kind. `is_cuda_platform` is all that is known about the platform here, so
+  // --xla_gpu_enable_hipdnn also has this effect on a platform that is neither
+  // CUDA nor ROCm.
+  const bool conv_fusion_enabled =
+      is_cuda_platform ? debug_options.xla_gpu_experimental_enable_conv_fusion()
+                       : debug_options.xla_gpu_enable_hipdnn();
+  if (conv_fusion_enabled) {
     opts.set_enable_folding_pad_into_convolution(false);
     opts.set_enable_conv_operand_swap(false);
   }

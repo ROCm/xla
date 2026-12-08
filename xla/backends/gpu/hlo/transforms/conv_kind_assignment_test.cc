@@ -15,14 +15,16 @@ limitations under the License.
 
 #include "xla/backends/gpu/hlo/transforms/conv_kind_assignment.h"
 
-#include <gtest/gtest.h>
-
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
+#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
@@ -32,17 +34,21 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_module.h"
+#include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/hlo/testlib/pattern_matcher_gmock.h"
 #include "xla/hlo/testlib/test.h"
 #include "xla/hlo/testlib/test_helpers.h"
+#include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/literal_util.h"
 #include "xla/service/hlo.pb.h"
+#include "xla/service/hlo_module_config.h"
 #include "xla/service/pattern_matcher.h"
 #include "xla/service/shape_inference.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/window_util.h"
 #include "xla/xla_data.pb.h"
@@ -1082,6 +1088,444 @@ TEST_F(ConvKindAssignmentTest, DoesNotFoldInt8ConvertsPreAmpere) {
   EXPECT_THAT(m->entry_computation()->root_instruction(),
               GmockMatch(m::Convolution(m::Convert(m::Parameter(0)),
                                         m::Convert(m::Parameter(1)))));
+}
+
+// On ROCm with --xla_gpu_enable_hipdnn the convolutions that get a kind are
+// compiled to hipDNN graphs, and those without one are lowered to MIOpen by
+// ConvRewriter.
+class ConvKindAssignmentHipDnnTest : public HloHardwareIndependentTestBase {
+ protected:
+  // Parses `hlo` into a module with --xla_gpu_enable_hipdnn set to
+  // `enable_hipdnn`.
+  absl::StatusOr<std::unique_ptr<VerifiedHloModule>> Parse(
+      absl::string_view hlo, bool enable_hipdnn = true) {
+    HloModuleConfig config = GetModuleConfigForTest();
+    config.mutable_debug_options().set_xla_gpu_enable_hipdnn(enable_hipdnn);
+    return ParseAndReturnVerifiedModule(hlo, config);
+  }
+
+  static absl::StatusOr<bool> RunPass(HloModule* module) {
+    return ConvKindAssignment(
+               se::GpuComputeCapability{se::RocmComputeCapability{"gfx950"}})
+        .Run(module);
+  }
+
+  // Returns the kind of the only convolution of `module`.
+  static ConvolutionKind KindOfConvolution(const HloModule* module) {
+    const std::vector<HloInstruction*> convs =
+        FindInstructions(module, HloOpcode::kConvolution);
+    CHECK_EQ(convs.size(), 1);
+    return Cast<HloConvolutionInstruction>(convs[0])->convolution_kind();
+  }
+
+  // Expects that the pass assigns `kind` to the only convolution of `hlo`.
+  void ExpectKind(absl::string_view hlo, ConvolutionKind kind,
+                  bool enable_hipdnn = true) {
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                         Parse(hlo, enable_hipdnn));
+    ASSERT_OK_AND_ASSIGN(bool changed, RunPass(module.get()));
+    EXPECT_EQ(changed, kind != CONVOLUTION_KIND_UNSET);
+    EXPECT_EQ(KindOfConvolution(module.get()), kind);
+  }
+};
+
+constexpr absl::string_view kForwardConvolution = R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = TYPE[2,17,9,9] parameter(0)
+      filter = TYPE[3,3,17,32] parameter(1)
+      ROOT conv = TYPE[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })";
+
+TEST_F(ConvKindAssignmentHipDnnTest, ForwardConvolution) {
+  for (absl::string_view type : {"f32", "f16", "bf16"}) {
+    SCOPED_TRACE(type);
+    ExpectKind(absl::StrReplaceAll(kForwardConvolution, {{"TYPE", type}}),
+               CONVOLUTION_KIND_FPROP);
+  }
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, ForwardConvolutionWithStrideAndDilation) {
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,3,3] convolution(input, filter), window={size=3x3 stride=2x2 rhs_dilate=2x2}, dim_labels=bf01_01io->bf01
+    })",
+             CONVOLUTION_KIND_FPROP);
+}
+
+// ConvPaddingLegalization gives these the padding hipDNN accepts.
+TEST_F(ConvKindAssignmentHipDnnTest, ForwardConvolutionWithAnyPadding) {
+  for (absl::string_view hlo : {
+           // Asymmetric padding.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,8,10] convolution(input, filter), window={size=3x3 pad=0_1x1_2}, dim_labels=bf01_01io->bf01
+    })",
+           // Negative padding.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,5,6] convolution(input, filter), window={size=3x3 pad=-1_-1x-1_0}, dim_labels=bf01_01io->bf01
+    })",
+           // Base dilation that is not the pattern of a backward convolution.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,17,17] convolution(input, filter), window={size=3x3 pad=1_1x1_1 lhs_dilate=2x2}, dim_labels=bf01_01io->bf01
+    })",
+       }) {
+    ExpectKind(hlo, CONVOLUTION_KIND_FPROP);
+  }
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, ConvolutionsWithOneAndThreeSpatialDims) {
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9] parameter(0)
+      filter = f32[3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9] convolution(input, filter), window={size=3 pad=1_1}, dim_labels=bf0_0io->bf0
+    })",
+             CONVOLUTION_KIND_FPROP);
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9,9] parameter(0)
+      filter = f32[3,3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9,9] convolution(input, filter), window={size=3x3x3 pad=1_1x1_1x1_1}, dim_labels=bf012_012io->bf012
+    })",
+             CONVOLUTION_KIND_FPROP);
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, GroupedConvolutions) {
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,16,9,9] parameter(0)
+      filter = f32[3,3,1,16] parameter(1)
+      ROOT conv = f32[2,16,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01, feature_group_count=16
+    })",
+             CONVOLUTION_KIND_FPROP);
+
+  // A batch-grouped convolution becomes a feature-grouped one.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module, Parse(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = bf16[4,4,4,1] parameter(0)
+      filter = bf16[2,2,1,2] parameter(1)
+      ROOT conv = bf16[2,2,2,2] convolution(input, filter), window={size=2x2 stride=2x2}, dim_labels=b01f_01io->b01f, batch_group_count=2
+    })"));
+  EXPECT_THAT(RunPass(module.get()), absl_testing::IsOkAndHolds(true));
+  const HloInstruction* conv =
+      FindInstructions(module.get(), HloOpcode::kConvolution).front();
+  EXPECT_EQ(KindOfConvolution(module.get()), CONVOLUTION_KIND_FPROP);
+  EXPECT_EQ(conv->batch_group_count(), 1);
+  EXPECT_EQ(conv->feature_group_count(), 2);
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, BackwardInputConvolution) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module, Parse(R"(
+    HloModule Test
+
+    ENTRY Test {
+      output = f32[4,5,16,16] parameter(0)
+      kernel = f32[5,3,7,7] parameter(1)
+      reverse = f32[5,3,7,7] reverse(kernel), dimensions={2,3}
+      ROOT conv = f32[4,3,16,16] convolution(output, reverse), window={size=7x7 pad=3_3x3_3}, dim_labels=bf01_io01->bf01
+    })"));
+  EXPECT_THAT(RunPass(module.get()), absl_testing::IsOkAndHolds(true));
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Convolution(m::Parameter(0), m::Parameter(1))));
+  EXPECT_EQ(KindOfConvolution(module.get()), CONVOLUTION_KIND_DGRAD);
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, BackwardFilterConvolution) {
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      activations = f16[8,120,256,256] parameter(0)
+      gradients = f16[8,120,256,256] parameter(1)
+      ROOT conv = f16[120,120,3,3] convolution(activations, gradients), window={size=256x256 pad=1_1x1_1}, dim_labels=fb01_io01->fb01
+    })",
+             CONVOLUTION_KIND_WGRAD);
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, TransposedConvBackwardFilter) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module, Parse(R"(
+    HloModule Test
+
+    ENTRY Test {
+      x = bf16[1024,12,12,256] parameter(0)
+      dy = bf16[1024,24,24,192] parameter(1)
+      ROOT conv = bf16[5,5,256,192] convolution(x, dy), window={size=24x24 pad=3_2x3_2 lhs_dilate=2x2}, dim_labels=f01b_i01o->01bf
+    })"));
+  EXPECT_THAT(RunPass(module.get()), absl_testing::IsOkAndHolds(true));
+  EXPECT_THAT(
+      module->entry_computation()->root_instruction(),
+      GmockMatch(m::Reverse(m::Convolution(m::Parameter(1), m::Parameter(0)))));
+  EXPECT_EQ(KindOfConvolution(module.get()), CONVOLUTION_KIND_WGRAD);
+}
+
+// hipDNN has no mode that lowers the precision of f32 convolutions, unlike
+// cuDNN with TF32, so the requested precision does not matter.
+TEST_F(ConvKindAssignmentHipDnnTest, HighestPrecisionConvolution) {
+  constexpr absl::string_view kHlo = R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01, operand_precision={highest,highest}
+    })";
+  ExpectKind(kHlo, CONVOLUTION_KIND_FPROP);
+
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module, Parse(kHlo));
+  EXPECT_THAT(
+      ConvKindAssignment(se::CudaComputeCapability::Hopper()).Run(module.get()),
+      absl_testing::IsOkAndHolds(false));
+  EXPECT_EQ(KindOfConvolution(module.get()), CONVOLUTION_KIND_UNSET);
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, UnsupportedTypesGetNoKind) {
+  for (absl::string_view type :
+       {"f64", "s8", "u8", "s32", "f8e4m3fn", "f8e5m2", "f8e4m3fnuz", "c64"}) {
+    SCOPED_TRACE(type);
+    ExpectKind(absl::StrReplaceAll(kForwardConvolution, {{"TYPE", type}}),
+               CONVOLUTION_KIND_UNSET);
+  }
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, MixedTypesGetNoKind) {
+  for (absl::string_view hlo : {
+           // An integer convolution with a wider result.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = s8[2,17,9,9] parameter(0)
+      filter = s8[3,3,17,32] parameter(1)
+      ROOT conv = s32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })",
+           // Converts of 8-bit integers, which cuDNN folds into the
+           // convolution.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = s8[2,17,9,9] parameter(0)
+      filter = s8[3,3,17,32] parameter(1)
+      input_s32 = s32[2,17,9,9] convert(input)
+      filter_s32 = s32[3,3,17,32] convert(filter)
+      ROOT conv = s32[2,32,9,9] convolution(input_s32, filter_s32), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })",
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f16[2,17,9,9] parameter(0)
+      filter = f16[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })",
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f16[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })",
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = bf16[2,17,9,9] parameter(0)
+      filter = f16[3,3,17,32] parameter(1)
+      ROOT conv = bf16[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })",
+       }) {
+    ExpectKind(hlo, CONVOLUTION_KIND_UNSET);
+  }
+}
+
+TEST_F(ConvKindAssignmentHipDnnTest, UnsupportedGeometryGetsNoKind) {
+  for (absl::string_view hlo : {
+           // hipDNN computes cross-correlations only. cuDNN also runs a
+           // convolution whose window is reversed in every dimension.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1 rhs_reversal=1x1}, dim_labels=bf01_01io->bf01
+    })",
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9] parameter(0)
+      filter = f32[3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9] convolution(input, filter), window={size=3 pad=1_1 rhs_reversal=1}, dim_labels=bf0_0io->bf0
+    })",
+           // Four spatial dimensions.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,3,4,4,4,4] parameter(0)
+      filter = f32[16,3,3,3,3,3] parameter(1)
+      ROOT conv = f32[2,16,4,4,4,4] convolution(input, filter), window={size=3x3x3x3 pad=1_1x1_1x1_1x1_1}, dim_labels=bf0123_oi0123->bf0123
+    })",
+           // No spatial dimension.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,3] parameter(0)
+      filter = f32[3,16] parameter(1)
+      ROOT conv = f32[2,16] convolution(input, filter), dim_labels=bf_io->bf
+    })",
+           // Empty tensors.
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[0,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[0,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })",
+           R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,2,2] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,0,0] convolution(input, filter), window={size=3x3}, dim_labels=bf01_01io->bf01
+    })",
+       }) {
+    ExpectKind(hlo, CONVOLUTION_KIND_UNSET);
+  }
+}
+
+// A backward convolution that hipDNN does not support is not rewritten: the
+// reversal of its filter stays for ConvRewriter to match.
+TEST_F(ConvKindAssignmentHipDnnTest, UnsupportedBackwardInputIsLeftAlone) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module, Parse(R"(
+    HloModule Test
+
+    ENTRY Test {
+      output = f64[4,5,16,16] parameter(0)
+      kernel = f64[5,3,7,7] parameter(1)
+      reverse = f64[5,3,7,7] reverse(kernel), dimensions={2,3}
+      ROOT conv = f64[4,3,16,16] convolution(output, reverse), window={size=7x7 pad=3_3x3_3}, dim_labels=bf01_io01->bf01
+    })"));
+  EXPECT_THAT(RunPass(module.get()), absl_testing::IsOkAndHolds(false));
+  EXPECT_THAT(
+      module->entry_computation()->root_instruction(),
+      GmockMatch(m::Convolution(m::Parameter(0), m::Reverse(m::Parameter(1)))));
+  EXPECT_EQ(KindOfConvolution(module.get()), CONVOLUTION_KIND_UNSET);
+}
+
+// Only some of the convolutions of a module may be supported by hipDNN.
+TEST_F(ConvKindAssignmentHipDnnTest, AssignsKindsPerConvolution) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module, Parse(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      input_f64 = f64[2,17,9,9] parameter(2)
+      filter_f64 = f64[3,3,17,32] parameter(3)
+      conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+      conv_f64 = f64[2,32,9,9] convolution(input_f64, filter_f64), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+      ROOT tuple = (f32[2,32,9,9], f64[2,32,9,9]) tuple(conv, conv_f64)
+    })"));
+  EXPECT_THAT(RunPass(module.get()), absl_testing::IsOkAndHolds(true));
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  EXPECT_EQ(
+      Cast<HloConvolutionInstruction>(root->operand(0))->convolution_kind(),
+      CONVOLUTION_KIND_FPROP);
+  EXPECT_EQ(
+      Cast<HloConvolutionInstruction>(root->operand(1))->convolution_kind(),
+      CONVOLUTION_KIND_UNSET);
+}
+
+// Without --xla_gpu_enable_hipdnn the pass treats a ROCm device like any
+// other: the rules of hipDNN do not apply.
+TEST_F(ConvKindAssignmentHipDnnTest, RulesDoNotApplyWithoutFlag) {
+  // Integer convolutions get a kind.
+  ExpectKind(absl::StrReplaceAll(kForwardConvolution, {{"TYPE", "s8"}}),
+             CONVOLUTION_KIND_FPROP, /*enable_hipdnn=*/false);
+  // So do convolutions with mixed types and with a reversed window.
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f16[2,17,9,9] parameter(0)
+      filter = f16[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01
+    })",
+             CONVOLUTION_KIND_FPROP, /*enable_hipdnn=*/false);
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1 rhs_reversal=1x1}, dim_labels=bf01_01io->bf01
+    })",
+             CONVOLUTION_KIND_FPROP, /*enable_hipdnn=*/false);
+  // f32 convolutions that request the highest precision do not.
+  ExpectKind(R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[2,17,9,9] parameter(0)
+      filter = f32[3,3,17,32] parameter(1)
+      ROOT conv = f32[2,32,9,9] convolution(input, filter), window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_01io->bf01, operand_precision={highest,highest}
+    })",
+             CONVOLUTION_KIND_UNSET, /*enable_hipdnn=*/false);
+  // Types that no library supports are errors.
+  for (absl::string_view type : {"f8e4m3fn", "c64"}) {
+    SCOPED_TRACE(type);
+    ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<VerifiedHloModule> module,
+        Parse(absl::StrReplaceAll(kForwardConvolution, {{"TYPE", type}}),
+              /*enable_hipdnn=*/false));
+    EXPECT_THAT(RunPass(module.get()),
+                absl_testing::StatusIs(absl::StatusCode::kUnimplemented));
+  }
+}
+
+// The flag has no effect on a device that is not a ROCm device.
+TEST_F(ConvKindAssignmentHipDnnTest, RulesDoNotApplyToCuda) {
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<VerifiedHloModule> module,
+      Parse(absl::StrReplaceAll(kForwardConvolution, {{"TYPE", "s8"}})));
+  EXPECT_THAT(
+      ConvKindAssignment(se::CudaComputeCapability::Hopper()).Run(module.get()),
+      absl_testing::IsOkAndHolds(true));
+  EXPECT_EQ(KindOfConvolution(module.get()), CONVOLUTION_KIND_FPROP);
 }
 
 }  // anonymous namespace

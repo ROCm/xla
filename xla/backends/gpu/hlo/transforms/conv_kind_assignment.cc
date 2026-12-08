@@ -29,11 +29,13 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/utils/conv_utils.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
@@ -244,7 +246,15 @@ HloInstruction* AssignIntegerConvKind(HloInstruction* conv,
 
 absl::StatusOr<HloInstruction*> AssignConvKind(
     HloInstruction* conv, const se::GpuComputeCapability& cc,
-    const se::dnn::VersionInfo& dnn_version) {
+    const se::dnn::VersionInfo& dnn_version, bool is_hipdnn) {
+  // hipDNN runs only the convolutions `IsConvSupportedByHipDnn` accepts. Any
+  // other one keeps no kind and is left to ConvRewriter, which lowers it to
+  // MIOpen or rejects its types, as it does without hipDNN. Integer, F64 and
+  // FP8 convolutions and those of mixed types are among them.
+  if (is_hipdnn && !IsConvSupportedByHipDnn(*conv)) {
+    return nullptr;
+  }
+
   ABSL_RETURN_IF_ERROR(CheckTypes(conv, cc, dnn_version));
 
   PrimitiveType element_type = conv->shape().element_type();
@@ -253,7 +263,9 @@ absl::StatusOr<HloInstruction*> AssignConvKind(
     return nullptr;
   }
   // cuDNN graph API does not support disabling TF32 for f32 convolutions.
-  if (element_type == F32) {
+  // The engines of hipDNN do not lower the precision of f32 inputs, so it also
+  // runs the convolutions that request the highest precision.
+  if (element_type == F32 && !is_hipdnn) {
     bool is_highest_precision = !absl::c_all_of(
         conv->precision_config().operand_precision(),
         [](int precision) { return precision <= PrecisionConfig::HIGH; });
@@ -298,10 +310,11 @@ absl::StatusOr<HloInstruction*> AssignConvKind(
 // Tries to assign conv kind(fprop/dgrad/wgrad) to conv instruction.
 absl::StatusOr<bool> RunOnInstruction(HloInstruction* conv,
                                       const se::GpuComputeCapability& cc,
-                                      const se::dnn::VersionInfo& dnn_version) {
+                                      const se::dnn::VersionInfo& dnn_version,
+                                      bool is_hipdnn) {
   CHECK_EQ(conv->opcode(), HloOpcode::kConvolution);
   ABSL_ASSIGN_OR_RETURN(HloInstruction * conv_with_kind,
-                        AssignConvKind(conv, cc, dnn_version));
+                        AssignConvKind(conv, cc, dnn_version, is_hipdnn));
   if (conv_with_kind == nullptr || conv_with_kind == conv) {
     return false;
   }
@@ -321,7 +334,8 @@ absl::StatusOr<bool> RunOnInstruction(HloInstruction* conv,
 
 absl::StatusOr<bool> RunOnComputation(HloComputation* computation,
                                       const se::GpuComputeCapability& cc,
-                                      const se::dnn::VersionInfo dnn_version) {
+                                      const se::dnn::VersionInfo dnn_version,
+                                      bool is_hipdnn) {
   std::vector<HloInstruction*> convs;
   for (auto* hlo : computation->instructions()) {
     if (HloPredicateIsOp<HloOpcode::kConvolution>(hlo)) {
@@ -335,7 +349,8 @@ absl::StatusOr<bool> RunOnComputation(HloComputation* computation,
 
   bool changed = false;
   for (HloInstruction* conv : convs) {
-    ABSL_ASSIGN_OR_RETURN(bool result, RunOnInstruction(conv, cc, dnn_version));
+    ABSL_ASSIGN_OR_RETURN(bool result,
+                          RunOnInstruction(conv, cc, dnn_version, is_hipdnn));
     changed |= result;
   }
   return changed;
@@ -347,12 +362,15 @@ absl::StatusOr<bool> ConvKindAssignment::RunImpl(
     const absl::flat_hash_set<absl::string_view>& execution_threads) {
   XLA_VLOG_LINES(2,
                  "ConvKindAssignment::Run(), before:\n" + module->ToString());
+  // On ROCm the convolutions that get a kind are compiled to hipDNN graphs.
+  const bool is_hipdnn = IsHipDnnConvFusionEnabled(
+      module->config().debug_options(), compute_capability_);
   bool changed = false;
   for (HloComputation* computation :
        module->MakeNonfusionComputations(execution_threads)) {
-    ABSL_ASSIGN_OR_RETURN(
-        bool result,
-        RunOnComputation(computation, compute_capability_, dnn_version_));
+    ABSL_ASSIGN_OR_RETURN(bool result,
+                          RunOnComputation(computation, compute_capability_,
+                                           dnn_version_, is_hipdnn));
     changed |= result;
   }
   XLA_VLOG_LINES(2, "ConvKindAssignment::Run(), after:\n" + module->ToString());

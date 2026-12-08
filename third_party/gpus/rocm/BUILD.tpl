@@ -405,6 +405,63 @@ rocm_lib_import(
     ],
 )
 
+# hipDNN is consumed through its header-only C++ frontend, which is configured
+# to load the hipDNN backend library at first use instead of linking it: hipDNN
+# is an optional part of a ROCm installation, and binaries built against this
+# target must still start where it is missing. The backend in turn loads its
+# engine plugins from hipdnn_plugins/engines next to itself. Neither is a link
+# dependency, so both are staged as data, together with the libraries the
+# plugins need.
+#
+# All globs are empty for a ROCm toolkit without hipDNN, see if_rocm_hipdnn()
+# in build_defs.bzl. The frontend headers need exceptions: targets including
+# them set copts = ["-fexceptions"].
+cc_library(
+    name = "hipdnn",
+    hdrs = glob(
+        [
+            rocm_path("include/hipdnn/frontend/hipdnn_frontend.hpp"),
+            rocm_path("include/hipdnn/frontend/hipdnn_frontend/**"),
+            rocm_path("include/hipdnn/backend/**"),
+            rocm_path("include/hipdnn/data_sdk/**"),
+        ],
+        allow_empty = True,
+    ),
+    data = glob(
+        [
+            rocm_path("lib/libhipdnn_backend.so*"),
+            rocm_path("lib/hipdnn_plugins/engines/**"),
+        ],
+        allow_empty = True,
+    ),
+    defines = [
+        # Load the backend library at first use, with no DT_NEEDED entry.
+        "HIPDNN_FRONTEND_RUNTIME_LOAD_BACKEND",
+        # Leave out the parts of the frontend that need nlohmann/json.
+        "HIPDNN_FRONTEND_SKIP_JSON_LIB",
+    ],
+    includes = [
+        rocm_path("include/hipdnn/backend"),
+        rocm_path("include/hipdnn/data_sdk"),
+        rocm_path("include/hipdnn/frontend"),
+    ],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":hip_runtime",
+        # The engine plugins link these: MIOpen (libMIOpen_private),
+        # hipBLASLt and hipRTC.
+        ":hipblaslt_libs",
+        ":hiprtc_libs",
+        ":miopen_libs",
+        ":rocm_headers_includes",
+        ":rocm_rpath",
+    ],
+)
+
 rocm_lib_import(
     name = "rccl",
     data = glob([rocm_path("lib/librccl.so*")]) + glob([

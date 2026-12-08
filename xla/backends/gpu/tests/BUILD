@@ -39,6 +39,34 @@ package_group(
     ],
 )
 
+# Makes a test of convolutions that links it a test of hipDNN: it checks, for
+# every test case, that hipDNN ran the convolutions. See the source.
+cc_library(
+    name = "hipdnn_convolution_test_listener",
+    testonly = True,
+    srcs = ["hipdnn_convolution_test_listener.cc"],
+    deps = [
+        "//xla:debug_options_flags",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/parser:hlo_parser",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_for_library",
+        "@tsl//tsl/platform:path",
+    ],
+    alwayslink = True,
+)
+
 # Filegroup used to collect source files for dependency checking.
 filegroup(
     name = "c_srcs",

@@ -31,6 +31,10 @@ namespace gpu {
 
 // Assign the conv kind for each conv and transform the conv accordingly if
 // needed.
+//
+// On ROCm with --xla_gpu_enable_hipdnn a convolution with a kind is compiled to
+// a hipDNN graph. Only the convolutions hipDNN supports get one (see
+// IsConvSupportedByHipDnn); the others are left to ConvRewriter.
 
 class ConvKindAssignment : public HloModulePass {
  public:

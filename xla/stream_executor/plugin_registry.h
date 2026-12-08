@@ -70,6 +70,16 @@ class PluginRegistry {
   absl::Status RegisterFactory(Platform::Id platform_id,
                                const std::string& name, FactoryT factory);
 
+  // Registers the specified factory with the specified platform, replacing the
+  // factory of the same kind that is registered with that platform, if any.
+  //
+  // For a plugin that extends another plugin of the same kind and has to take
+  // its place whichever of the two registers first: module initializers run in
+  // an unspecified order.
+  template <typename FactoryT>
+  void RegisterOrReplaceFactory(Platform::Id platform_id,
+                                const std::string& name, FactoryT factory);
+
   // Return true if the factory/kind has been registered for the
   // specified platform and plugin kind and false otherwise.
   bool HasFactory(Platform::Id platform_id, PluginKind plugin_kind) const;

@@ -30,11 +30,14 @@ limitations under the License.
 #include "xla/backends/gpu/core/autotuner/factory.h"
 #include "xla/backends/gpu/core/autotuner/fission_backend.h"
 #include "xla/backends/gpu/core/autotuner/hipblaslt.h"
+#include "xla/backends/gpu/core/autotuner/hipdnn.h"
 #include "xla/backends/gpu/core/autotuner/miopen.h"
 #include "xla/backends/gpu/core/autotuner/native_emitter.h"
 #include "xla/backends/gpu/core/autotuner/triton.h"
 #include "xla/backends/gpu/hlo/transforms/dot_algorithm_rewriter.h"
+#include "xla/backends/gpu/hlo/transforms/fusion/conv_fusion_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/gemm_rewriter.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/transforms/scaled_dot_rewriter.h"
 #include "xla/hlo/analysis/alias_info.h"
 #include "xla/hlo/pass/hlo_pass_pipeline.h"
@@ -75,6 +78,18 @@ std::unique_ptr<HloPassPipeline> GetGemmRewriterPipeline(
   return pipeline;
 }
 
+// Rewrites the convolution of a hipDNN fusion that is taken apart as a fusion
+// of its own, which hipDNN runs, and leaves the rest of the fusion, a bias and
+// an activation, to the other emitters.
+std::unique_ptr<HloPassPipeline> GetHipDnnConvRewriterPipeline(
+    const stream_executor::DeviceDescription& device_description) {
+  auto pipeline =
+      std::make_unique<HloPassPipeline>("hipdnn_conv_rewriter_pipeline");
+  pipeline->AddPass(std::make_unique<ConvFusionRewriter>(
+      device_description, /*fuse_epilogue=*/false));
+  return pipeline;
+}
+
 }  // namespace
 
 std::vector<std::unique_ptr<CodegenBackend>> GetCodegenBackendsForROCm(
@@ -91,6 +106,26 @@ std::vector<std::unique_ptr<CodegenBackend>> GetCodegenBackendsForROCm(
   backends.push_back(
       std::make_unique<MIOpenBackend>(stream_executor, debug_options, compiler,
                                       target_config, device_allocator));
+  // The hipDNN backends exist only where hipDNN runs convolutions: on a ROCm
+  // device with --xla_gpu_enable_hipdnn. Without them nothing of hipDNN is
+  // used, and the set of backends, which the autotuner cache is keyed by, is
+  // what it is without hipDNN. They come before the backends that have a
+  // default config for any fusion, and the hipDNN backend before its fission
+  // backend: where the first config that compiles is taken, the fusion as it
+  // is has to be tried before the convolution on its own.
+  if (IsHipDnnConvFusionEnabled(
+          *debug_options,
+          target_config->device_description.gpu_compute_capability())) {
+    backends.push_back(std::make_unique<HipDnnBackend>(
+        stream_executor, debug_options, compiler, target_config));
+    // hipDNN fusions only compile with a stream executor.
+    backends.push_back(std::make_unique<FissionBackend>(
+        debug_options, compiler, target_config,
+        std::make_unique<HipDnnBackend>(stream_executor, debug_options,
+                                        compiler, target_config),
+        GetHipDnnConvRewriterPipeline(target_config->device_description),
+        alias_info, mlir_context_pool, stream_executor));
+  }
   backends.push_back(std::make_unique<HipblasLtBackend>(
       stream_executor, debug_options, compiler, target_config));
   backends.push_back(std::make_unique<FissionBackend>(
