@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <string>
 
 #include "absl/container/flat_hash_map.h"
@@ -98,12 +99,41 @@ class RocmTracer {
   // protected constructor for injecting mock cupti interface for testing.
   RocmTracer();
 
-  void HipApiEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
-  void KernelEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
-  void MemcpyEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
+  void HipApiEvent(const rocprofiler_buffer_tracing_hip_api_record_t& rec,
+                   RocmTracerEvent* ev);
+  void KernelEvent(
+      const rocprofiler_buffer_tracing_kernel_dispatch_record_t& rec,
+      RocmTracerEvent* ev);
+  void MemcpyEvent(const rocprofiler_buffer_tracing_memory_copy_record_t& rec,
+                   RocmTracerEvent* ev);
 
  private:
   absl::Status InitProfiling(void* tool_data);
+
+  // Converts the records accumulated by TracingCallback into RocmTracerEvents
+  // and hands them to the collector. Called once from Disable() after the
+  // rocprofiler buffer has been flushed and before collector_->Flush().
+  void ProcessRawRecords();
+
+  // Raw rocprofiler buffer records, snapshotted by TracingCallback and drained
+  // by ProcessRawRecords(). The record payloads are POD C structs read only
+  // for scalar fields, so a shallow copy outlives the callback.
+  struct RawTracingRecord {
+    rocprofiler_buffer_tracing_kind_t kind;
+    union {
+      rocprofiler_buffer_tracing_hip_api_record_t hip_api;
+      rocprofiler_buffer_tracing_kernel_dispatch_record_t kernel;
+      rocprofiler_buffer_tracing_memory_copy_record_t memcpy;
+    };
+  };
+
+  // Append-only accumulator drained once at Disable(). std::deque, not vector:
+  // push_back never reallocates/moves existing elements, so the callback
+  // thread (which drains a lossless buffer and stalls application HIP calls
+  // while it runs) never pays a large element-moving reallocation under the
+  // lock. reserve() is impossible since the record count is unknown up front.
+  std::deque<RawTracingRecord> raw_records_;
+  absl::Mutex raw_records_mutex_;
 
   uint32_t num_gpus_{0};
   RocmTraceCollector* collector_{nullptr};

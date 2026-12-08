@@ -25,6 +25,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <utility>
 #include <vector>
@@ -198,6 +199,14 @@ absl::Status RocmTracer::Enable(RocmTraceCollector* collector) {
   // the new session. See roctx_generation_ in rocm_tracer.h.
   roctx_generation_.fetch_add(1, std::memory_order_relaxed);
 
+  // Drop any records left over from a previous session so they cannot leak
+  // into this one. TracingCallback appends here on the rocprofiler callback
+  // thread; ProcessRawRecords() drains it at Disable().
+  {
+    absl::MutexLock raw_lock(raw_records_mutex_);
+    raw_records_.clear();
+  }
+
   collector_ = collector;
 
   rocprofiler_status_t rc = rocprofiler_start_context(context_);
@@ -213,12 +222,9 @@ absl::Status RocmTracer::Enable(RocmTraceCollector* collector) {
   return absl::OkStatus();
 }
 
-void RocmTracer::HipApiEvent(const rocprofiler_record_header_t* hdr,
-                             RocmTracerEvent* trace_event) {
-  const auto& rec =
-      *static_cast<const rocprofiler_buffer_tracing_hip_api_record_t*>(
-          hdr->payload);
-
+void RocmTracer::HipApiEvent(
+    const rocprofiler_buffer_tracing_hip_api_record_t& rec,
+    RocmTracerEvent* trace_event) {
   trace_event->type = RocmTracerEventType::Kernel;
   trace_event->source = RocmTracerEventSource::ApiCallback;
   trace_event->domain = RocmTracerEventDomain::HIP_API;
@@ -265,12 +271,9 @@ void RocmTracer::HipApiEvent(const rocprofiler_record_header_t* hdr,
   }
 }
 
-void RocmTracer::MemcpyEvent(const rocprofiler_record_header_t* hdr,
-                             RocmTracerEvent* trace_event) {
-  const auto& rec =
-      *static_cast<const rocprofiler_buffer_tracing_memory_copy_record_t*>(
-          hdr->payload);
-
+void RocmTracer::MemcpyEvent(
+    const rocprofiler_buffer_tracing_memory_copy_record_t& rec,
+    RocmTracerEvent* trace_event) {
 #define OO(src, target)                              \
   case ROCPROFILER_MEMORY_COPY_##src:                \
     trace_event->type = RocmTracerEventType::target; \
@@ -336,12 +339,9 @@ void RocmTracer::MemcpyEvent(const rocprofiler_record_header_t* hdr,
           << trace_event->memcpy_info.destination;
 }
 
-void RocmTracer::KernelEvent(const rocprofiler_record_header_t* hdr,
-                             RocmTracerEvent* trace_event) {
-  const auto& rec =
-      *static_cast<const rocprofiler_buffer_tracing_kernel_dispatch_record_t*>(
-          hdr->payload);
-
+void RocmTracer::KernelEvent(
+    const rocprofiler_buffer_tracing_kernel_dispatch_record_t& rec,
+    RocmTracerEvent* trace_event) {
   const auto& kinfo = rec.dispatch_info;
   trace_event->type = RocmTracerEventType::Kernel;
   trace_event->source = RocmTracerEventSource::Activity;
@@ -508,6 +508,66 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
   // VLOG(1) << "rocprofiler buffer callback with " << num_headers << "
   // headers";
 
+  // Only snapshot the raw records here; converting them into RocmTracerEvents
+  // and handing them to the collector is deferred to ProcessRawRecords(),
+  // called once from Disable(). The record payloads are POD C structs whose
+  // scalar fields are all this tracer reads, so a shallow copy outlives the
+  // callback (the payload pointers point into the rocprofiler buffer, which is
+  // reclaimed once this callback returns).
+  absl::MutexLock lock(raw_records_mutex_);
+  for (size_t i = 0; i < num_headers; i++) {
+    auto header = headers[i];
+    if (header->category != ROCPROFILER_BUFFER_CATEGORY_TRACING) continue;
+
+    switch (header->kind) {
+      case ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API: {
+        RawTracingRecord& r = raw_records_.emplace_back();
+        r.kind = ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API;
+        r.hip_api = *static_cast<
+            const rocprofiler_buffer_tracing_hip_api_record_t*>(header->payload);
+        break;
+      }
+
+      case ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH: {
+        RawTracingRecord& r = raw_records_.emplace_back();
+        r.kind = ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH;
+        r.kernel = *static_cast<
+            const rocprofiler_buffer_tracing_kernel_dispatch_record_t*>(
+            header->payload);
+        break;
+      }
+
+      case ROCPROFILER_BUFFER_TRACING_MEMORY_COPY: {
+        RawTracingRecord& r = raw_records_.emplace_back();
+        r.kind = ROCPROFILER_BUFFER_TRACING_MEMORY_COPY;
+        r.memcpy = *static_cast<
+            const rocprofiler_buffer_tracing_memory_copy_record_t*>(
+            header->payload);
+        break;
+      }
+
+      default:
+        continue;
+    }  // switch
+  }  // for
+}
+
+void RocmTracer::ProcessRawRecords() {
+  // Move the accumulated records out under raw_records_mutex_ and process the
+  // local copy, so raw_records_mutex_ and collector_mutex_ are never held at
+  // the same time. Enable() takes collector_mutex_ then raw_records_mutex_;
+  // holding them in the opposite order here would be a lock-order inversion.
+  // Safe because the rocprofiler context is already stopped and flushed when
+  // Disable() calls this, so no callback is appending to raw_records_.
+  std::deque<RawTracingRecord> records;
+  {
+    absl::MutexLock raw_lock(raw_records_mutex_);
+    records.swap(raw_records_);
+  }
+  if (records.empty()) {
+    return;
+  }
+
   events_cache_.clear();
   auto hand_off = [&, this] {
     if (events_cache_.empty()) return;
@@ -518,25 +578,23 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
     events_cache_.clear();
   };
 
-  for (size_t i = 0; i < num_headers; i++) {
-    auto header = headers[i];
-    if (header->category != ROCPROFILER_BUFFER_CATEGORY_TRACING) continue;
-
+  for (const RawTracingRecord& record : records) {
     auto& event = events_cache_.emplace_back();
-    switch (header->kind) {
+    switch (record.kind) {
       case ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API:
-        HipApiEvent(header, &event);
+        HipApiEvent(record.hip_api, &event);
         break;
 
       case ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH:
-        KernelEvent(header, &event);
+        KernelEvent(record.kernel, &event);
         break;
 
       case ROCPROFILER_BUFFER_TRACING_MEMORY_COPY:
-        MemcpyEvent(header, &event);
+        MemcpyEvent(record.memcpy, &event);
         break;
 
       default:
+        events_cache_.pop_back();
         continue;
     }  // switch
 
@@ -841,6 +899,12 @@ void RocmTracer::Disable() {
   if (status != ROCPROFILER_STATUS_SUCCESS) {
     LOG(WARNING) << "rocprofiler_flush_buffer failed with error " << status;
   }
+
+  // The buffer flush above has drained every record into raw_records_. Convert
+  // them into RocmTracerEvents and hand them to the collector now, before the
+  // collector's own Flush() aggregates and exports them.
+  ProcessRawRecords();
+
   absl::MutexLock lock(collector_mutex_);
   collector_->Flush();
   collector_ = nullptr;
