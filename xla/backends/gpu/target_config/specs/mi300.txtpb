@@ -23,6 +23,7 @@ gpu_device_info {
   shared_memory_per_core: 65536
   threads_per_core_limit: 2048
   core_count: 304
+  num_accelerator_complex_dies: 8
   fpus_per_core: 128
   block_dim_limit_x: 2147483647
   block_dim_limit_y: 65536

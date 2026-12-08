@@ -56,7 +56,7 @@ class XTileTestBase {
   absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> CreateXTileIrAndFileCheck(
       const HloComputation& computation,
       const xla::xtile::BlockLevelParameters& block_level_parameters,
-      absl::string_view filecheck_pattern);
+      absl::string_view filecheck_pattern, int num_l2_domains = 0);
 
   // Lowers the given shared dialect IR to Triton IR and checks the result
   // against the `filecheck_pattern`.
