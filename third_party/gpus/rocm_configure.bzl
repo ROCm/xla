@@ -61,7 +61,7 @@ _DEFAULT_TF_ROCM_RBE_POOL = "default"
 _DEFAULT_TF_ROCM_RBE_SINGLE_GPU_POOL = "linux_x64_gpu"
 _DEFAULT_TF_ROCM_RBE_MULTI_GPU_POOL = "linux_x64_multigpu"
 
-# rocm/tensorflow-build:latest-jammy-python3.11-rocm7.0.2
+# Keep in sync with the `docker-image` pinned in .github/workflows/rocm_ci.yml.
 _DEFAULT_TF_ROCM_RBE_DOCKER_IMAGE = "ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f"
 
 def auto_configure_fail(msg):

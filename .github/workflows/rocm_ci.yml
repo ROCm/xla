@@ -105,8 +105,6 @@ jobs:
     runs-on: ${{ needs.rocm-config.outputs.skip-jax == 'true' && 'ubuntu-latest' || inputs.runner_label || 'amd-do-linux-xla-gpu-gfx950-dpx-1' }}
     timeout-minutes: 55
     container: ${{ needs.rocm-config.outputs.skip-jax != 'true' && needs.rocm-config.outputs.docker-image || null }}  # zizmor: ignore[unpinned-images]
-    env:
-      DOCKER_IMAGE: ${{ needs.rocm-config.outputs.docker-image }}
     defaults:
       run:
         shell: bash
@@ -144,7 +142,6 @@ jobs:
             --repository_cache=/bazel-repo-cache/repo \
             --action_env=JAX_ENABLE_X64=0 \
             --repo_env=HERMETIC_PYTHON_VERSION=3.14 \
-            --repo_env=TF_ROCM_RBE_DOCKER_IMAGE="${DOCKER_IMAGE}" \
             --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL="${ROCM_SINGLE_GPU_RBE_POOL}" \
             --jobs=20 \
             --repo_env=ROCM_PATH="" \
@@ -183,7 +180,6 @@ jobs:
     timeout-minutes: 50
     container: ${{ needs.rocm-config.outputs.skip-xla != 'true' && needs.rocm-config.outputs.docker-image || null }}  # zizmor: ignore[unpinned-images]
     env:
-      DOCKER_IMAGE: ${{ needs.rocm-config.outputs.docker-image }}
       # Bazel flags shared by every XLA invocation below: bazel-diff and both
       # test runs. Spliced into the `run:` blocks as plain text, so the
       # `${VAR}` references are expanded by the shell of the step using them.
@@ -192,7 +188,6 @@ jobs:
         --config=rocm_rbe
         --config=rocm_rbe_dynamic
         --config=ci_repo_cache
-        --repo_env=TF_ROCM_RBE_DOCKER_IMAGE="${DOCKER_IMAGE}"
         --repo_env=ROCM_PATH=""
         --repo_env=ROCM_DISTRO_URL="${ROCM_DISTRO_URL}"
         --repo_env=ROCM_DISTRO_HASH="${ROCM_DISTRO_HASH}"
