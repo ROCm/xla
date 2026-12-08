@@ -215,6 +215,26 @@ TEST_F(OrigamiDotCostModelTest, LargeAccumulatorLimitsOccupancy) {
   EXPECT_THAT(estimates, Not(IsEmpty()));
 }
 
+TEST_F(OrigamiDotCostModelTest, CapsConfigsPerOrigamiInput) {
+  // Four configs, one Origami input: same tile, stages, warps. They differ
+  // only in knobs it cannot see, so most of them are not worth offering.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  TritonGemmConfig base = Config(128, 128, 64, /*stages=*/2, /*warps=*/8);
+  TritonGemmConfig tma = base;
+  tma.is_tma_allowed = true;
+  TritonGemmConfig ws = base;
+  ws.is_warp_specialization_allowed = true;
+  TritonGemmConfig mfma = base;
+  mfma.mfma_size = 16;  // same as the 0 spelling once resolved
+  std::vector<TritonGemmConfig> configs = {base, tma, ws, mfma};
+
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  EXPECT_EQ(estimates.size(), 2);
+  // The tritonBLAS knobs take one of the two slots.
+  EXPECT_TRUE(estimates.contains(base));
+}
+
 TEST_F(OrigamiDotCostModelTest, PrefersTritonBlasKnobsWithinATie) {
   // Same tile, same occupancy, same wave group: Origami cannot separate these,
   // so the tritonBLAS pinning decides, by less than any real difference.

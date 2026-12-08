@@ -95,6 +95,12 @@ bool HasPreferredKnobs(const TritonGemmConfig& c) {
          !c.is_warp_specialization_allowed;
 }
 
+// Configs sharing an OrigamiKey differ only in knobs the model cannot see
+// (num_ctas, TMA, warp specialization, group_size, and the mfma_size spelling
+// 0 vs 16). Offering every combination spends the autotuner's budget on a
+// choice Origami did not make, so keep a couple and drop the rest.
+constexpr int kMaxConfigsPerOrigamiKey = 2;
+
 // Why MakeOrigamiConfig turned a config down, aggregated per dot.
 struct RejectionCounts {
   int64_t bad_dims = 0;
@@ -396,19 +402,33 @@ class OrigamiDotCostModel::Impl {
     }
 
     absl::flat_hash_map<OrigamiKey, config_t> by_key;
-    std::vector<std::pair<TritonGemmConfig, OrigamiKey>> runnable;
+    std::vector<std::pair<TritonGemmConfig, OrigamiKey>> modellable;
     RejectionCounts rejected;
-    runnable.reserve(configs.size());
+    modellable.reserve(configs.size());
     for (const TritonGemmConfig& config : configs) {
       std::optional<config_t> c = MakeOrigamiConfig(
           config, lhs_bits, rhs_bits, operand_bits, valid_mi, rejected);
       if (!c.has_value()) continue;
       OrigamiKey key = KeyOfOrigamiConfig(*c);
       by_key.try_emplace(key, *c);
-      runnable.push_back({config, key});
+      modellable.push_back({config, key});
     }
-    if (runnable.empty()) {
+    if (modellable.empty()) {
       return absl::NotFoundError("Origami could model none of the configs");
+    }
+
+    // Preferred knobs claim the slots first; the rest fill what is left.
+    absl::flat_hash_map<OrigamiKey, int> per_key;
+    std::vector<std::pair<TritonGemmConfig, OrigamiKey>> runnable;
+    runnable.reserve(modellable.size());
+    for (const bool want_preferred : {true, false}) {
+      for (const auto& [config, key] : modellable) {
+        if (HasPreferredKnobs(config) != want_preferred) continue;
+        int& n = per_key[key];
+        if (n >= kMaxConfigsPerOrigamiKey) continue;
+        ++n;
+        runnable.push_back({config, key});
+      }
     }
 
     std::vector<config_t> unique;
@@ -421,6 +441,17 @@ class OrigamiDotCostModel::Impl {
     } catch (const std::exception& e) {
       return absl::InternalError(
           absl::StrCat("Origami rank_configs failed: ", e.what()));
+    }
+
+    if (VLOG_IS_ON(2)) {
+      for (int i = 0; i < std::min<int>(5, ranked.size()); ++i) {
+        const config_t& r = ranked[i].config;
+        VLOG(2) << "  Origami rank #" << i << ": " << r.mt.m << "x" << r.mt.n
+                << "x" << r.mt.k << " mi " << r.mi.m << "x" << r.mi.n << "x"
+                << r.mi.k << " occ " << r.occupancy << " wg "
+                << r.tensile().wave_group_m << "x" << r.tensile().wave_group_n
+                << " -> " << ranked[i].latency / clock_ghz_ / 1e3 << " us";
+      }
     }
 
     // rank_configs reorders a whole latency band, so raw latencies do not
@@ -472,7 +503,9 @@ class OrigamiDotCostModel::Impl {
     }
     VLOG(2) << "Origami priced " << priced.size() << " distinct inputs ("
             << recovered << " recovered) for " << runnable.size() << " of "
-            << configs.size() << " configs; rejected " << rejected.ToString();
+            << configs.size() << " configs; rejected " << rejected.ToString()
+            << ", capped " << modellable.size() - runnable.size() << " beyond "
+            << kMaxConfigsPerOrigamiKey << " per input";
     return estimates;
   }
 
@@ -512,6 +545,19 @@ class OrigamiDotCostModel::Impl {
     problem.a_mx_block_size = 0;
     problem.b_mx_block_size = 0;
     problem.num_cus = 0;
+    VLOG(2) << "Origami problem " << shape.m << "x" << shape.n << "x" << shape.k
+            << " batch " << problem.batch << ", memory "
+            << primitive_util::LowercasePrimitiveTypeName(shape.lhs_mem_type)
+            << "/"
+            << primitive_util::LowercasePrimitiveTypeName(shape.rhs_mem_type)
+            << ", MFMA "
+            << primitive_util::LowercasePrimitiveTypeName(shape.lhs_type) << "/"
+            << primitive_util::LowercasePrimitiveTypeName(shape.rhs_type)
+            << ", out "
+            << primitive_util::LowercasePrimitiveTypeName(shape.out_type)
+            << ", transpose "
+            << (problem.a_transpose == transpose_t::T ? "T" : "N")
+            << (problem.b_transpose == transpose_t::T ? "T" : "N");
     return problem;
   }
 
