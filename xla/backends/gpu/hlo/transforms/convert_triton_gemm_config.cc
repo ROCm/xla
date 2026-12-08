@@ -312,6 +312,7 @@ absl::StatusOr<BlockLevelParameters> FindBlockLevelParameters(
     params.waves_per_eu = config.waves_per_eu;
     params.mfma_size = config.mfma_size;
     params.kpack = config.kpack;
+    params.group_size = config.group_size;
     return params;
   } while (absl::c_next_permutation(parallel_tile_sizes));
 

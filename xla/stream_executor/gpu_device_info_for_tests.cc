@@ -191,6 +191,7 @@ stream_executor::DeviceDescription TestGpuDeviceInfo::AMDMI210DeviceInfo() {
   b.set_shared_memory_per_core(64 * 1024);
   b.set_threads_per_core_limit(2048);
   b.set_core_count(104);
+  b.set_num_accelerator_complex_dies(1);
   b.set_block_dim_limit_x(2'147'483'647);
   b.set_block_dim_limit_y(65536);
   b.set_block_dim_limit_z(65536);
@@ -220,6 +221,7 @@ stream_executor::DeviceDescription TestGpuDeviceInfo::AMDMI300DeviceInfo() {
   b.set_shared_memory_per_core(64 * 1024);
   b.set_threads_per_core_limit(2048);
   b.set_core_count(304);
+  b.set_num_accelerator_complex_dies(8);
   b.set_block_dim_limit_x(2'147'483'647);
   b.set_block_dim_limit_y(65536);
   b.set_block_dim_limit_z(65536);
@@ -249,6 +251,7 @@ stream_executor::DeviceDescription TestGpuDeviceInfo::AMDMI350DeviceInfo() {
   b.set_shared_memory_per_core(160 * 1024);
   b.set_threads_per_core_limit(2048);
   b.set_core_count(256);
+  b.set_num_accelerator_complex_dies(8);
   b.set_block_dim_limit_x(2'147'483'647);
   b.set_block_dim_limit_y(65536);
   b.set_block_dim_limit_z(65536);

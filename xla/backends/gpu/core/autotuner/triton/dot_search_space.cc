@@ -163,6 +163,10 @@ TritonDotFusionSearchSpace::TritonDotFusionSearchSpace(
                                   ->config()
                                   .debug_options()
                                   .xla_gpu_exhaustive_tiling_search();
+  xcd_aware_tile_order_ = dot->GetModule()
+                              ->config()
+                              .debug_options()
+                              .xla_gpu_experimental_xcd_aware_tile_order();
   has_concatenate_ = HloBfsAnyOf({dot}, [](const HloInstruction* instr) {
     return instr->opcode() == HloOpcode::kConcatenate;
   });
@@ -196,6 +200,11 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::GenerateConfigs(
     // gfx950 always runs with kpack 1.
     if (rocm_cc.has_mfma_instr_support() && !rocm_cc.gfx9_mi350()) {
       ExtendConfigs(configs, &TritonDotFusionSearchSpace::AddKpackParameter);
+    }
+    if (xcd_aware_tile_order_ &&
+        device_description_.num_accelerator_complex_dies() > 1) {
+      ExtendConfigs(configs,
+                    &TritonDotFusionSearchSpace::AddGroupSizeParameter);
     }
   }
 
@@ -244,6 +253,12 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::OptimizeConfigSet(
         std::clamp(config.block_k, min_contracting_tile_size_,
                    GetMaxContractingTileSize({config.block_m, config.block_n}));
 
+    // The hint tables carry no group_size, so matching on it would drop every
+    // swizzled variant and leave the default path unable to use the XCD-aware
+    // order at all. Compare on the tile only and let both variants through.
+    if (xcd_aware_tile_order_) {
+      config.group_size = 1;
+    }
     VLOG(10) << "Adding config to hint filter: " << config.ToString();
     filter.insert(config);
     // Mirror `AddWarpSpecializationParameter`, so hints also keep the
@@ -258,7 +273,11 @@ std::vector<TritonGemmConfig> TritonDotFusionSearchSpace::OptimizeConfigSet(
 
   std::vector<TritonGemmConfig> result_configs;
   for (const TritonGemmConfig& config : configs) {
-    if (!filter.contains(config)) {
+    TritonGemmConfig key = config;
+    if (xcd_aware_tile_order_) {
+      key.group_size = 1;
+    }
+    if (!filter.contains(key)) {
       continue;
     }
     VLOG(10) << "Filtering out configs based on hints: surviving config = "
@@ -786,6 +805,27 @@ void TritonDotFusionSearchSpace::AddKpackParameter(
   new_config.config.kpack = 2;
   VLOG(10) << "Adding kpack parameter: config = " << new_config.ToString();
   updated_configs.push_back(new_config);
+}
+
+void TritonDotFusionSearchSpace::AddGroupSizeParameter(
+    const ConfigWithNotes& config,
+    std::vector<ConfigWithNotes>& updated_configs) const {
+  updated_configs.push_back(config);
+  // A single row or column of tiles leaves nothing to reorder. Both
+  // orientations are checked since the schedule may traverse 'n' first.
+  if (CeilOfRatio<int64_t>(lhs_parallel_size_, config.config.block_m) <= 1 ||
+      CeilOfRatio<int64_t>(rhs_parallel_size_, config.config.block_n) <= 1) {
+    return;
+  }
+  // No smaller subset matched the full set on MI300X and MI350X.
+  static constexpr int kGroupSizeValues[] = {4, 8, 16};
+  for (int group_size : kGroupSizeValues) {
+    ConfigWithNotes new_config = config;
+    new_config.config.group_size = group_size;
+    VLOG(10) << "Adding group_size parameter: config = "
+             << new_config.ToString();
+    updated_configs.push_back(new_config);
+  }
 }
 
 int MfmaSizeToTry(int block_m, int block_n) {

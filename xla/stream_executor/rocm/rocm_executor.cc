@@ -1026,6 +1026,18 @@ RocmExecutor::CreateDeviceDescription(int device_ordinal) {
   desc.set_shared_memory_per_block_optin(prop.sharedMemPerBlockOptin);
   desc.set_core_count(prop.multiProcessorCount);
   {
+    int32_t num_xccs = 0;
+    hipError_t status =
+        hipDeviceGetAttribute(&num_xccs, hipDeviceAttributeNumberOfXccs,
+                              static_cast<hipDevice_t>(device_ordinal));
+    if (status == hipSuccess && num_xccs > 0) {
+      desc.set_num_accelerator_complex_dies(num_xccs);
+    }
+    VLOG(1) << "hipDeviceAttributeNumberOfXccs: status=" << status
+            << " num_xccs=" << num_xccs << " -> num_accelerator_complex_dies="
+            << desc.num_accelerator_complex_dies();
+  }
+  {
     desc.set_fpus_per_core(GetFpusPerCore(desc.gpu_compute_capability()));
     FillExecutionUnitDesc(desc.gpu_compute_capability(), desc.clock_rate_ghz(),
                           desc);
