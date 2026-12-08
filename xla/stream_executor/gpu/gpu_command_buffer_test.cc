@@ -213,6 +213,12 @@ TEST_F(GpuCommandBufferTest, LaunchKernelWithClusterDims) {
            .has_cluster_support()) {
     GTEST_SKIP() << "Requires a ROCm GPU with workgroup clusters (gfx1250).";
   }
+  // On ROCm the compile-time toolkit version is the HIP version, and ROCm 7.14
+  // ships HIP 7.14.
+  if (executor->GetDeviceDescription().compile_time_toolkit_version() <
+      SemanticVersion{7, 14, 0}) {
+    GTEST_SKIP() << "Cluster launches require ROCm 7.14 or newer.";
+  }
 
   ASSERT_OK_AND_ASSIGN(auto stream, executor->CreateStream());
   ASSERT_OK_AND_ASSIGN(auto kernel, LoadClusterIdTestKernel(executor));

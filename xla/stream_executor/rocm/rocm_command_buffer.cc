@@ -93,8 +93,7 @@ GraphNodeHandle FromHipGraphHandle(hipGraphNode_t handle) {
   return absl::bit_cast<GpuCommandBuffer::GraphNodeHandle>(handle);
 }
 
-// Sets the cluster dimensions launch attribute on a kernel node. Without the
-// attribute, a 1x1x1 cluster is left as a regular kernel node.
+// Sets the cluster dimensions launch attribute on a kernel node.
 absl::Status SetKernelNodeClusterDims(
     hipGraphNode_t node, const std::optional<ClusterDim>& cluster_dims) {
   if (!cluster_dims.has_value()) {
@@ -111,9 +110,6 @@ absl::Status SetKernelNodeClusterDims(
                       node, hipLaunchAttributeClusterDimension, &value),
                   "Failed to set kernel node cluster dimensions");
 #else
-  if (cluster_dims->x == 1 && cluster_dims->y == 1 && cluster_dims->z == 1) {
-    return absl::OkStatus();
-  }
   return absl::UnimplementedError(
       "HIP graph kernel nodes with cluster dimensions require ROCm 7.14 or "
       "newer");

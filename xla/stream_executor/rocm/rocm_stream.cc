@@ -496,12 +496,6 @@ absl::Status LaunchRocmKernel(
   VLOG(2) << "successfully launched kernel";
   return absl::OkStatus();
 #else
-  if (cluster_dim_x == 1 && cluster_dim_y == 1 && cluster_dim_z == 1) {
-    return LaunchRocmKernel(executor, kernel_name, function, grid_dim_x,
-                            grid_dim_y, grid_dim_z, block_dim_x, block_dim_y,
-                            block_dim_z, shared_mem_bytes, stream,
-                            kernel_params, extra);
-  }
   return absl::UnimplementedError(
       absl::StrCat("Launching ROCm kernel ", kernel_name,
                    " with cluster dimensions requires ROCm 7.14 or newer"));

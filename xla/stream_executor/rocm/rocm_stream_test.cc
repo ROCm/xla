@@ -42,6 +42,7 @@ limitations under the License.
 #include "xla/stream_executor/rocm/rocm_event.h"
 #include "xla/stream_executor/rocm/rocm_executor.h"
 #include "xla/stream_executor/rocm/rocm_platform_id.h"
+#include "xla/stream_executor/semantic_version.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
 
@@ -53,6 +54,12 @@ using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
 using ::testing::UnorderedElementsAreArray;
+
+// Cluster launches need XLA built with ROCm 7.14 or newer. On ROCm, the
+// toolkit version is the HIP version, and ROCm 7.14 ships HIP 7.14.
+bool BuiltWithClusterLaunchSupport(const DeviceDescription& device) {
+  return device.compile_time_toolkit_version() >= SemanticVersion{7, 14, 0};
+}
 
 class RocmStreamTest : public ::testing::Test {
  public:
@@ -230,6 +237,9 @@ TEST_F(RocmStreamTest, LaunchKernel) {
 }
 
 TEST_F(RocmStreamTest, LaunchKernelWithUnitClusterDims) {
+  if (!BuiltWithClusterLaunchSupport(executor_->GetDeviceDescription())) {
+    GTEST_SKIP() << "Cluster launches require ROCm 7.14 or newer.";
+  }
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<RocmStream> stream,
                        RocmStream::Create(&executor_.value(),
                                           /*priority=*/std::nullopt));
@@ -264,6 +274,9 @@ TEST_F(RocmStreamTest, LaunchKernelWithClusterDims) {
            .rocm_compute_capability()
            .has_cluster_support()) {
     GTEST_SKIP() << "Requires a GPU with workgroup clusters (gfx1250).";
+  }
+  if (!BuiltWithClusterLaunchSupport(executor_->GetDeviceDescription())) {
+    GTEST_SKIP() << "Cluster launches require ROCm 7.14 or newer.";
   }
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<RocmStream> stream,
                        RocmStream::Create(&executor_.value(),
@@ -304,6 +317,9 @@ TEST_F(RocmStreamTest, ClusterBarrierMakesWritesVisibleToCluster) {
            .rocm_compute_capability()
            .has_cluster_support()) {
     GTEST_SKIP() << "Requires a GPU with workgroup clusters (gfx1250).";
+  }
+  if (!BuiltWithClusterLaunchSupport(executor_->GetDeviceDescription())) {
+    GTEST_SKIP() << "Cluster launches require ROCm 7.14 or newer.";
   }
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<RocmStream> stream,
                        RocmStream::Create(&executor_.value(),
