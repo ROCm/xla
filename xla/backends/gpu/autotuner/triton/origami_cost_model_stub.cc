@@ -46,8 +46,9 @@ OrigamiDotCostModel::Create(const se::DeviceDescription&) {
 }
 
 absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
-OrigamiDotCostModel::EstimateRunTimes(
-    const HloDotInstruction*, absl::Span<const TritonGemmConfig>) const {
+OrigamiDotCostModel::EstimateRunTimes(const HloDotInstruction*,
+                                      absl::Span<const TritonGemmConfig>,
+                                      const OrigamiEstimateOptions&) const {
   return NotBuilt();
 }
 

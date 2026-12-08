@@ -72,14 +72,16 @@ using ::origami::transpose_t;
 using OrigamiKey = std::tuple<int, int, int, int, int, int, int>;
 
 OrigamiKey KeyOfOrigamiConfig(const config_t& c) {
-  const auto& t = c.tensile();
+  // tensile() throws when unset, which no_tensile_params leaves it.
+  const int wg_m = c.has_tensile_params() ? c.tensile().wave_group_m : 0;
+  const int wg_n = c.has_tensile_params() ? c.tensile().wave_group_n : 0;
   return {static_cast<int>(c.mt.m),
           static_cast<int>(c.mt.n),
           static_cast<int>(c.mt.k),
           static_cast<int>(c.mi.m),
           c.occupancy,
-          t.wave_group_m,
-          t.wave_group_n};
+          wg_m,
+          wg_n};
 }
 
 // Separates Origami's rank, and within one rank the knob preference below.
@@ -385,7 +387,8 @@ class OrigamiDotCostModel::Impl {
   // Durations carry Origami's ranking, not just its latencies.
   absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
   EstimateRunTimes(const HloDotInstruction* dot,
-                   absl::Span<const TritonGemmConfig> configs) const {
+                   absl::Span<const TritonGemmConfig> configs,
+                   const OrigamiEstimateOptions& options) const {
     if (configs.empty()) return absl::flat_hash_map<TritonGemmConfig,
                                                     absl::Duration>();
     ABSL_ASSIGN_OR_RETURN(DotShape shape, GetDotShape(dot));
@@ -406,8 +409,9 @@ class OrigamiDotCostModel::Impl {
     RejectionCounts rejected;
     modellable.reserve(configs.size());
     for (const TritonGemmConfig& config : configs) {
-      std::optional<config_t> c = MakeOrigamiConfig(
-          config, lhs_bits, rhs_bits, operand_bits, valid_mi, rejected);
+      std::optional<config_t> c =
+          MakeOrigamiConfig(config, lhs_bits, rhs_bits, operand_bits, valid_mi,
+                            options, rejected);
       if (!c.has_value()) continue;
       OrigamiKey key = KeyOfOrigamiConfig(*c);
       by_key.try_emplace(key, *c);
@@ -449,7 +453,9 @@ class OrigamiDotCostModel::Impl {
         VLOG(2) << "  Origami rank #" << i << ": " << r.mt.m << "x" << r.mt.n
                 << "x" << r.mt.k << " mi " << r.mi.m << "x" << r.mi.n << "x"
                 << r.mi.k << " occ " << r.occupancy << " wg "
-                << r.tensile().wave_group_m << "x" << r.tensile().wave_group_n
+                << (r.has_tensile_params() ? r.tensile().wave_group_m : 0)
+                << "x"
+                << (r.has_tensile_params() ? r.tensile().wave_group_n : 0)
                 << " -> " << ranked[i].latency / clock_ghz_ / 1e3 << " us";
       }
     }
@@ -564,7 +570,7 @@ class OrigamiDotCostModel::Impl {
   std::optional<config_t> MakeOrigamiConfig(
       const TritonGemmConfig& config, int64_t lhs_bits, int64_t rhs_bits,
       int64_t operand_bits, const MatrixInstructionSet& valid_mi,
-      RejectionCounts& rejected) const {
+      const OrigamiEstimateOptions& options, RejectionCounts& rejected) const {
     if (config.block_m <= 0 || config.block_n <= 0 || config.block_k <= 0) {
       ++rejected.bad_dims;
       return std::nullopt;
@@ -599,8 +605,10 @@ class OrigamiDotCostModel::Impl {
     // and rounding up here would shrink the grid, which derives from mt.
     c.mt = dim3_t(config.block_m, config.block_n, config.block_k);
     c.mi = dim3_t(mi->m, mi->n, mi->k);
-    c.occupancy = Occupancy(config, lds_bytes, shared_memory_limit_,
-                            hardware_.simds_per_cu());
+    c.occupancy = options.pin_occupancy
+                      ? 1
+                      : Occupancy(config, lds_bytes, shared_memory_limit_,
+                                  hardware_.simds_per_cu());
     // Compare against xtile_compiler's "Shared memory usage" at --vmodule=2;
     // a Triton upgrade can move the real allocation silently.
     VLOG(3) << "Origami LDS estimate " << lds_bytes << " B for "
@@ -613,11 +621,13 @@ class OrigamiDotCostModel::Impl {
     // TODO: honoured only on Origami's CDNA5 path; gfx942/950 still predicts
     // Tensile's swizzle, crediting reuse the kernel does not get.
     c.workgroup_mapping = 1;
-    auto [wg_m, wg_n] = WaveGroup(config.num_warps, c.mt, *mi);
-    origami::tensile_params_t& t = c.tensile();
-    t.wave_group_m = wg_m;
-    t.wave_group_n = wg_n;
-    t.wave_num = static_cast<std::size_t>(wg_m) * wg_n;
+    if (!options.no_tensile_params) {
+      auto [wg_m, wg_n] = WaveGroup(config.num_warps, c.mt, *mi);
+      origami::tensile_params_t& t = c.tensile();
+      t.wave_group_m = wg_m;
+      t.wave_group_n = wg_n;
+      t.wave_num = static_cast<std::size_t>(wg_m) * wg_n;
+    }
     return c;
   }
 
@@ -688,9 +698,9 @@ OrigamiDotCostModel::Create(const se::DeviceDescription& device_description) {
 
 absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
 OrigamiDotCostModel::EstimateRunTimes(
-    const HloDotInstruction* dot,
-    absl::Span<const TritonGemmConfig> configs) const {
-  return impl_->EstimateRunTimes(dot, configs);
+    const HloDotInstruction* dot, absl::Span<const TritonGemmConfig> configs,
+    const OrigamiEstimateOptions& options) const {
+  return impl_->EstimateRunTimes(dot, configs, options);
 }
 
 absl::Status IsSupportedByOrigami(

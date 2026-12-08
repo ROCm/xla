@@ -31,6 +31,18 @@ limitations under the License.
 
 namespace xla::gpu {
 
+// Ablations against tritonBLAS's usage, which reports much better prediction
+// quality. Both default to our behaviour; set them to match theirs.
+struct OrigamiEstimateOptions {
+  // tritonBLAS fixes occupancy at 1 rather than deriving it. Occupancy scales
+  // L_compute, so deriving it reshapes the ranking along an axis they hold
+  // constant.
+  bool pin_occupancy = false;
+  // tritonBLAS leaves tensile params unset, so has_tensile_params() is false
+  // and num_warps never reaches the model.
+  bool no_tensile_params = false;
+};
+
 // Analytic GEMM cost model backed by AMD's Origami, for pre-selecting Triton
 // GEMM configs for the autotuner on ROCm. See docs/origami-xla-cost-model-plan.
 class OrigamiDotCostModel {
@@ -48,7 +60,8 @@ class OrigamiDotCostModel {
   // non-decreasing in Origami's ranking, so sorting by them reproduces it.
   absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
   EstimateRunTimes(const HloDotInstruction* dot,
-                   absl::Span<const TritonGemmConfig> configs) const;
+                   absl::Span<const TritonGemmConfig> configs,
+                   const OrigamiEstimateOptions& options = {}) const;
 
  private:
   class Impl;

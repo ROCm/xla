@@ -73,6 +73,7 @@ struct EstimationContext {
   const se::DeviceDescription& device_description;
   // When set, replaces the XLA cost model for this dot.
   const OrigamiDotCostModel* origami = nullptr;
+  OrigamiEstimateOptions origami_options;
 };
 
 absl::StatusOr<absl::Duration> EstimateRunTimeWithConfig(
@@ -111,7 +112,8 @@ absl::StatusOr<OrderedEstimatesAndConfigs> EstimateConfigs(
     bool enable_same_shape_multi_output_fusion) {
   if (context.origami != nullptr) {
     absl::StatusOr<absl::flat_hash_map<TritonGemmConfig, absl::Duration>>
-        estimates = context.origami->EstimateRunTimes(context.dot, configs);
+        estimates = context.origami->EstimateRunTimes(context.dot, configs,
+                                                      context.origami_options);
     // Empty from a non-empty input is a failure: `top` disables the default
     // floor, so returning it would leave the autotuner nothing.
     if (estimates.ok() && (!estimates->empty() || configs.empty())) {
@@ -276,6 +278,16 @@ absl::StatusOr<CostModelGemmTilingOptions> ParseCostModelGemmTilingOptions(
         return absl::InvalidArgumentError(
             absl::StrCat("Could not parse 'mixin' value: ", value));
       }
+    } else if (key == "origami_pin_occupancy" ||
+               key == "origami_no_tensile_params") {
+      int val = 0;
+      if (!absl::SimpleAtoi(value, &val)) {
+        return absl::InvalidArgumentError(
+            absl::StrCat("Could not parse '", key, "' value: ", value));
+      }
+      (key == "origami_pin_occupancy"
+           ? parsed_options.origami_pin_occupancy
+           : parsed_options.origami_no_tensile_params) = (val != 0);
     } else if (key == "top_max_same_mnk") {
       int val = 0;
       if (absl::SimpleAtoi(value, &val) && val > 0) {
@@ -418,6 +430,8 @@ absl::StatusOr<std::vector<TritonGemmConfig>> OptimizeConfigsWithCostModel(
 
   detail::ExtractedModuleAndContext extracted =
       detail::CreateEstimationContext(dot, device_description, debug_options);
+  extracted.context.origami_options = {options.origami_pin_occupancy,
+                                       options.origami_no_tensile_params};
   const detail::EstimationContext& context = extracted.context;
 
   VLOG(1) << "Performing Cost Model config optimizations with "
