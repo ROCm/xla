@@ -56,23 +56,6 @@ env:
   DEBUG_PIPELINE_REF: ${{ github.head_ref || github.ref_name }}
 
 on:
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/rocm_infra_agent.yml"
-      - ".github/workflows/claude_issue_triage.yml"
-      - ".github/workflows/claude_apply_patch.yml"
-      - ".github/workflows/claude_validate_fix.yml"
-      - "build_tools/rocm/collect_claude_mention_targets.sh"
-      - "build_tools/rocm/validate_proposed_fix.sh"
-      - "build_tools/rocm/capture_fix_patch.sh"
-      - ".claude/skills/respond-to-mention/SKILL.md"
-      - ".claude/skills/respond-to-issue/SKILL.md"
-      - ".claude/skills/analyze-and-propose-fix/SKILL.md"
-      - ".claude/skills/already-handled-check/SKILL.md"
-      - ".claude/skills/gpu-debugging/SKILL.md"
-      - ".claude/skills/patch-handoff/SKILL.md"
-      - ".claude/skills/rocm-build-safety/SKILL.md"
   issue_comment:
     types: [created]
 
