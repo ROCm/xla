@@ -197,7 +197,12 @@ std::optional<int64_t> ProfilerMemoryBandwidth(
 // value the compiler's DeviceDescription holds for the same device: SMI's
 // firmware peak for its PCI address, else a per-gfx peak, else the formula.
 TEST(RocmTracerTest, MemoryBandwidthMatchesDeviceDescription) {
-  const auto& agents = RocmTracer::GetRocmTracerSingleton().GpuAgents();
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  // Enable() sorts the agents into HIP order, so agents[0] is HIP device 0.
+  auto collector = CreateTestCollector(/*max_annotation_strings=*/128);
+  ASSERT_OK(tracer.Enable(collector.get()));
+  tracer.Disable();
+  const auto& agents = tracer.GpuAgents();
   ASSERT_GT(agents.size(), 0u);
   hipDeviceProp_t props;
   ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
