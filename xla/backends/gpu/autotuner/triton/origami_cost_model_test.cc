@@ -415,6 +415,19 @@ ENTRY e {
   EXPECT_GT(converted.at(configs[0]), native.at(configs[0]));
 }
 
+TEST_F(OrigamiDotCostModelTest, DropsTilesTheEmitterCannotBuild) {
+  // No tile with a dimension past 256 ever compiles, and Origami ranks the
+  // large-block_k ones first on narrow dots, which left top=N with nothing.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI350X()));
+  std::vector<TritonGemmConfig> configs = {
+      Config(32, 8, 512), Config(512, 8, 64), Config(32, 512, 64),
+      Config(64, 64, 64)};
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 1);
+  EXPECT_TRUE(estimates.contains(configs[3]));
+}
+
 TEST_F(OrigamiDotCostModelTest, VectorOperandIsModelledAsM1) {
   // Decode-step GEMV: the lhs has no non-contracting dim. Rejecting it fell
   // back to the XLA model silently, which top=N then ranked badly.

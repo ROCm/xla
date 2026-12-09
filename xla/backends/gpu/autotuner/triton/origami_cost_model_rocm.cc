@@ -116,20 +116,31 @@ struct RunnableConfig {
   int slot;
 };
 
+// The emitter builds no tile with a dimension past this. Every one of the
+// 29k such configs in an exhaustive llama3 run failed to compile, either on
+// "Couldn't find output tile sizes that satisfy TilingSpace constraints" or
+// on shared memory. The search space offers them because
+// GetContractingSizeLimitToFitSharedMemory sizes a single buffer and so
+// ignores num_stages. Ranking a config that cannot be built only costs the
+// autotuner a slot, and Origami favours exactly these on narrow dots.
+constexpr int kMaxTritonTileDim = 256;
+
 // Why MakeOrigamiConfig turned a config down, aggregated per dot.
 struct RejectionCounts {
   int64_t bad_dims = 0;
+  int64_t over_tile_limit = 0;
   int64_t over_lds = 0;
   int64_t no_mfma = 0;
   int64_t untabulated_mfma = 0;
 
   int64_t total() const {
-    return bad_dims + over_lds + no_mfma + untabulated_mfma;
+    return bad_dims + over_tile_limit + over_lds + no_mfma + untabulated_mfma;
   }
   std::string ToString() const {
-    return absl::StrCat(total(), " (", bad_dims, " bad dims, ", over_lds,
-                        " over LDS, ", no_mfma, " no MFMA, ",
-                        untabulated_mfma, " MFMA not in Origami's table)");
+    return absl::StrCat(total(), " (", bad_dims, " bad dims, ", over_tile_limit,
+                        " tile dim > ", kMaxTritonTileDim, ", ", over_lds,
+                        " over LDS, ", no_mfma, " no MFMA, ", untabulated_mfma,
+                        " MFMA not in Origami's table)");
   }
 };
 
@@ -604,6 +615,12 @@ class OrigamiDotCostModel::Impl {
       const OrigamiEstimateOptions& options, RejectionCounts& rejected) const {
     if (config.block_m <= 0 || config.block_n <= 0 || config.block_k <= 0) {
       ++rejected.bad_dims;
+      return std::nullopt;
+    }
+    if (config.block_m > kMaxTritonTileDim ||
+        config.block_n > kMaxTritonTileDim ||
+        config.block_k > kMaxTritonTileDim) {
+      ++rejected.over_tile_limit;
       return std::nullopt;
     }
     const int64_t lds_bytes =
