@@ -56,13 +56,6 @@ env:
   DEBUG_PIPELINE_REF: ${{ github.head_ref || github.ref_name }}
 
 on:
-  schedule:
-    # Fallback safety net for the issue_comment trigger below: catches an
-    # `@claude` line that landed while this never fired (a run that failed
-    # to dispatch, GitHub Actions degraded, etc). Offset from
-    # rocm_infra_monitor.yml's own ":00" schedule to spread API load rather
-    # than both pipelines hitting GitHub at the same wall-clock minute.
-    - cron: "15 * * * *"
   workflow_dispatch:
   pull_request:
     paths:
@@ -86,7 +79,6 @@ on:
 jobs:
   collect_mention_targets:
     if: >
-      github.event_name != 'issue_comment' ||
       (contains(github.event.comment.body, '@claude') &&
        contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     name: Find @claude follow-ups to act on
