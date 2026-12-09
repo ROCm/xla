@@ -20,6 +20,7 @@ limitations under the License.
 #include <exception>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -84,24 +85,36 @@ OrigamiKey KeyOfOrigamiConfig(const config_t& c) {
           wg_n};
 }
 
-// Separates Origami's rank, and within one rank the knob preference below.
-// Both are far below any real estimate.
-constexpr absl::Duration kRankEpsilon = absl::Nanoseconds(4);
-constexpr absl::Duration kKnobPenalty = absl::Nanoseconds(1);
-
-// Origami cannot separate configs that share a tile, occupancy and wave group,
-// so something has to order them. tritonBLAS pins these values rather than
-// searching them, which is a better guess than input order.
-bool HasPreferredKnobs(const TritonGemmConfig& c) {
-  return c.num_stages == 2 && c.num_warps == 8 && !c.is_tma_allowed &&
-         !c.is_warp_specialization_allowed;
-}
-
 // Configs sharing an OrigamiKey differ only in knobs the model cannot see
 // (num_ctas, TMA, warp specialization, group_size, and the mfma_size spelling
 // 0 vs 16). Offering every combination spends the autotuner's budget on a
 // choice Origami did not make, so keep a couple and drop the rest.
 constexpr int kMaxConfigsPerOrigamiKey = 2;
+
+// Separates Origami's rank, and within one rank the knob preference below.
+// Both are far below any real estimate, and the penalty stays inside a rank.
+constexpr int64_t kRankEpsilonNs = 4;
+constexpr int64_t kKnobPenaltyNs = 1;
+static_assert(kMaxConfigsPerOrigamiKey * kKnobPenaltyNs < kRankEpsilonNs);
+constexpr absl::Duration kRankEpsilon = absl::Nanoseconds(kRankEpsilonNs);
+constexpr absl::Duration kKnobPenalty = absl::Nanoseconds(kKnobPenaltyNs);
+
+// Origami cannot separate configs that share a tile, occupancy and wave group,
+// so something has to order them. tritonBLAS pins these knobs rather than
+// searching them, so configs are ordered by how far they are from that pin:
+// the pin itself first, then the nearest misses. group_size is excluded --
+// tritonBLAS picks it per problem rather than fixing it.
+int KnobDistance(const TritonGemmConfig& c) {
+  return (c.num_stages != 2) + (c.num_warps != 8) + (c.waves_per_eu != 0) +
+         (c.num_ctas > 1) + c.is_tma_allowed + c.is_warp_specialization_allowed;
+}
+
+// A config kept for an Origami input, and its slot among that input's configs.
+struct RunnableConfig {
+  TritonGemmConfig config;
+  OrigamiKey key;
+  int slot;
+};
 
 // Why MakeOrigamiConfig turned a config down, aggregated per dot.
 struct RejectionCounts {
@@ -421,18 +434,24 @@ class OrigamiDotCostModel::Impl {
       return absl::NotFoundError("Origami could model none of the configs");
     }
 
-    // Preferred knobs claim the slots first; the rest fill what is left.
+    // Hand out each input's slots nearest the tritonBLAS pin first, so the
+    // pinned config is always offered when it is in the set and the closest
+    // miss is offered when it is not. Stable, so input order breaks ties.
+    std::vector<int> order(modellable.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+      return KnobDistance(modellable[a].first) <
+             KnobDistance(modellable[b].first);
+    });
     absl::flat_hash_map<OrigamiKey, int> per_key;
-    std::vector<std::pair<TritonGemmConfig, OrigamiKey>> runnable;
+    std::vector<RunnableConfig> runnable;
     runnable.reserve(modellable.size());
-    for (const bool want_preferred : {true, false}) {
-      for (const auto& [config, key] : modellable) {
-        if (HasPreferredKnobs(config) != want_preferred) continue;
-        int& n = per_key[key];
-        if (n >= kMaxConfigsPerOrigamiKey) continue;
-        ++n;
-        runnable.push_back({config, key});
-      }
+    for (const int i : order) {
+      const auto& [config, key] = modellable[i];
+      int& n = per_key[key];
+      if (n >= kMaxConfigsPerOrigamiKey) continue;
+      runnable.push_back({config, key, n});
+      ++n;
     }
 
     std::vector<config_t> unique;
@@ -497,12 +516,10 @@ class OrigamiDotCostModel::Impl {
 
     absl::flat_hash_map<TritonGemmConfig, absl::Duration> estimates;
     estimates.reserve(runnable.size());
-    for (const auto& [config, key] : runnable) {
-      auto it = priced.find(key);
+    for (const RunnableConfig& r : runnable) {
+      auto it = priced.find(r.key);
       if (it == priced.end()) continue;
-      estimates.emplace(
-          config, it->second + (HasPreferredKnobs(config) ? absl::ZeroDuration()
-                                                          : kKnobPenalty));
+      estimates.emplace(r.config, it->second + r.slot * kKnobPenalty);
     }
     if (estimates.empty()) {
       return absl::NotFoundError("Origami priced none of the configs");

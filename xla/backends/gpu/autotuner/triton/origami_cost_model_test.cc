@@ -198,15 +198,21 @@ TEST_F(OrigamiDotCostModelTest, ByDefaultKnobsDoNotChangeTheEstimate) {
 TEST_F(OrigamiDotCostModelTest, ExcessWarpsDoNotLookFaster) {
   // A 64x8 tile holds 4 MFMA tiles, so w8 cannot beat w4: the extra waves have
   // no instruction tile. Without a cap Origami divides the macrotile by 8 and
-  // prices half an instruction per wave, making w8 look twice as fast.
+  // prices half an instruction per wave, making w8 look twice as fast. Only
+  // the derived form builds a wave group at all.
   TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
   std::vector<TritonGemmConfig> configs = {
       Config(64, 8, 128, /*stages=*/1, /*warps=*/4),
       Config(64, 8, 128, /*stages=*/1, /*warps=*/8)};
   TF_ASSERT_OK_AND_ASSIGN(
-      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs,
+                                              {/*pin_occupancy=*/true,
+                                               /*no_tensile_params=*/false}));
   ASSERT_EQ(estimates.size(), 2);
-  EXPECT_EQ(estimates.at(configs[0]), estimates.at(configs[1]));
+  // One Origami rank, so only the knob tiebreak separates them.
+  EXPECT_LT(
+      absl::AbsDuration(estimates.at(configs[0]) - estimates.at(configs[1])),
+      absl::Nanoseconds(4));
 }
 
 TEST_F(OrigamiDotCostModelTest, WavesPerEuBoundsOccupancy) {
@@ -266,6 +272,24 @@ TEST_F(OrigamiDotCostModelTest, PrefersTritonBlasKnobsWithinATie) {
   ASSERT_EQ(estimates.size(), 2);
   EXPECT_LT(estimates.at(pinned), estimates.at(other));
   EXPECT_LT(estimates.at(other) - estimates.at(pinned), absl::Nanoseconds(10));
+}
+
+TEST_F(OrigamiDotCostModelTest, NearestKnobsWinTheSlotsWhenThePinIsAbsent) {
+  // The pinned config is not in the set, so the two slots go to the configs
+  // closest to it rather than to whichever came first.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  TritonGemmConfig far = Config(128, 128, 64, /*stages=*/3, /*warps=*/4);
+  far.waves_per_eu = 2;
+  TritonGemmConfig near = Config(128, 128, 64, /*stages=*/2, /*warps=*/8);
+  near.waves_per_eu = 2;
+  TritonGemmConfig middle = Config(128, 128, 64, /*stages=*/3, /*warps=*/4);
+  std::vector<TritonGemmConfig> configs = {far, near, middle};
+
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 2);
+  EXPECT_FALSE(estimates.contains(far));
+  EXPECT_LT(estimates.at(near), estimates.at(middle));
 }
 
 TEST_F(OrigamiDotCostModelTest, NumStagesReachesOrigamiThroughOccupancy) {
