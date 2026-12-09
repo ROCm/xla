@@ -254,8 +254,8 @@ TEST_F(OrigamiDotCostModelTest, CapsConfigsPerOrigamiInput) {
 
   TF_ASSERT_OK_AND_ASSIGN(
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
-  EXPECT_EQ(estimates.size(), 2);
-  // The tritonBLAS knobs take one of the two slots.
+  EXPECT_EQ(estimates.size(), 3);
+  // The tritonBLAS knobs take one of the slots.
   EXPECT_TRUE(estimates.contains(base));
 }
 
@@ -274,21 +274,44 @@ TEST_F(OrigamiDotCostModelTest, PrefersTritonBlasKnobsWithinATie) {
   EXPECT_LT(estimates.at(other) - estimates.at(pinned), absl::Nanoseconds(10));
 }
 
+TEST_F(OrigamiDotCostModelTest, SlotsSpanDifferentNumStages) {
+  // A tile's slots are worth more on different num_stages than on several
+  // spellings of one: Origami cannot rank that knob under the shipped
+  // defaults, and it is the one the emitter is most sensitive to.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  TritonGemmConfig pinned = Config(128, 128, 64, /*stages=*/2, /*warps=*/8);
+  TritonGemmConfig near_dup = Config(128, 128, 64, /*stages=*/2, /*warps=*/4);
+  TritonGemmConfig stage1 = Config(128, 128, 64, /*stages=*/1, /*warps=*/8);
+  TritonGemmConfig stage3 = Config(128, 128, 64, /*stages=*/3, /*warps=*/8);
+  std::vector<TritonGemmConfig> configs = {pinned, near_dup, stage1, stage3};
+
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 3);
+  EXPECT_TRUE(estimates.contains(pinned));
+  EXPECT_TRUE(estimates.contains(stage1));
+  EXPECT_TRUE(estimates.contains(stage3));
+  EXPECT_FALSE(estimates.contains(near_dup));
+}
+
 TEST_F(OrigamiDotCostModelTest, NearestKnobsWinTheSlotsWhenThePinIsAbsent) {
-  // The pinned config is not in the set, so the two slots go to the configs
+  // The pinned config is not in the set, so the slots go to the configs
   // closest to it rather than to whichever came first.
   TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  TritonGemmConfig farthest = Config(128, 128, 64, /*stages=*/3, /*warps=*/4);
+  farthest.waves_per_eu = 2;
+  farthest.is_tma_allowed = true;
   TritonGemmConfig far = Config(128, 128, 64, /*stages=*/3, /*warps=*/4);
   far.waves_per_eu = 2;
   TritonGemmConfig near = Config(128, 128, 64, /*stages=*/2, /*warps=*/8);
   near.waves_per_eu = 2;
   TritonGemmConfig middle = Config(128, 128, 64, /*stages=*/3, /*warps=*/4);
-  std::vector<TritonGemmConfig> configs = {far, near, middle};
+  std::vector<TritonGemmConfig> configs = {farthest, far, near, middle};
 
   TF_ASSERT_OK_AND_ASSIGN(
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
-  ASSERT_EQ(estimates.size(), 2);
-  EXPECT_FALSE(estimates.contains(far));
+  ASSERT_EQ(estimates.size(), 3);
+  EXPECT_FALSE(estimates.contains(farthest));
   EXPECT_LT(estimates.at(near), estimates.at(middle));
 }
 

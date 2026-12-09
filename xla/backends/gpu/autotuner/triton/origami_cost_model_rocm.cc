@@ -88,14 +88,19 @@ OrigamiKey KeyOfOrigamiConfig(const config_t& c) {
 // Configs sharing an OrigamiKey differ only in knobs the model cannot see
 // (num_ctas, TMA, warp specialization, group_size, and the mfma_size spelling
 // 0 vs 16). Offering every combination spends the autotuner's budget on a
-// choice Origami did not make, so keep a couple and drop the rest.
-constexpr int kMaxConfigsPerOrigamiKey = 2;
+// choice Origami did not make, so keep a few and drop the rest. Three, so the
+// slots can span three num_stages: two reached only {1, 2} while the measured
+// best on llama3 wants 3 or more on 15 of 43 dots. Under top=N this is free,
+// since N caps the configs either way and Origami picks the tile well.
+constexpr int kMaxConfigsPerOrigamiKey = 3;
 
 // Separates Origami's rank, and within one rank the knob preference below.
 // Both are far below any real estimate, and the penalty stays inside a rank.
 constexpr int64_t kRankEpsilonNs = 4;
 constexpr int64_t kKnobPenaltyNs = 1;
 static_assert(kMaxConfigsPerOrigamiKey * kKnobPenaltyNs < kRankEpsilonNs);
+// How many ranks later a tile's next config is offered.
+constexpr int kSlotRankSpread = 3;
 constexpr absl::Duration kRankEpsilon = absl::Nanoseconds(kRankEpsilonNs);
 constexpr absl::Duration kKnobPenalty = absl::Nanoseconds(kKnobPenaltyNs);
 
@@ -456,15 +461,29 @@ class OrigamiDotCostModel::Impl {
       return KnobDistance(modellable[a].first) <
              KnobDistance(modellable[b].first);
     });
-    absl::flat_hash_map<OrigamiKey, int> per_key;
+    // Spend a key's slots on different num_stages before spending them on
+    // near-duplicates. Origami reaches that knob only through occupancy,
+    // which pin_occupancy fixes at 1, so it cannot rank it -- yet it is what
+    // the emitter is most sensitive to: on llama3 the measured best differs
+    // from the pinned num_stages on 34 of 43 dots. The first pass takes a
+    // num_stages the key has not seen, the second fills whatever is left.
+    absl::flat_hash_map<OrigamiKey, std::vector<int>> stages_per_key;
     std::vector<RunnableConfig> runnable;
+    std::vector<bool> taken(modellable.size(), false);
     runnable.reserve(modellable.size());
-    for (const int i : order) {
-      const auto& [config, key] = modellable[i];
-      int& n = per_key[key];
-      if (n >= kMaxConfigsPerOrigamiKey) continue;
-      runnable.push_back({config, key, n});
-      ++n;
+    for (const bool want_new_stage : {true, false}) {
+      for (const int i : order) {
+        if (taken[i]) continue;
+        const auto& [config, key] = modellable[i];
+        std::vector<int>& seen = stages_per_key[key];
+        if (seen.size() >= kMaxConfigsPerOrigamiKey) continue;
+        const bool is_new = std::find(seen.begin(), seen.end(),
+                                      config.num_stages) == seen.end();
+        if (is_new != want_new_stage) continue;
+        runnable.push_back({config, key, static_cast<int>(seen.size())});
+        seen.push_back(config.num_stages);
+        taken[i] = true;
+      }
     }
 
     std::vector<config_t> unique;
@@ -493,14 +512,20 @@ class OrigamiDotCostModel::Impl {
     }
 
     // rank_configs reorders a whole latency band, so raw latencies do not
-    // reproduce its order but a non-decreasing sequence does.
-    absl::flat_hash_map<OrigamiKey, absl::Duration> priced;
-    priced.reserve(by_key.size());
-    absl::Duration floor_duration = absl::ZeroDuration();
+    // reproduce its order but a non-decreasing sequence does. Keep the ranks
+    // in a vector so a later slot can be placed at a later rank.
+    absl::flat_hash_map<OrigamiKey, int> rank_of;
+    std::vector<absl::Duration> rank_floor;
+    rank_of.reserve(by_key.size());
+    rank_floor.reserve(by_key.size());
     auto emit = [&](const OrigamiKey& key, double cycles) {
       const absl::Duration d = absl::Nanoseconds(cycles / clock_ghz_);
-      floor_duration = std::max(d, floor_duration + kRankEpsilon);
-      priced.emplace(key, floor_duration);
+      const absl::Duration floor =
+          rank_floor.empty() ? d
+                             : std::max(d, rank_floor.back() + kRankEpsilon);
+      if (rank_of.emplace(key, rank_floor.size()).second) {
+        rank_floor.push_back(floor);
+      }
     };
 
     for (const origami::prediction_result_t& r : ranked) {
@@ -515,7 +540,7 @@ class OrigamiDotCostModel::Impl {
     int64_t recovered = 0;
     try {
       for (const auto& [key, c] : by_key) {
-        if (priced.contains(key)) continue;
+        if (rank_of.contains(key)) continue;
         const double cycles =
             origami::gemm::compute_total_latency(problem, hardware_, c);
         if (!std::isfinite(cycles) || cycles <= 0.0 || cycles > 1e300) continue;
@@ -527,17 +552,23 @@ class OrigamiDotCostModel::Impl {
           absl::StrCat("Origami compute_total_latency failed: ", e.what()));
     }
 
+    // A tile's extra configs are placed kSlotRankSpread ranks later, so a
+    // small budget buys breadth across tiles and only a large one pays for
+    // depth on knobs. Depth-first spent all of top=10 on three tiles, and
+    // Origami still gets block_k wrong on 19 of 43 dots, so breadth matters.
     absl::flat_hash_map<TritonGemmConfig, absl::Duration> estimates;
     estimates.reserve(runnable.size());
     for (const RunnableConfig& r : runnable) {
-      auto it = priced.find(r.key);
-      if (it == priced.end()) continue;
-      estimates.emplace(r.config, it->second + r.slot * kKnobPenalty);
+      auto it = rank_of.find(r.key);
+      if (it == rank_of.end()) continue;
+      const size_t at = std::min(it->second + r.slot * kSlotRankSpread,
+                                 static_cast<int>(rank_floor.size()) - 1);
+      estimates.emplace(r.config, rank_floor[at] + r.slot * kKnobPenalty);
     }
     if (estimates.empty()) {
       return absl::NotFoundError("Origami priced none of the configs");
     }
-    VLOG(2) << "Origami priced " << priced.size() << " distinct inputs ("
+    VLOG(2) << "Origami priced " << rank_of.size() << " distinct inputs ("
             << recovered << " recovered) for " << runnable.size() << " of "
             << configs.size() << " configs; rejected " << rejected.ToString()
             << ", capped " << modellable.size() - runnable.size() << " beyond "
