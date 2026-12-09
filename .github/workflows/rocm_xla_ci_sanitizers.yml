@@ -67,7 +67,6 @@ jobs:
         --remote_upload_local_results=false
         --local_test_jobs=4
         --jobs=50
-        --test_env=XLA_TEST_CPU_AFFINITY_LIMIT=4
         --test_timeout=1800,7200,14400,21600
         --nocache_test_results
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
