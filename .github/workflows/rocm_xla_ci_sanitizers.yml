@@ -66,8 +66,8 @@ jobs:
         --config=rocm_rbe_dev
         --remote_upload_local_results=false
         --local_test_jobs=4
-        --action_env='XLA_FLAGS=--xla_gpu_force_compilation_parallelism=16 --xla_gpu_blas_max_algorithms=8 --xla_gpu_autotune_level=1'
-        --jobs=50
+        --test_env=NPROC=4
+        --jobs=70
         --test_timeout=1800,7200,14400,21600
         --nocache_test_results
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
