@@ -44,16 +44,9 @@ permissions:
   id-token: write # Required by claude-code-action (respond_to_mention job) for OIDC auth.
 
 env:
-  # Branch this run itself is testing/running from, so a PR (or a manual
-  # workflow_dispatch against --ref <branch>) exercises its own changes
-  # instead of silently falling back to the default branch. github.head_ref
-  # is the PR's own branch name on a pull_request event but is empty
-  # otherwise; github.ref_name is the branch/tag a workflow_dispatch,
-  # schedule, or issue_comment run is actually executing from (always the
-  # default branch for those, so no further fallback is needed). Used
-  # below both to check out this workflow's own code and, in
-  # respond_to_mention, to fetch the matching version of the skill.
-  DEBUG_PIPELINE_REF: ${{ github.head_ref || github.ref_name }}
+  # Branch this workflow's own code and skills are fetched from. The only
+  # trigger is issue_comment, which always runs from the default branch.
+  DEBUG_PIPELINE_REF: ${{ github.ref_name }}
 
 on:
   issue_comment:
@@ -62,8 +55,8 @@ on:
 jobs:
   collect_mention_targets:
     if: >
-      (contains(github.event.comment.body, '@claude') &&
-       contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+      contains(github.event.comment.body, '@claude') &&
+      contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     name: Find @claude follow-ups to act on
     runs-on: ubuntu-latest
     outputs:
@@ -80,18 +73,13 @@ jobs:
         id: collect
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
         run: |
-          if [ "${EVENT_NAME}" = "issue_comment" ]; then
-            TARGETS=$(build_tools/rocm/collect_claude_mention_targets.sh \
-              --comment "${ISSUE_NUMBER}" "${COMMENT_ID}" "${COMMENT_BODY}" "${COMMENT_AUTHOR}")
-          else
-            TARGETS=$(build_tools/rocm/collect_claude_mention_targets.sh)
-          fi
+          TARGETS=$(build_tools/rocm/collect_claude_mention_targets.sh \
+            "${ISSUE_NUMBER}" "${COMMENT_ID}" "${COMMENT_BODY}" "${COMMENT_AUTHOR}")
           echo "ci_failure_targets=$(printf '%s' "$TARGETS" | jq -c '[.[] | select(.type == "ci_failure")]')" >> "$GITHUB_OUTPUT"
           echo "general_targets=$(printf '%s' "$TARGETS" | jq -c '[.[] | select(.type == "general")]')" >> "$GITHUB_OUTPUT"
 
@@ -114,7 +102,7 @@ jobs:
     with:
       repository: ${{ matrix.repository }}
       head_sha: ${{ matrix.head_sha }}
-      debug_pipeline_ref: ${{ github.head_ref || github.ref_name }}
+      debug_pipeline_ref: ${{ github.ref_name }}
       issue_number: ${{ matrix.issue_number }}
       already_handled_marker: "<!-- rocm-nightly-claude-mention:${{ matrix.job_name }} / ${{ matrix.step_name }}:${{ matrix.instructions_hash }} -->"
       claude_step_name: Respond to @claude Mention
@@ -201,7 +189,7 @@ jobs:
     with:
       repository: ${{ matrix.repository }}
       head_sha: ${{ matrix.head_sha }}
-      debug_pipeline_ref: ${{ github.head_ref || github.ref_name }}
+      debug_pipeline_ref: ${{ github.ref_name }}
       issue_number: ${{ matrix.issue_number }}
       artifact_name: "mention-candidate-${{ matrix.comment_id }}"
       # Keyed by instructions_hash as well as job/step - unlike
@@ -227,7 +215,7 @@ jobs:
     with:
       repository: ${{ matrix.repository }}
       head_sha: ${{ matrix.head_sha }}
-      debug_pipeline_ref: ${{ github.head_ref || github.ref_name }}
+      debug_pipeline_ref: ${{ github.ref_name }}
       issue_number: ${{ matrix.issue_number }}
       already_handled_marker: "<!-- claude-mention:${{ matrix.instructions_hash }} -->"
       claude_step_name: Respond to @claude Mention (general issue)
