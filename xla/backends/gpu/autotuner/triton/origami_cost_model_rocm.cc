@@ -274,9 +274,9 @@ int Occupancy(const TritonGemmConfig& config, int64_t lds_bytes,
 }
 
 // Tensile calls an operand transposed when its contracting dimension is
-// minor-most. Row-major A[M,K] is T, row-major B[K,N] is N.
+// minor-most. Row-major A[M,K] is T, row-major B[K,N] is N, a vector A[K] is T.
 transpose_t ContractingIsMinor(const Shape& shape, int64_t contracting_dim) {
-  if (!shape.has_layout() || shape.dimensions().size() < 2) {
+  if (!shape.has_layout() || shape.dimensions().empty()) {
     return transpose_t::N;
   }
   return shape.layout().minor_to_major(0) == contracting_dim ? transpose_t::T
@@ -358,8 +358,10 @@ absl::StatusOr<DotShape> GetDotShape(const HloDotInstruction* dot) {
   DimensionVector rhs_nc = GetNonContractingDims(
       rhs.dimensions().size(), dnums.rhs_contracting_dimensions(),
       dnums.rhs_batch_dimensions());
-  if (lhs_nc.size() != 1 || rhs_nc.size() != 1) {
-    return absl::UnimplementedError("expected exactly one non-contracting dim");
+  // A vector operand has no non-contracting dim: a decode-step GEMV is
+  // dot(bf16[K], bf16[K,N]) -> bf16[N], which is M = 1.
+  if (lhs_nc.size() > 1 || rhs_nc.size() > 1) {
+    return absl::UnimplementedError("expected at most one non-contracting dim");
   }
 
   DotShape s;
@@ -367,8 +369,8 @@ absl::StatusOr<DotShape> GetDotShape(const HloDotInstruction* dot) {
   for (int64_t d : dnums.lhs_batch_dimensions()) s.b *= lhs.dimensions(d);
   s.lhs_contracting = dnums.lhs_contracting_dimensions(0);
   s.rhs_contracting = dnums.rhs_contracting_dimensions(0);
-  s.m = lhs.dimensions(lhs_nc[0]);
-  s.n = rhs.dimensions(rhs_nc[0]);
+  s.m = lhs_nc.empty() ? 1 : lhs.dimensions(lhs_nc[0]);
+  s.n = rhs_nc.empty() ? 1 : rhs.dimensions(rhs_nc[0]);
   s.k = lhs.dimensions(s.lhs_contracting);
   s.lhs_type = lhs.element_type();
   s.rhs_type = rhs.element_type();
@@ -552,6 +554,17 @@ class OrigamiDotCostModel::Impl {
     problem_t problem;
     problem.size = dim3_t(shape.m, shape.n, shape.k);
     problem.batch = std::max<int64_t>(shape.b, 1);
+    // Origami's compute_total_latency short-circuits a small batched problem
+    // to tiles covering it whole: anything smaller is priced infinite, so
+    // they are the only tiles left to offer. Measured 34-66% slower than a
+    // 32x32 tile on llama3's decode dots, where 256 workgroups beat 8. Folding
+    // the batch into M keeps the grid and traffic and sidesteps the check.
+    // Mirrors the predicate in origami/src/origami/gemm.cpp.
+    if (shape.m <= 256 && shape.n <= 256 && shape.k < 1024 &&
+        problem.batch > 1) {
+      problem.size.m = shape.m * problem.batch;
+      problem.batch = 1;
+    }
     // Traffic and coalescing follow what memory holds; a fused convert makes
     // these wider than the dot's own operand types.
     problem.a_transpose = shape.a_transpose;
@@ -568,8 +581,9 @@ class OrigamiDotCostModel::Impl {
     problem.a_mx_block_size = 0;
     problem.b_mx_block_size = 0;
     problem.num_cus = 0;
-    VLOG(2) << "Origami problem " << shape.m << "x" << shape.n << "x" << shape.k
-            << " batch " << problem.batch << ", memory "
+    VLOG(2) << "Origami problem " << problem.size.m << "x" << problem.size.n
+            << "x" << problem.size.k << " batch " << problem.batch
+            << ", memory "
             << primitive_util::LowercasePrimitiveTypeName(shape.lhs_mem_type)
             << "/"
             << primitive_util::LowercasePrimitiveTypeName(shape.rhs_mem_type)

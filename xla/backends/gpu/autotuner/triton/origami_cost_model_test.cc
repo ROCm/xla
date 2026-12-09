@@ -415,6 +415,47 @@ ENTRY e {
   EXPECT_GT(converted.at(configs[0]), native.at(configs[0]));
 }
 
+TEST_F(OrigamiDotCostModelTest, VectorOperandIsModelledAsM1) {
+  // Decode-step GEMV: the lhs has no non-contracting dim. Rejecting it fell
+  // back to the XLA model silently, which top=N then ranked badly.
+  constexpr absl::string_view kHlo = R"(
+HloModule m
+ENTRY e {
+  a = bf16[4096]{0} parameter(0)
+  b = bf16[4096,4096]{1,0} parameter(1)
+  ROOT d = bf16[4096]{0} dot(a, b),
+      lhs_contracting_dims={0}, rhs_contracting_dims={0}
+})";
+  const HloDotInstruction* dot = ParseDot(kHlo);
+  EXPECT_OK(IsSupportedByOrigami(dot, MI300X()));
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  std::vector<TritonGemmConfig> configs = {Config(16, 64, 128),
+                                           Config(32, 8, 256)};
+  TF_ASSERT_OK_AND_ASSIGN(auto estimates,
+                          model->EstimateRunTimes(dot, configs));
+  EXPECT_EQ(estimates.size(), 2);
+}
+
+TEST_F(OrigamiDotCostModelTest, SmallBatchedProblemKeepsPartialTiles) {
+  // Origami's short circuit would price every tile smaller than 128x256
+  // infinite here, leaving only the whole-problem tile to offer.
+  constexpr absl::string_view kHlo = R"(
+HloModule m
+ENTRY e {
+  a = bf16[8,128,256]{2,1,0} parameter(0)
+  b = bf16[8,256,256]{2,1,0} parameter(1)
+  ROOT d = bf16[8,128,256]{2,1,0} dot(a, b),
+      lhs_batch_dims={0}, rhs_batch_dims={0},
+      lhs_contracting_dims={2}, rhs_contracting_dims={1}
+})";
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  std::vector<TritonGemmConfig> configs = {Config(32, 32, 32),
+                                           Config(128, 256, 32)};
+  TF_ASSERT_OK_AND_ASSIGN(auto estimates,
+                          model->EstimateRunTimes(ParseDot(kHlo), configs));
+  EXPECT_EQ(estimates.size(), 2);
+}
+
 TEST_F(OrigamiDotCostModelTest, BatchedDotIsModelled) {
   constexpr absl::string_view kHlo = R"(
 HloModule m
