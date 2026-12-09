@@ -92,9 +92,10 @@ struct CostModelGemmTilingOptions {
   // Same cap for the top selection. Needed when the estimator cannot separate
   // configs that share a tile, or the whole budget goes to one tile's knobs.
   std::optional<int> top_max_same_mnk;
-  // Origami only: ablations against tritonBLAS's usage of the same model.
-  bool origami_pin_occupancy = false;
-  bool origami_no_tensile_params = false;
+  // Origami only: both match tritonBLAS's usage and are on by default; set to
+  // 0 to derive occupancy and to map num_warps onto a wave group.
+  bool origami_pin_occupancy = true;
+  bool origami_no_tensile_params = true;
   // If true, mixin configs must be faster than all configs in the base set.
   bool mixin_only_faster = false;
 

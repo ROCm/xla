@@ -168,11 +168,29 @@ TEST_F(OrigamiDotCostModelTest, NumWarpsReachesOrigamiThroughWaveGroup) {
       Config(128, 128, 64, /*stages=*/2, /*warps=*/4),
       Config(128, 128, 64, /*stages=*/2, /*warps=*/8)};
   TF_ASSERT_OK_AND_ASSIGN(
-      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+      auto estimates,
+      model->EstimateRunTimes(ParseDot(kBf16Gemm), configs,
+                              {/*pin_occupancy=*/true,
+                               /*no_tensile_params=*/false}));
   ASSERT_EQ(estimates.size(), 2);
   // Well clear of the 1ns rank offset, which separates any two distinct
   // inputs whether or not the model told them apart.
   EXPECT_GT(absl::AbsDuration(estimates.at(configs[0]) -
+                              estimates.at(configs[1])),
+            absl::Nanoseconds(10));
+}
+
+TEST_F(OrigamiDotCostModelTest, ByDefaultKnobsDoNotChangeTheEstimate) {
+  // The shipped configuration matches tritonBLAS: occupancy pinned, no wave
+  // group, so neither num_stages nor num_warps reaches the model.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  std::vector<TritonGemmConfig> configs = {
+      Config(128, 128, 64, /*stages=*/2, /*warps=*/4),
+      Config(128, 128, 64, /*stages=*/3, /*warps=*/8)};
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 2);
+  EXPECT_LT(absl::AbsDuration(estimates.at(configs[0]) -
                               estimates.at(configs[1])),
             absl::Nanoseconds(10));
 }
@@ -258,7 +276,10 @@ TEST_F(OrigamiDotCostModelTest, NumStagesReachesOrigamiThroughOccupancy) {
       Config(128, 128, 64, /*stages=*/2, /*warps=*/4),
       Config(128, 128, 64, /*stages=*/3, /*warps=*/4)};
   TF_ASSERT_OK_AND_ASSIGN(
-      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+      auto estimates,
+      model->EstimateRunTimes(ParseDot(kBf16Gemm), configs,
+                              {/*pin_occupancy=*/false,
+                               /*no_tensile_params=*/true}));
   ASSERT_EQ(estimates.size(), 2);
   EXPECT_LT(estimates.at(configs[0]), estimates.at(configs[1]));
 }

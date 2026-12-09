@@ -31,16 +31,15 @@ limitations under the License.
 
 namespace xla::gpu {
 
-// Ablations against tritonBLAS's usage, which reports much better prediction
-// quality. Both default to our behaviour; set them to match theirs.
 struct OrigamiEstimateOptions {
-  // tritonBLAS fixes occupancy at 1 rather than deriving it. Occupancy scales
-  // L_compute, so deriving it reshapes the ranking along an axis they hold
-  // constant.
-  bool pin_occupancy = false;
-  // tritonBLAS leaves tensile params unset, so has_tensile_params() is false
-  // and num_warps never reaches the model.
-  bool no_tensile_params = false;
+  // Occupancy scales L_compute, so deriving it from LDS and registers reorders
+  // tiles along an axis tritonBLAS holds constant.
+  bool pin_occupancy = true;
+  // Leaving tensile params unset keeps has_tensile_params() false, so
+  // num_warps never reaches the model. Mapping it to a wave group measured
+  // worse: Origami ranks tiles well and knobs not at all, and the wave group
+  // only split one tile into several entries competing for the same budget.
+  bool no_tensile_params = true;
 };
 
 // Analytic GEMM cost model backed by AMD's Origami, for pre-selecting Triton
