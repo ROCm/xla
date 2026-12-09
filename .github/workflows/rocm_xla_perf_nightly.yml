@@ -30,6 +30,8 @@ on:
       - '.github/workflows/rocm_xla_perf_nightly.yml'
       # So that edits to the perf_tools dir themselves get exercised.
       - 'perf_tools/**'
+      # Shared with rocm_xla_ci_nightly.yml; it decides the matrix below.
+      - 'build_tools/rocm/compute_nightly_matrix.py'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -86,13 +88,31 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Benchmarking openxla/xla @ ${sha:0:6} ($sha)"
 
-      # The stacks to benchmark, defined here rather than inline under
+      - name: Check out the matrix script
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: build_tools/rocm/compute_nightly_matrix.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # The stacks to benchmark, resolved here rather than inline under
       # `strategy.matrix` so that one definition serves both readers of it.
       # publish-perf-metrics needs the whole matrix to record it in run.json,
       # and a matrix job cannot supply that: each job sees only its own entry,
       # and matrix jobs overwrite each other's outputs. Hard-coding the list a
       # second time in the publish job is exactly the copy that would drift,
       # so both read it from here instead.
+      #
+      # Nothing is pinned: the list below is release lines, and
+      # compute_nightly_matrix.py turns each into whatever tarball is newest
+      # on it, so a new LTS patch or a freshly published RC is benchmarked
+      # without editing this file. Rows are labelled by line, so a line's
+      # history stays one series across those bumps.
+      #
+      # Which lines to benchmark is this file's decision, as the set tested by
+      # rocm_xla_ci_nightly.yml is deliberately a different one (its BB-RBE leg
+      # would just re-measure 10.2 here, and its separate nightly and RC legs
+      # are one benchmark row); the two share only the version lookup.
       - name: Build the benchmark matrix
         id: matrix
         shell: bash
@@ -101,35 +121,35 @@ jobs:
           python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
 
+          sys.path.append("build_tools/rocm")
+          import compute_nightly_matrix as cnm
+
           # One pool for every mode: the stacks are only comparable when the
           # same hardware measured them.
           RUNNER = "amd-do-linux-xla-gpu-gfx950-dpx-4"
 
-          modes = [
-              {
-                  "name": "therock_lts_release_7.14.1",
-                  "release": "7.14.1",
-                  "distro_url": "https://repo.amd.com/rocm/tarball-multi-arch/therock-dist-linux-multiarch-7.14.1.tar.gz",
-                  "distro_hash": "no_hash",
-                  "runner": RUNNER,
-              },
-              {
-                  "name": "therock_release_10.1",
-                  "release": "10.1.0",
-                  "distro_url": "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.1.0.tar.gz",
-                  "distro_hash": "a95c72f0052168f2262365dff71c2259331721ad0a65da7957dc7d96ccb77021",
-                  "runner": RUNNER,
-              },
-              {
-                  "name": "therock_release_10.2",
-                  "release": "10.2.0",
-                  "distro_url": "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz",
-                  "distro_hash": "6ac0b54de1a410b9727c37607c4c2cb6b4795c3db0a9b01393bccc8d8d01e87b",
-                  "runner": RUNNER,
-              },
+          # Every line this dashboard tracks, so the whole matrix is whatever
+          # is newest on each: a 7.14.2, a second 10.3 RC or that morning's
+          # 10.4 nightly is picked up with no edit here. The two shipped lines
+          # resolve to their released build and so sit still in practice, while
+          # 10.4 - which has no RC cut yet - is measured off the nightly stream
+          # and promotes itself to the RC and then to the release as those
+          # appear, all without the series breaking.
+          #
+          # Rows are named after the line rather than the build, so that a
+          # line's published history stays one series across those bumps;
+          # `release` records which version actually got measured. A line with
+          # nothing published yet simply drops out.
+          LINES = [
+              ("therock_lts_release_{line}", "7.14"),
+              ("therock_release_{line}", "10.1"),
+              ("therock_release_{line}", "10.2"),
+              ("therock_release_{line}", "10.3"),
+              ("therock_release_{line}", "10.4"),
           ]
-          for m in modes:
-              print(f"{m['name']:21s} {m['release']:12s} {m['distro_hash']}", file=sys.stderr)
+          modes = [row for row in (cnm.resolved_row(name, line, runner=RUNNER)
+                                   for name, line in LINES)
+                   if row is not None]
           # One line: a GITHUB_OUTPUT value cannot span lines without a
           # heredoc delimiter, and this is read back with fromJSON().
           print("modes=" + json.dumps(modes, separators=(",", ":")))
@@ -164,7 +184,7 @@ jobs:
       fail-fast: false
       matrix:
         # The entries are built by rocm-config's "Build the benchmark matrix"
-        # step; that is where a stack is added, removed or re-pinned.
+        # step, out of build_tools/rocm/compute_nightly_matrix.py.
         mode: ${{ fromJSON(needs.rocm-config.outputs.modes) }}
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
