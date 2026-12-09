@@ -14,22 +14,16 @@
 # limitations under the License.
 # ==============================================================================
 #
-# Find new comments starting with `@claude <instructions>` on ANY issue in
-# CI_REPO - not just the per-failure issues the nightly monitor creates -
-# and queue each one that qualifies. Authorization (who is allowed to
-# trigger this at all) is the caller's job, not this script's: see
-# rocm_infra_agent.yml's author_association check in the workflow `if:`.
+# Check the one new comment an `issue_comment: created` event told us about
+# - on ANY issue in CI_REPO, not just the per-failure issues the nightly
+# monitor creates - and queue it if it starts with `@claude <instructions>`
+# and qualifies. Authorization (who is allowed to trigger this at all) is
+# the caller's job, not this script's: see rocm_infra_agent.yml's
+# author_association check in the workflow `if:`.
 #
-# Two modes:
-#   - Single comment (`collect_claude_mention_targets.sh --comment
-#     <issue_number> <comment_id> <comment_body> <commenter_login>`): checks
-#     only the one comment an `issue_comment: created` event already told us
-#     about - no need to page through anything else. Used by the
-#     event-triggered run for an immediate response.
-#   - Full scan (`collect_claude_mention_targets.sh`): checks every open
-#     issue's comments. Used by the scheduled run, which is the fallback
-#     that catches anything the event-triggered path missed (a run that
-#     failed to dispatch, GitHub Actions degraded, etc).
+# Usage:
+#   collect_claude_mention_targets.sh <issue_number> <comment_id> \
+#       <comment_body> <commenter_login>
 #
 # A comment qualifies if, and only if:
 #   - its body starts with `@claude` (case-insensitive), AND
@@ -100,8 +94,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Checks one comment against every qualifying rule above and, if it
 # qualifies, prints its JSON target object on stdout (nothing otherwise).
-# Shared by both modes so the qualifying logic only ever lives in one
-# place. ISSUE_BODY/ISSUE_HAS_LABEL describe the issue itself (the
+# ISSUE_BODY/ISSUE_HAS_LABEL describe the issue itself (the
 # signature and "Failing job:" line, if any, live in the body, not in any
 # comment, and never in the title - see the classification comment below).
 # ALL_COMMENTS_TEXT is every existing comment's body on the issue,
@@ -211,8 +204,8 @@ process_comment() {
     fi
 
     # The job's log may have aged out of GitHub's retention window by the
-    # time someone adds `@claude` - don't fail the whole scan over one
-    # expired log, just skip this one with a diagnostic. A command used
+    # time someone adds `@claude` - don't fail the run over an expired
+    # log, just skip this comment with a diagnostic. A command used
     # directly as an `if` condition is exempt from `set -e`, so this
     # doesn't need any extra guarding.
     local HEAD_REPOSITORY HEAD_SHA CHECKOUT_INFO
@@ -248,53 +241,22 @@ process_comment() {
 
 TARGETS="[]"
 
-if [ "${1:-}" = "--comment" ]; then
-    if [ $# -ne 5 ]; then
-        echo "Usage: $0 --comment <issue_number> <comment_id> <comment_body> <commenter_login>" >&2
-        exit 1
-    fi
-    ISSUE_NUMBER="$2"
-    COMMENT_ID="$3"
-    COMMENT_BODY="$4"
-    COMMENTER_LOGIN="$5"
-
-    ISSUE_JSON=$(gh issue view "$ISSUE_NUMBER" --repo "$CI_REPO" --json body,labels)
-    ISSUE_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body')
-    ISSUE_HAS_LABEL=$(printf '%s' "$ISSUE_JSON" | jq --arg l "$LABEL" '[.labels[].name] | any(. == $l)')
-    ALL_COMMENTS_TEXT=$(gh api --paginate "/repos/${CI_REPO}/issues/${ISSUE_NUMBER}/comments" | jq -r '[.[].body] | join("\n")')
-    TARGET=$(process_comment "$ISSUE_NUMBER" "$COMMENT_ID" "$COMMENT_BODY" "$ISSUE_BODY" "$ISSUE_HAS_LABEL" "$ALL_COMMENTS_TEXT" "$COMMENTER_LOGIN")
-    if [ -n "$TARGET" ]; then
-        TARGETS=$(printf '%s' "$TARGETS" | jq -c --argjson t "$TARGET" '. + [$t]')
-    fi
-elif [ $# -eq 0 ]; then
-    # No `--label` filter: a qualifying comment can now be on any open
-    # issue, not just the nightly monitor's own rocm-infra-error ones.
-    OPEN_ISSUES=$(gh issue list --repo "$CI_REPO" --state open --limit 1000 \
-        --json number,body,labels)
-
-    mapfile -t ISSUE_NUMBERS < <(printf '%s' "$OPEN_ISSUES" | jq -r '.[].number')
-
-    for ISSUE_NUMBER in "${ISSUE_NUMBERS[@]}"; do
-        ISSUE_BODY=$(printf '%s' "$OPEN_ISSUES" | jq -r --argjson n "$ISSUE_NUMBER" '.[] | select(.number == $n) | .body')
-        ISSUE_HAS_LABEL=$(printf '%s' "$OPEN_ISSUES" | jq --arg l "$LABEL" --argjson n "$ISSUE_NUMBER" \
-            '[.[] | select(.number == $n) | .labels[].name] | any(. == $l)')
-
-        COMMENTS=$(gh api --paginate "/repos/${CI_REPO}/issues/${ISSUE_NUMBER}/comments")
-        ALL_COMMENTS_TEXT=$(printf '%s' "$COMMENTS" | jq -r '[.[].body] | join("\n")')
-        mapfile -t COMMENT_IDS < <(printf '%s' "$COMMENTS" | jq -r '.[].id')
-
-        for COMMENT_ID in "${COMMENT_IDS[@]}"; do
-            COMMENT_BODY=$(printf '%s' "$COMMENTS" | jq -r --argjson id "$COMMENT_ID" '.[] | select(.id == $id) | .body')
-            COMMENTER_LOGIN=$(printf '%s' "$COMMENTS" | jq -r --argjson id "$COMMENT_ID" '.[] | select(.id == $id) | .user.login')
-            TARGET=$(process_comment "$ISSUE_NUMBER" "$COMMENT_ID" "$COMMENT_BODY" "$ISSUE_BODY" "$ISSUE_HAS_LABEL" "$ALL_COMMENTS_TEXT" "$COMMENTER_LOGIN")
-            if [ -n "$TARGET" ]; then
-                TARGETS=$(printf '%s' "$TARGETS" | jq -c --argjson t "$TARGET" '. + [$t]')
-            fi
-        done
-    done
-else
-    echo "Usage: $0 [--comment <issue_number> <comment_id> <comment_body> <commenter_login>]" >&2
+if [ $# -ne 4 ]; then
+    echo "Usage: $0 <issue_number> <comment_id> <comment_body> <commenter_login>" >&2
     exit 1
+fi
+ISSUE_NUMBER="$1"
+COMMENT_ID="$2"
+COMMENT_BODY="$3"
+COMMENTER_LOGIN="$4"
+
+ISSUE_JSON=$(gh issue view "$ISSUE_NUMBER" --repo "$CI_REPO" --json body,labels)
+ISSUE_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body')
+ISSUE_HAS_LABEL=$(printf '%s' "$ISSUE_JSON" | jq --arg l "$LABEL" '[.labels[].name] | any(. == $l)')
+ALL_COMMENTS_TEXT=$(gh api --paginate "/repos/${CI_REPO}/issues/${ISSUE_NUMBER}/comments" | jq -r '[.[].body] | join("\n")')
+TARGET=$(process_comment "$ISSUE_NUMBER" "$COMMENT_ID" "$COMMENT_BODY" "$ISSUE_BODY" "$ISSUE_HAS_LABEL" "$ALL_COMMENTS_TEXT" "$COMMENTER_LOGIN")
+if [ -n "$TARGET" ]; then
+    TARGETS=$(printf '%s' "$TARGETS" | jq -c --argjson t "$TARGET" '. + [$t]')
 fi
 
 printf '%s\n' "$TARGETS"
