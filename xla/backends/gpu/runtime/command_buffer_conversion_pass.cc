@@ -178,6 +178,10 @@ CommandBufferConfig GetCommandBufferConfig(
   }
   if (device_info.gpu_compute_capability().IsRocm()) {
     erase(kRequireConditionals);  // on-device control flow
+    // The DNN graphs of a ROCm device are hipDNN's, which cannot be recorded
+    // into a command buffer.
+    static constexpr auto kDnnGraphs = {DebugOptions::CUDNN};
+    erase(kDnnGraphs);
   }
 
   return config;

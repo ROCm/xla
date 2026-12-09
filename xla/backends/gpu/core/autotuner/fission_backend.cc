@@ -346,8 +346,19 @@ bool FissionBackend::IsSupported(const HloInstruction& instr) {
     // swizzled, so its computation is not a plain kScaledDot to rewrite.
     return !IsCudnnFusion(instr);
   }
-  // cuDNN fission only rewrites scaled dots.
-  return codegen_backend_->backend() != autotuner::Backend::CUDNN;
+  if (codegen_backend_->backend() == autotuner::Backend::CUDNN) {
+    // cuDNN fission only rewrites scaled dots. On ROCm devices, where hipDNN
+    // runs the cuDNN fusions, it also takes the convolution out of a fusion
+    // that has more than the convolution, for hipDNN to run it alone.
+    if (!target_config().device_description.gpu_compute_capability().IsRocm() ||
+        !IsCudnnFusion(instr)) {
+      return false;
+    }
+    const HloInstruction* conv = hlo_query::GetFirstInstructionWithOpcode(
+        *instr.fused_instructions_computation(), HloOpcode::kConvolution);
+    return conv != nullptr && conv != instr.fused_expression_root();
+  }
+  return true;
 }
 
 absl::StatusOr<std::unique_ptr<HloModule>>

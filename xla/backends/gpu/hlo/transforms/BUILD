@@ -2,6 +2,13 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:lit.bzl", "enforce_glob", "lit_test_suite")
 load("//xla:xla.default.bzl", "xla_cc_test")
 load(
+    "//xla/stream_executor/gpu:cudnn_frontend.bzl",
+    "CUDNN_FRONTEND_DEPS",
+    "HIPDNN_FRONTEND_DEPS",
+    "cudnn_frontend_cc_library",
+    "cudnn_frontend_xla_test",
+)
+load(
     "//xla/tests:build_defs.bzl",
     "AMD_GPU_ANY_BACKEND",
     "GPU_DEFAULT_BACKENDS",
@@ -701,6 +708,7 @@ cc_library(
         "//xla/hlo/ir:hlo",
         "//xla/hlo/pass:hlo_pass",
         "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:hipdnn_support_utils",
         "//xla/stream_executor:device_description",
         "//xla/stream_executor:dnn",
         "//xla/stream_executor/cuda:cuda_compute_capability",
@@ -767,10 +775,13 @@ xla_cc_test(
         "//xla/service:shape_inference",
         "//xla/stream_executor:device_description",
         "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
         "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/strings:string_view",
@@ -1161,13 +1172,18 @@ xla_cc_test(
 )
 
 # Tested via //third_party/tensorflow/compiler/xla/backends/gpu/codegen:cudnn_test
-cc_library(
+cudnn_frontend_cc_library(
     name = "cudnn_fusion_compiler",
     srcs = ["cudnn_fusion_compiler.cc"],
     hdrs = ["cudnn_fusion_compiler.h"],
-    tags = [
-        "cuda-only",
-        "gpu",
+    cudnn_deps = CUDNN_FRONTEND_DEPS + [
+        "//xla/stream_executor/cuda:cudnn_plugin",
+    ],
+    cudnn_frontend_deps = [
+        "//xla/stream_executor/gpu:cudnn_graph",
+    ],
+    hipdnn_deps = HIPDNN_FRONTEND_DEPS + [
+        "//xla/stream_executor/rocm:hipdnn_plugin",
     ],
     deps = [
         ":block_scaling_rewriter",
@@ -1191,6 +1207,7 @@ cc_library(
         "//xla/service:matmul_indexing_utils",
         "//xla/service/gpu:backend_configs_cc",
         "//xla/service/gpu:cudnn_support_utils",
+        "//xla/service/gpu:hipdnn_support_utils",
         "//xla/service/gpu:ir_emission_utils",
         "//xla/service/gpu:stream_executor_util",
         "//xla/stream_executor:device_description",
@@ -1198,7 +1215,6 @@ cc_library(
         "//xla/stream_executor:engine_options",
         "//xla/stream_executor:stream_executor_h",
         "//xla/stream_executor/cuda:cudnn_frontend_helpers",
-        "//xla/stream_executor/cuda:cudnn_plugin",
         "//xla/tsl/platform:errors",
         "//xla/tsl/protobuf:dnn_proto_cc",
         "@com_google_absl//absl/algorithm:container",
@@ -1212,13 +1228,11 @@ cc_library(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
-        "@cudnn_frontend_archive//:cudnn_frontend",
-        "@local_config_cuda//cuda:cudnn_header",
         "@tsl//tsl/platform:tensor_float_32_utils",
     ],
 )
 
-xla_test(
+cudnn_frontend_xla_test(
     name = "cudnn_fusion_compiler_test",
     srcs = ["cudnn_fusion_compiler_test.cc"],
     backends = [
@@ -1226,13 +1240,29 @@ xla_test(
         "h100",
         "b200",
     ],
-    tags = [
-        "cuda-only",
-        "no_mac",
+    cudnn_frontend_deps = [
+        ":cudnn_fusion_compiler",
+        "//xla/backends/gpu/tests:dnn_graph_test_util",
     ],
+    # hipDNN: the convolutions that hipDNN runs, alone and with the ReLU that
+    # it fuses, and what does not depend on the DNN library. hipDNN has no
+    # engine for the other graphs of this test: a constant as an operand, a
+    # multiplication, a reduction, and f64 or int8 convolutions.
+    hipdnn_tests = [
+        "*CudnnFusionCompilerConstTest.MaximumWithZeroLowersToReluFwd/f16",
+        "*CudnnFusionCompilerConstTest.MaximumWithZeroLowersToReluFwd/bf16",
+        "*CudnnFusionCompilerConstTest.MaximumWithZeroLowersToReluFwd/f32",
+        "*CudnnFusionCompilerWgradTest.*/f16",
+        "*CudnnFusionCompilerWgradTest.*/bf16",
+        "*CudnnFusionCompilerWgradTest.*/f32",
+        "CudnnFusionCompilerConstTest.GetAvailablePlanCountFrom0DConvolutionFusion",
+        "CudnnFusionCompilerConstTest.GetAvailablePlanCountRejectsNonAmaxReduce",
+        "CudnnFusionCompilerConstTest.GetAvailablePlanIdsKeepsMultiplePrecompiledPlansWhenFlagDisabled",
+        "CudnnFusionCompilerConstTest.ReusesGraphsFromCache",
+    ],
+    tags = ["no_mac"],
     deps = [
         ":compiled_cudnn_graph_cache",
-        ":cudnn_fusion_compiler",
         "//xla:comparison_util",
         "//xla:xla_data_proto_cc",
         "//xla:xla_proto_cc",
@@ -1246,7 +1276,6 @@ xla_test(
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
-        "@cudnn_frontend_archive//:cudnn_frontend",
     ],
 )
 
@@ -1443,13 +1472,20 @@ xla_cc_test(
 )
 
 # TODO(b/358278858): Currently lacking test coverage.
-cc_library(
+cudnn_frontend_cc_library(
     name = "cudnn_custom_call_compiler",
     srcs = ["cudnn_custom_call_compiler.cc"],
     hdrs = ["cudnn_custom_call_compiler.h"],
-    tags = [
-        "cuda-only",
-        "gpu",
+    cudnn_deps = [
+        "//xla/stream_executor/cuda:cudnn_plugin",
+    ],
+    cudnn_frontend_deps = [
+        "//xla/stream_executor/cuda:cudnn_sdpa_score_mod",
+        "//xla/stream_executor/gpu:cudnn_graph",
+        "//xla/stream_executor/gpu:cudnn_graph_builders",
+    ],
+    hipdnn_deps = [
+        "//xla/stream_executor/rocm:hipdnn_plugin",
     ],
     deps = [
         ":block_scaling_rewriter",
@@ -1468,9 +1504,6 @@ cc_library(
         "//xla/stream_executor:device_description",
         "//xla/stream_executor:dnn",
         "//xla/stream_executor:stream_executor_h",
-        "//xla/stream_executor/cuda:cudnn_frontend_helpers",
-        "//xla/stream_executor/cuda:cudnn_plugin",
-        "//xla/stream_executor/cuda:cudnn_sdpa_score_mod",
         "//xla/tsl/protobuf:dnn_proto_cc",
         "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -2483,6 +2516,7 @@ cc_library(
         "//xla/service:matmul_indexing_utils",
         "//xla/service:memory_annotations_hdr",
         "//xla/service/gpu:cublas_cudnn",
+        "//xla/service/gpu:hipdnn_support_utils",
         "//xla/service/gpu:ir_emission_utils",
         "//xla/service/gpu:matmul_utils",
         "//xla/service/gpu:stream_executor_util",

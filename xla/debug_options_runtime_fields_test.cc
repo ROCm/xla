@@ -47,6 +47,10 @@ TEST(DebugOptionsRuntimeFieldsTest, OmitsCompileOnlyAndDiagnosticsFields) {
   EXPECT_FALSE(IsRuntimeDebugOptionsField(
       DebugOptions::
           kXlaGpuExperimentalEnableDynamicSliceExtendedOffsetsFieldNumber));
+  // Decides which DNN library the compiler hands convolutions to. The
+  // executable carries the outcome: the graphs that were compiled.
+  EXPECT_FALSE(
+      IsRuntimeDebugOptionsField(DebugOptions::kXlaGpuEnableHipdnnFieldNumber));
   // Read after compilation, but only changes which dump files are written.
   EXPECT_FALSE(
       IsRuntimeDebugOptionsField(DebugOptions::kXlaDumpHloAsTextFieldNumber));

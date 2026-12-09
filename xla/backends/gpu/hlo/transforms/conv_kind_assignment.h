@@ -31,6 +31,11 @@ namespace gpu {
 
 // Assign the conv kind for each conv and transform the conv accordingly if
 // needed.
+//
+// A convolution with a kind is one for the graph API of the DNN library of the
+// device: cuDNN on CUDA devices, hipDNN on ROCm devices. On ROCm devices this
+// pass is run only if hipDNN is used, and assigns a kind to the convolutions
+// that hipDNN supports.
 
 class ConvKindAssignment : public HloModulePass {
  public:

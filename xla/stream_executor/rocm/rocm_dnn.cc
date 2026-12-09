@@ -446,6 +446,8 @@ class MIOpenAccess {
 
 MIOpenSupport::MIOpenSupport(StreamExecutor* parent) : parent_(parent) {}
 
+MIOpenSupport::~MIOpenSupport() = default;
+
 absl::Status MIOpenSupport::Init() {
   std::unique_ptr<ActivateContext> context = parent_->Activate();
   miopenHandle_t miopen_handle = nullptr;

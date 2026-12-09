@@ -47,6 +47,7 @@ limitations under the License.
 #include "xla/primitive_util.h"
 #include "xla/service/computation_layout.h"
 #include "xla/service/gpu/cublas_cudnn.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
 #include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu/matmul_utils.h"
 #include "xla/service/gpu/stream_executor_util.h"
@@ -613,7 +614,7 @@ absl::Status GpuLayoutAssignment::AddBackendConstraints(
 
     const DebugOptions& debug_options =
         instruction->GetModule()->config().debug_options();
-    if (debug_options.xla_gpu_experimental_enable_conv_fusion() &&
+    if (IsConvFusionEnabled(debug_options, gpu_version_) &&
         HloPredicateIsOp<HloOpcode::kConvolution>(instruction)) {
       ABSL_RETURN_IF_ERROR(AddBackendConstraintsToConvolution(
           Cast<HloConvolutionInstruction>(instruction), constraints));

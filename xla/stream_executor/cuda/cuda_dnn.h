@@ -19,7 +19,6 @@ limitations under the License.
 #ifndef XLA_STREAM_EXECUTOR_CUDA_CUDA_DNN_H_
 #define XLA_STREAM_EXECUTOR_CUDA_CUDA_DNN_H_
 
-#include <Eigen/Core>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -32,10 +31,12 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "third_party/cudnn_frontend/include/cudnn_frontend.h"
+#include <Eigen/Core>
 #include "xla/stream_executor/cuda/cudnn_sdpa_score_mod.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/dnn.h"
 #include "xla/stream_executor/engine_options.h"
+#include "xla/stream_executor/gpu/cudnn_graph.h"
 #include "xla/stream_executor/scratch_allocator.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/stream_executor/stream_executor.h"
@@ -53,61 +54,6 @@ using BatchDescriptorSlice = absl::Span<const dnn::BatchDescriptor>;
 
 template <typename T>
 using DeviceAddressSlice = absl::Span<const DeviceAddress<T>* const>;
-
-class CudnnGraph : public dnn::DnnGraph {
- public:
-  explicit CudnnGraph(cudnn_frontend::graph::Graph&& graph)
-      : graph_(std::move(graph)) {}
-  // Prepares a graph and checks whether it is generally supported.
-  absl::Status Prepare(dnn::DnnSupport*,
-                       const DeviceDescription& gpu_device_info,
-                       const EngineOptions&) override;
-  // Builds single plan of the graph with given ID.
-  absl::Status Build(dnn::DnnSupport*, const DeviceDescription& gpu_device_info,
-                     std::optional<int64_t> plan_id) override;
-  // Builds all the plans
-  absl::Status Execute(Stream& stream, absl::Span<DeviceAddressBase> operands,
-                       int64_t local_device_ordinal) const override;
-  const cudnn_frontend::graph::Graph& Graph() const { return graph_; }
-  void InitDropoutState(int64_t local_device_count, int64_t seed,
-                        int64_t increment) override {
-    dropout_rng_seed_ = seed;
-    current_dropout_rng_offset_ = std::vector<int64_t>(local_device_count, 0);
-    dropout_rng_offset_increment_ = increment;
-  }
-  void UpdateDropoutState(int64_t local_device_ordinal) const {
-    current_dropout_rng_offset_[local_device_ordinal] +=
-        dropout_rng_offset_increment_;
-  }
-  absl::StatusOr<bool> SupportsExplicitCommandBufferConstruction()
-      const override;
-  absl::Status PopulateOrUpdateRawCommandBuffer(
-      Stream&, absl::Span<DeviceAddressBase> operands, RawCommandBufferHandle,
-      bool do_update) override;
-
- private:
-  cudnn_frontend::graph::Graph graph_;
-  // Set by Prepare() from EngineOptions::force_tensor_ir, and consulted by
-  // Build() (which isn't itself passed EngineOptions) to decide whether the
-  // TensorIR-specific context-deactivation workaround applies. See the
-  // comment on that workaround in Prepare()'s device branch.
-  bool force_tensor_ir_ = false;
-  int64_t dropout_rng_seed_;
-  mutable std::vector<int64_t> current_dropout_rng_offset_;
-  int64_t dropout_rng_offset_increment_ = 0;
-  using VariantPack = std::unordered_map<int64_t, void*>;
-  VariantPack PackOperands(
-      absl::Span<DeviceAddressBase> operands, DeviceAddressBase& workspace,
-      std::optional<int64_t> local_device_ordinal = std::nullopt) const;
-};
-
-// Minimum cuDNN runtime for deviceless cuDNN graph compilation.
-inline constexpr SemanticVersion kMinDevicelessCudnnVersion{9, 15, 0};
-
-// Returns whether the loaded cuDNN runtime is at least
-// kMinDevicelessCudnnVersion. CudnnGraph::Prepare refuses deviceless
-// preparation on older runtimes.
-bool SupportsDevicelessCudnnCompilation();
 
 // cudnn-library based DNN support. For details on overridden interface
 // functions, see dnn.h.
@@ -699,65 +645,6 @@ class CudnnSupport : public dnn::DnnSupport {
   CudnnSupport(const CudnnSupport&) = delete;
   void operator=(const CudnnSupport&) = delete;
 };
-
-absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionOperationGraph(
-    dnn::DnnSupport* dnn_support, const DeviceDescription& gpu_device_info,
-    const dnn::MatmulTensorDescriptor& q_descriptor,
-    const dnn::MatmulTensorDescriptor& k_descriptor,
-    const dnn::MatmulTensorDescriptor& v_descriptor,
-    const dnn::TensorDescriptor& o_descriptor,
-    std::optional<dnn::TensorDescriptor> bias_descriptor,
-    std::optional<dnn::TensorDescriptor> stats_descriptor,
-    std::optional<dnn::TensorDescriptor> page_table_k_descriptor,
-    std::optional<dnn::TensorDescriptor> page_table_v_descriptor, double scale,
-    bool use_dropout, std::optional<double> dropout_rate,
-    dnn::FMHAMaskKind mask_type, int sliding_window_length,
-    int max_seg_per_batch, ScoreModFunc* score_mod);
-
-absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionF8OperationGraph(
-    dnn::DnnSupport* dnn_support, const DeviceDescription& gpu_device_info,
-    const dnn::MatmulTensorDescriptor& q_descriptor,
-    const dnn::MatmulTensorDescriptor& k_descriptor,
-    const dnn::MatmulTensorDescriptor& v_descriptor,
-    const dnn::TensorDescriptor& o_descriptor,
-    const std::optional<dnn::TensorDescriptor>& stats_descriptor, double scale,
-    dnn::FMHAMaskKind mask_type);
-
-absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionBackwardOperationGraph(
-    dnn::DnnSupport* dnn_support, const DeviceDescription& gpu_device_info,
-    const dnn::MatmulTensorDescriptor& q_desc,
-    const dnn::MatmulTensorDescriptor& k_desc,
-    const dnn::MatmulTensorDescriptor& p_desc,
-    const dnn::MatmulTensorDescriptor& v_desc,
-    const dnn::MatmulTensorDescriptor& do_desc,
-    const dnn::TensorDescriptor& dq_desc, const dnn::TensorDescriptor& dk_desc,
-    const dnn::TensorDescriptor& dv_desc,
-    const std::optional<dnn::TensorDescriptor> bias_descriptor,
-    const std::optional<dnn::TensorDescriptor> dbias_descriptor,
-    std::optional<double> dropout_rate, std::optional<int64_t> seed,
-    double scale, bool use_dropout, bool use_bias,
-    const dnn::FMHAMaskKind mask_type, bool force_deterministic,
-    const int sliding_window_length, const int max_seg_per_batch,
-    ScoreModFunc* score_mod);
-
-absl::StatusOr<CudnnGraph> GetCudnnFlashAttentionBackwardF8OperationGraph(
-    dnn::DnnSupport* dnn_support, const DeviceDescription& gpu_device_info,
-    const dnn::MatmulTensorDescriptor& q_desc,
-    const dnn::MatmulTensorDescriptor& k_desc,
-    const dnn::MatmulTensorDescriptor& p_desc,
-    const dnn::MatmulTensorDescriptor& v_desc,
-    const dnn::MatmulTensorDescriptor& do_desc,
-    const dnn::TensorDescriptor& dq_desc, const dnn::TensorDescriptor& dk_desc,
-    const dnn::TensorDescriptor& dv_desc, double scale,
-    dnn::FMHAMaskKind mask_type);
-
-absl::StatusOr<CudnnGraph> GetCudnnBlockScaledDotOperationGraph(
-    dnn::DnnSupport* dnn_support, const DeviceDescription& gpu_device_info,
-    const dnn::TensorDescriptor& lhs_data,
-    const dnn::TensorDescriptor& lhs_scale,
-    const dnn::TensorDescriptor& rhs_data,
-    const dnn::TensorDescriptor& rhs_scale, dnn::DataType result_type,
-    int block_size, bool has_global_scale);
 
 }  // namespace gpu
 }  // namespace stream_executor

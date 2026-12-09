@@ -275,5 +275,89 @@ TEST_F(GpuPipelineAlgebraicSimplifierTest,
   }
 }
 
+TEST_F(GpuPipelineAlgebraicSimplifierTest,
+       KeepsPaddingOutOfConvolutionsWithHipDnn) {
+  // The convolutions that hipDNN runs stay convolutions until they are fused,
+  // with their padding legalized: a pad must not be folded into one then.
+  // Without hipDNN the convolutions of a ROCm device are custom calls by the
+  // time that matters, and the options are what they are without the flag.
+  constexpr absl::string_view kHloText = R"hlo(
+    HloModule pad_conv
+
+    ENTRY main {
+      x = f32[1,4,8,8] parameter(0)
+      w = f32[3,3,4,6] parameter(1)
+      zero = f32[] constant(0)
+      padded = f32[1,4,10,10] pad(x, zero), padding=0_0x0_0x1_1x1_1
+      ROOT conv = f32[1,6,8,8] convolution(padded, w), window={size=3x3}, dim_labels=bf01_01io->bf01
+    })hlo";
+  struct Case {
+    se::DeviceDescription device;
+    bool enable_hipdnn;
+    bool expect_folded;
+  };
+  const Case cases[] = {
+      {TestGpuDeviceInfo::AMDMI350DeviceInfo(), false, true},
+      {TestGpuDeviceInfo::AMDMI350DeviceInfo(), true, false},
+      // The flag has no effect on other devices.
+      {TestGpuDeviceInfo::RTXA6000DeviceInfo(), false, true},
+      {TestGpuDeviceInfo::RTXA6000DeviceInfo(), true, true},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.device.name());
+    SCOPED_TRACE(test_case.enable_hipdnn);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                         ParseAndReturnVerifiedModule(kHloText));
+    DebugOptions debug_options = GetDebugOptionsForTest();
+    debug_options.set_xla_gpu_enable_hipdnn(test_case.enable_hipdnn);
+    AlgebraicSimplifier simplifier(GetAlgebraicSimplifierOptions(
+        AlgebraicSimplifierMode::kLayoutInsensitive, debug_options,
+        test_case.device.gpu_compute_capability()));
+    EXPECT_THAT(simplifier.Run(module.get()),
+                IsOkAndHolds(test_case.expect_folded));
+    const HloInstruction* root =
+        module->entry_computation()->root_instruction();
+    if (test_case.expect_folded) {
+      EXPECT_THAT(root,
+                  GmockMatch(m::Convolution(m::Parameter(0), m::Parameter(1))));
+    } else {
+      EXPECT_THAT(root, GmockMatch(m::Convolution(m::Pad(), m::Parameter(1))));
+    }
+  }
+}
+
+TEST_F(GpuPipelineAlgebraicSimplifierTest,
+       OptionsOfADeviceAreTheOnesOfItsPlatformWithoutHipDnn) {
+  DebugOptions debug_options = GetDebugOptionsForTest();
+  for (bool conv_fusion : {false, true}) {
+    debug_options.set_xla_gpu_experimental_enable_conv_fusion(conv_fusion);
+    for (AlgebraicSimplifierMode mode :
+         {AlgebraicSimplifierMode::kLayoutInsensitive,
+          AlgebraicSimplifierMode::kPostFusionSimplification,
+          AlgebraicSimplifierMode::kLayoutNormalization,
+          AlgebraicSimplifierMode::kPostLayoutAssignment,
+          AlgebraicSimplifierMode::kAfterSimplifyFPConversions,
+          AlgebraicSimplifierMode::kGpuConvoluationCanonicalization}) {
+      for (const se::DeviceDescription& device :
+           {TestGpuDeviceInfo::AMDMI350DeviceInfo(),
+            TestGpuDeviceInfo::RTXA6000DeviceInfo()}) {
+        const AlgebraicSimplifierOptions of_device =
+            GetAlgebraicSimplifierOptions(mode, debug_options,
+                                          device.gpu_compute_capability());
+        const AlgebraicSimplifierOptions of_platform =
+            GetAlgebraicSimplifierOptions(
+                mode, debug_options,
+                /*is_cuda_platform=*/device.gpu_compute_capability().IsCuda());
+        EXPECT_EQ(of_device.enable_folding_pad_into_convolution(),
+                  of_platform.enable_folding_pad_into_convolution());
+        EXPECT_EQ(of_device.enable_conv_operand_swap(),
+                  of_platform.enable_conv_operand_swap());
+        EXPECT_EQ(of_device.is_layout_sensitive(),
+                  of_platform.is_layout_sensitive());
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace xla::gpu

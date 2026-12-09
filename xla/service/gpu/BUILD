@@ -508,6 +508,44 @@ cc_library(
     ],
 )
 
+# What the compiler has to know about hipDNN. Needs no hipDNN.
+cc_library(
+    name = "hipdnn_support_utils",
+    srcs = ["hipdnn_support_utils.cc"],
+    hdrs = ["hipdnn_support_utils.h"],
+    deps = [
+        ":cublas_cudnn",
+        "//xla:literal",
+        "//xla:shape_util",
+        "//xla:window_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/service:hlo_proto_cc",
+        "//xla/stream_executor:device_description",
+        "@com_google_absl//absl/algorithm:container",
+    ],
+)
+
+xla_cc_test(
+    name = "hipdnn_support_utils_test",
+    srcs = ["hipdnn_support_utils_test.cc"],
+    deps = [
+        ":hipdnn_support_utils",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "//xla/tsl/platform:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
 xla_cc_test(
     name = "cudnn_support_utils_test",
     srcs = ["cudnn_support_utils_test.cc"],

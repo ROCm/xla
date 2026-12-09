@@ -21,6 +21,7 @@ load(
 )
 load(
     "@local_config_rocm//rocm:build_defs.bzl",
+    "if_rocm_hipdnn",
     "rocm_version_number",
 )
 load("//xla:xla.default.bzl", "xla_cc_test")
@@ -29,11 +30,18 @@ load(
     "//xla/stream_executor:build_defs.bzl",
     "stream_executor_friends",
 )
+load(
+    "//xla/stream_executor/gpu:cudnn_frontend.bzl",
+    "HIPDNN_COPTS",
+    "HIPDNN_FRONTEND_DEPS",
+    "hipdnn_tags",
+)
 load("//xla/tests:build_defs.bzl", "AMD_GPU_DEFAULT_BACKENDS", "xla_test")
 load(
     "//xla/tsl:tsl.bzl",
     "internal_visibility",
 )
+load("//xla/tsl/platform:build_config.bzl", "tf_proto_library")
 load("//xla/tsl/platform:build_config_root.bzl", "if_static")
 load("//xla/tsl/platform:rules_cc.bzl", "cc_library")
 
@@ -709,6 +717,167 @@ cc_library(
     alwayslink = True,
 )
 
+# hipDNN is the graph-based DNN library of ROCm, the counterpart of the Graph
+# API of cuDNN >= 9. It is an optional part of a ROCm toolkit: the targets below
+# are built where the toolkit has a hipDNN that XLA can be built with, see
+# if_rocm_hipdnn(), and nothing depends on them otherwise.
+
+tf_proto_library(
+    name = "hip_dnn_graph_proto",
+    srcs = ["hip_dnn_graph.proto"],
+)
+
+cc_library(
+    name = "hipdnn_api_wrappers",
+    srcs = ["hipdnn_api_wrappers.cc"],
+    hdrs = ["hipdnn_api_wrappers.h"],
+    copts = HIPDNN_COPTS,
+    tags = hipdnn_tags(),
+    deps = HIPDNN_FRONTEND_DEPS + [
+        "//xla/stream_executor:semantic_version",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/base:no_destructor",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@local_config_rocm//rocm:hipdnn",
+    ],
+)
+
+# The DNN plugin of ROCm with hipDNN: MIOpen's DNN support, with the graphs of
+# hipDNN added to it. It takes the place of :miopen_plugin wherever it is
+# linked in, and defines //xla/stream_executor/gpu:cudnn_graph_hipdnn.
+cc_library(
+    name = "hipdnn_plugin",
+    srcs = ["hip_dnn.cc"],
+    hdrs = ["hip_dnn.h"],
+    copts = HIPDNN_COPTS,
+    tags = hipdnn_tags(),
+    visibility = ["//visibility:public"],
+    deps = HIPDNN_FRONTEND_DEPS + [
+        ":hip_dnn_graph_proto_cc",
+        ":hipdnn_api_wrappers",
+        ":miopen_plugin",
+        ":rocm_platform_id",
+        ":rocm_status",
+        "//xla/stream_executor:activate_context",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor:plugin_registry",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/cuda:cudnn_frontend_helpers",
+        "//xla/stream_executor/gpu:cudnn_graph_hipdnn",
+        "//xla/stream_executor/platform:initialize",
+        "//xla/tsl/platform:errors",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/types:span",
+        "@local_config_rocm//rocm:hipdnn",
+        "@local_config_rocm//rocm:rocm_headers",
+    ],
+    alwayslink = True,
+)
+
+xla_test(
+    name = "hip_dnn_test",
+    srcs = ["hip_dnn_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    copts = HIPDNN_COPTS,
+    tags = ["rocm-only"] + if_rocm_hipdnn(
+        [],
+        ["manual"],
+    ),
+    deps = HIPDNN_FRONTEND_DEPS + [
+        ":hip_dnn_graph_proto_cc",
+        ":hipdnn_api_wrappers",
+        ":hipdnn_plugin",
+        "//xla/stream_executor:activate_context",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_address_handle",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:semantic_version",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/cuda:cudnn_frontend_helpers",
+        "//xla/stream_executor/gpu:cudnn_graph_builders_hipdnn",
+        "//xla/stream_executor/gpu:cudnn_graph_hipdnn",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+# hipDNN is loaded once in a process, so each of these tests has to run in a
+# process in which hipDNN has not been used: there is a target for each.
+[
+    xla_test(
+        name = "hip_dnn_loading_test_" + name,
+        srcs = ["hip_dnn_loading_test.cc"],
+        args = ["--gtest_filter=HipDnnLoadingTest." + test_case],
+        backends = AMD_GPU_DEFAULT_BACKENDS,
+        copts = HIPDNN_COPTS,
+        tags = ["rocm-only"] + if_rocm_hipdnn(
+            [],
+            ["manual"],
+        ),
+        deps = [
+            ":hip_dnn_graph_proto_cc",
+            ":hipdnn_api_wrappers",
+            ":hipdnn_plugin",
+            ":miopen_plugin",
+            "//xla/stream_executor:device_address",
+            "//xla/stream_executor:device_address_handle",
+            "//xla/stream_executor:dnn",
+            "//xla/stream_executor:engine_options",
+            "//xla/stream_executor:platform",
+            "//xla/stream_executor:platform_manager",
+            "//xla/stream_executor:scratch_allocator",
+            "//xla/stream_executor:stream",
+            "//xla/stream_executor:stream_executor_address_allocator",
+            "//xla/stream_executor:stream_executor_h",
+            "@com_google_absl//absl/status",
+            "@com_google_absl//absl/status:status_macros",
+            "@com_google_absl//absl/status:status_matchers",
+            "@com_google_absl//absl/status:statusor",
+            "@com_google_absl//absl/strings",
+            "@com_google_absl//absl/strings:string_view",
+            "@com_google_googletest//:gtest_main",
+        ],
+    )
+    for name, test_case in [
+        ("first_graph_call", "LoadsHipDnnAtTheFirstGraphCall"),
+        ("unusable_backend", "ReportsABackendLibraryThatHipDnnCannotUse"),
+        ("missing_backend", "ReportsAMissingBackendLibrary"),
+        ("missing_engines", "ReportsMissingMIOpenEngines"),
+    ]
+]
+
 cc_library(
     name = "hipsolver_wrapper",
     hdrs = ["hipsolver_wrapper.h"],
@@ -997,7 +1166,10 @@ cc_library(
         ":rocblas_plugin",
         ":rocm_platform",
         ":topk_kernel_rocm",
-    ],
+    ] + if_rocm_hipdnn([
+        # MIOpen's DNN support with the graphs of hipDNN added to it.
+        ":hipdnn_plugin",
+    ]),
     alwayslink = 1,
 )
 

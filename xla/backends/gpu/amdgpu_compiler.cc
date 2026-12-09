@@ -24,13 +24,16 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "llvm/IR/Module.h"
 #include "mlir/IR/MLIRContext.h"
 #include "xla/backends/gpu/gpu_compiler.h"
+#include "xla/backends/gpu/hipdnn_compiler.h"
 #include "xla/backends/gpu/hlo/analysis/alias_info.h"
 #include "xla/backends/gpu/hlo/gpu_pipeline.h"
 #include "xla/backends/gpu/hlo/transforms/algebraic_simplifier.h"
+#include "xla/backends/gpu/hlo/transforms/conv_kind_assignment.h"
 #include "xla/backends/gpu/hlo/transforms/conv_padding_legalization.h"
 #include "xla/backends/gpu/hlo/transforms/conv_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fused_conv_rewriter.h"
@@ -51,6 +54,8 @@ limitations under the License.
 #include "xla/service/compilation_stats.h"
 #include "xla/service/compiler.h"
 #include "xla/service/float_support.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
+#include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu/target_constants.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/service/hlo_module_config.h"
@@ -117,6 +122,13 @@ absl::Status AMDGPUCompiler::OptimizeHloConvolutionCanonicalization(
   if (!hlo_module->config()
            .debug_options()
            .xla_gpu_experimental_disable_binary_libraries()) {
+    if (IsHipDnnEnabled(hlo_module->config().debug_options(), gpu_version)) {
+      // The convolutions that hipDNN supports are assigned a kind, which is
+      // what makes them cuDNN fusions later on, as with cuDNN on CUDA devices.
+      // The other ones are converted into custom calls to MIOpen below, as all
+      // of them are without hipDNN.
+      pipeline.AddPass<ConvKindAssignment>(gpu_version, dnn_version);
+    }
     pipeline.AddPass<ConvRewriter>(gpu_version);
     pipeline.AddPass<ConvPaddingLegalization>();
     pipeline.AddPass<CudnnFusedConvRewriter>(gpu_version, dnn_version,
@@ -132,8 +144,7 @@ absl::Status AMDGPUCompiler::OptimizeHloConvolutionCanonicalization(
   // AlgebraicSimplifier  We run algsimp to a fixed point.
   AlgebraicSimplifierOptions algsimp_options = GetAlgebraicSimplifierOptions(
       AlgebraicSimplifierMode::kGpuConvoluationCanonicalization,
-      hlo_module->config().debug_options(),
-      /*is_cuda_platform=*/false);
+      hlo_module->config().debug_options(), gpu_version);
   pipeline.AddPass<HloPassFix<GpuAlgebraicSimplifier>>(algsimp_options,
                                                        gpu_version);
 
@@ -177,6 +188,15 @@ absl::Status AMDGPUCompiler::OptimizeHloPostLayoutAssignment(
     const CompileOptions& options, const GpuTopology& gpu_topology,
     const GpuAliasInfo* alias_info, tsl::thread::ThreadPool* thread_pool,
     CompilationStats* compilation_stats, mlir::MLIRContext* mlir_context) {
+  if (IsHipDnnEnabled(hlo_module->config().debug_options(),
+                      gpu_topology.gpu_target_config()
+                          .device_description.gpu_compute_capability())) {
+    // Fail here, where the reason is clear, rather than where the first
+    // convolution is compiled: with hipDNN asked for, the convolutions are no
+    // longer in a form that MIOpen runs.
+    ABSL_RETURN_IF_ERROR(CheckHipDnnAvailable(stream_exec));
+  }
+
   ABSL_RETURN_IF_ERROR(GpuCompiler::OptimizeHloPostLayoutAssignment(
       hlo_module, stream_exec, options, gpu_topology, alias_info, thread_pool,
       compilation_stats, mlir_context));
@@ -231,6 +251,29 @@ AMDGPUCompiler::CompileTargetBinary(
 
   return BackendCompileResult{"", std::move(hsaco_result.hsaco),
                               std::move(hsaco_result.module_stats)};
+}
+
+absl::Status AMDGPUCompiler::RunCudnnCompilerPasses(
+    HloModule* module, se::StreamExecutor* stream_exec,
+    const GpuTargetConfig& gpu_target_config, BinaryMap* dnn_compiled_graphs) {
+  const se::DeviceDescription& gpu_device_info =
+      gpu_target_config.device_description;
+  if (!IsHipDnnEnabled(module->config().debug_options(),
+                       gpu_device_info.gpu_compute_capability())) {
+    // Without hipDNN nothing compiles what is run from a graph of the DNN
+    // library. No pass produces such an instruction then; a module that comes
+    // with one was optimized for hipDNN, or for a CUDA device.
+    if (const HloInstruction* instruction = FindDnnGraphInstruction(*module)) {
+      return absl::FailedPreconditionError(absl::StrCat(
+          "On ROCm devices, ", instruction->name(),
+          " and the instructions like it are run by hipDNN, which is not "
+          "enabled. Compile with --xla_gpu_enable_hipdnn=true. Instruction: ",
+          instruction->ToShortString()));
+    }
+    return absl::OkStatus();
+  }
+  return RunHipDnnCompilerPasses(module, stream_exec, gpu_device_info,
+                                 dnn_compiled_graphs, &cudnn_graph_cache_);
 }
 
 std::vector<std::string> AMDGPUCompiler::GetLLVMCommandLineOptions(

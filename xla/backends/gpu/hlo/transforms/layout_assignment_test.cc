@@ -15,15 +15,15 @@ limitations under the License.
 
 #include "xla/backends/gpu/hlo/transforms/layout_assignment.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/status/status_matchers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
@@ -976,6 +976,74 @@ ENTRY entry {
 // CHECK:     [[CONV:[^ ]+]] = {{.*}}{3,1,2,0} convolution([[COPY_P0]], [[COPY_P1]])
 )"),
       absl_testing::IsOkAndHolds(true));
+}
+
+// On a ROCm device the convolutions that have a kind are the ones for hipDNN,
+// which get the layout of the device as the ones for MIOpen do: NCHW, unless
+// NHWC is asked for.
+TEST_F(LayoutAssignmentTest, RawConvolutionLayoutAssignmentForHipDnn) {
+  const char* hlo = R"(
+ENTRY entry {
+  p0 = f32[1,64,64,16]{3,2,1,0} parameter(0)
+  p1 = f32[32,3,3,16]{3,2,1,0} parameter(1)
+  ROOT conv = f32[1,64,64,32]{3,2,1,0} convolution(p0, p1),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=b10f_o10i->b10f,
+    feature_group_count=1, convolution_kind=fprop
+})";
+  const se::GpuComputeCapability rocm_cc{se::RocmComputeCapability{"gfx950"}};
+  struct Case {
+    bool enable_hipdnn;
+    bool force_nhwc;
+    // The layout that the convolution and its operands are expected to get,
+    // or null if they are expected to keep theirs.
+    const char* layout;
+  };
+  const Case cases[] = {
+      // Without hipDNN a convolution is not what the DNN library gets on a
+      // ROCm device: it gets no layout.
+      {false, false, nullptr},
+      // NCHW_OIHW->NCHW from NWHC_OWHI->NWHC.
+      {true, false, "{1,2,3,0}"},
+      // NHWC_OHWI->NHWC.
+      {true, true, "{3,1,2,0}"},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.enable_hipdnn);
+    SCOPED_TRACE(test_case.force_nhwc);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
+                         ParseAndReturnVerifiedModule(hlo));
+    DebugOptions debug_options = hlo_module->config().debug_options();
+    debug_options.set_xla_gpu_enable_hipdnn(test_case.enable_hipdnn);
+    debug_options.set_xla_gpu_force_conv_nhwc(test_case.force_nhwc);
+    hlo_module->mutable_config().set_debug_options(debug_options);
+
+    ComputationLayout computation_layout(
+        hlo_module->entry_computation()->ComputeProgramShape());
+    GpuLayoutAssignment layout_assignment(&computation_layout, rocm_cc,
+                                          default_device_description_);
+    ASSERT_OK(layout_assignment.Run(hlo_module.get()).status());
+
+    const HloInstruction* conv = nullptr;
+    for (const HloInstruction* instruction :
+         hlo_module->entry_computation()->instructions()) {
+      if (instruction->opcode() == HloOpcode::kConvolution) {
+        conv = instruction;
+      }
+    }
+    ASSERT_NE(conv, nullptr);
+    if (test_case.layout == nullptr) {
+      EXPECT_EQ(conv->operand(0)->opcode(), HloOpcode::kParameter);
+      EXPECT_EQ(conv->operand(1)->opcode(), HloOpcode::kParameter);
+      continue;
+    }
+    for (const Shape* shape : {&conv->shape(), &conv->operand(0)->shape(),
+                               &conv->operand(1)->shape()}) {
+      EXPECT_EQ(
+          absl::StrCat(
+              "{", absl::StrJoin(shape->layout().minor_to_major(), ","), "}"),
+          test_case.layout);
+    }
+  }
 }
 
 TEST_F(LayoutAssignmentTest, F64CuDNNConvolutionHasNCHWLayoutPostHopper) {

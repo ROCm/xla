@@ -24,6 +24,7 @@ limitations under the License.
 #include "xla/hlo/pass/hlo_pipeline.pb.h"
 #include "xla/hlo/pass/hlo_pipeline_editor.h"
 #include "xla/hlo/transforms/simplifiers/algebraic_simplifier.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/stream_executor/device_description.h"
@@ -160,6 +161,21 @@ void AppendShardingRemovalPasses(HloPipelineEditor pipeline,
 
 AlgebraicSimplifierOptions GetAlgebraicSimplifierOptions(
     AlgebraicSimplifierMode mode, const DebugOptions& debug_options,
+    const se::GpuComputeCapability& gpu_version) {
+  AlgebraicSimplifierOptions opts = GetAlgebraicSimplifierOptions(
+      mode, debug_options, /*is_cuda_platform=*/gpu_version.IsCuda());
+  if (IsHipDnnEnabled(debug_options, gpu_version)) {
+    // The convolutions that hipDNN runs stay convolutions until they are
+    // fused, as they do with conv fusion on CUDA devices: their padding is
+    // legalized by then, and must not be folded back into them.
+    opts.set_enable_folding_pad_into_convolution(false);
+    opts.set_enable_conv_operand_swap(false);
+  }
+  return opts;
+}
+
+AlgebraicSimplifierOptions GetAlgebraicSimplifierOptions(
+    AlgebraicSimplifierMode mode, const DebugOptions& debug_options,
     bool is_cuda_platform) {
   AlgebraicSimplifierOptions opts;
 
@@ -231,7 +247,7 @@ absl::StatusOr<HloPipelineProto> GetDefaultCompilationPipeline(
   const AlgebraicSimplifierOptions layout_insensitive_algsimp_opts =
       GetAlgebraicSimplifierOptions(
           AlgebraicSimplifierMode::kLayoutInsensitive, config.debug_options(),
-          device_description.gpu_compute_capability().IsCuda());
+          device_description.gpu_compute_capability());
   HloPipelineProto proto;
   HloPipelineEditor root(proto);
   root.AppendSequence("annotate-host-compute")

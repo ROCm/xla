@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <array>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "absl/algorithm/container.h"
@@ -29,16 +30,20 @@ limitations under the License.
 #include "xla/backends/gpu/core/autotuner/block_level_emitter.h"
 #include "xla/backends/gpu/core/autotuner/factory.h"
 #include "xla/backends/gpu/core/autotuner/fission_backend.h"
+#include "xla/backends/gpu/core/autotuner/gpu_codegen_backend.h"
 #include "xla/backends/gpu/core/autotuner/hipblaslt.h"
+#include "xla/backends/gpu/core/autotuner/hipdnn.h"
 #include "xla/backends/gpu/core/autotuner/miopen.h"
 #include "xla/backends/gpu/core/autotuner/native_emitter.h"
 #include "xla/backends/gpu/core/autotuner/triton.h"
 #include "xla/backends/gpu/hlo/transforms/dot_algorithm_rewriter.h"
+#include "xla/backends/gpu/hlo/transforms/fusion/conv_fusion_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/gemm_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/scaled_dot_rewriter.h"
 #include "xla/hlo/analysis/alias_info.h"
 #include "xla/hlo/pass/hlo_pass_pipeline.h"
 #include "xla/service/compiler.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
 #include "xla/service/hlo_cost_analysis.h"
 #include "xla/stream_executor/device_address_allocator.h"
 #include "xla/stream_executor/device_description.h"
@@ -75,6 +80,18 @@ std::unique_ptr<HloPassPipeline> GetGemmRewriterPipeline(
   return pipeline;
 }
 
+// The fission of a cuDNN fusion on ROCm devices, where hipDNN runs them: the
+// convolution of the fusion alone is a cuDNN fusion, and the rest of it is
+// left to the other emitters.
+std::unique_ptr<HloPassPipeline> GetHipDnnConvFissionPipeline(
+    const stream_executor::DeviceDescription& device_description) {
+  auto pipeline =
+      std::make_unique<HloPassPipeline>("hipdnn_conv_fission_pipeline");
+  pipeline->AddPass(std::make_unique<ConvFusionRewriter>(
+      device_description, /*fuse_epilogue=*/false));
+  return pipeline;
+}
+
 }  // namespace
 
 std::vector<std::unique_ptr<CodegenBackend>> GetCodegenBackendsForROCm(
@@ -91,6 +108,27 @@ std::vector<std::unique_ptr<CodegenBackend>> GetCodegenBackendsForROCm(
   backends.push_back(
       std::make_unique<MIOpenBackend>(stream_executor, debug_options, compiler,
                                       target_config, device_allocator));
+  if (IsHipDnnEnabled(
+          *debug_options,
+          target_config->device_description.gpu_compute_capability())) {
+    // With hipDNN, the convolutions that it supports are cuDNN fusions, whose
+    // execution plans the cuDNN backend determines. The backend set is the
+    // same as without hipDNN otherwise.
+    if (std::unique_ptr<GpuCodegenBackend> hipdnn_backend = CreateHipDnnBackend(
+            stream_executor, debug_options, compiler, target_config)) {
+      backends.push_back(std::move(hipdnn_backend));
+      // hipDNN runs a convolution with one form of an epilogue, and not for
+      // every convolution. The fission of a fusion that has an epilogue is
+      // the convolution alone, which hipDNN runs where it has no plan for the
+      // fusion, or where that is faster.
+      backends.push_back(std::make_unique<FissionBackend>(
+          debug_options, compiler, target_config,
+          CreateHipDnnBackend(stream_executor, debug_options, compiler,
+                              target_config),
+          GetHipDnnConvFissionPipeline(target_config->device_description),
+          alias_info, mlir_context_pool, stream_executor));
+    }
+  }
   backends.push_back(std::make_unique<HipblasLtBackend>(
       stream_executor, debug_options, compiler, target_config));
   backends.push_back(std::make_unique<FissionBackend>(

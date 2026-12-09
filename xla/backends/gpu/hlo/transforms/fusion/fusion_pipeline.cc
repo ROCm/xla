@@ -19,7 +19,6 @@ limitations under the License.
 #include <utility>
 
 #include "mlir/IR/MLIRContext.h"
-#include "tsl/platform/threadpool.h"
 #include "xla/backends/core/mlir_context_pool.h"
 #include "xla/backends/gpu/cost_model/gpu_hlo_cost_analysis.h"
 #include "xla/backends/gpu/hlo/analysis/alias_info.h"
@@ -39,6 +38,7 @@ limitations under the License.
 #include "xla/hlo/transforms/simplifiers/hlo_constant_folding.h"
 #include "xla/hlo/transforms/simplifiers/hlo_dce.h"
 #include "xla/service/cpu_gpu_shape_verifier.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
 #include "xla/service/hlo_cost_analysis.h"
 #include "xla/service/hlo_verifier.h"
 #include "xla/shape.h"
@@ -47,6 +47,7 @@ limitations under the License.
 #include "xla/stream_executor/device_description.h"
 #include "xla/tsl/platform/threadpool.h"
 #include "xla/xla.pb.h"
+#include "tsl/platform/threadpool.h"
 
 namespace xla {
 namespace gpu {
@@ -72,14 +73,20 @@ HloPassPipeline FusionPipeline(
 
   // Rewrite convs into conv fusions.
   if (!debug_options.xla_gpu_experimental_disable_binary_libraries() &&
-      debug_options.xla_gpu_experimental_enable_conv_fusion()) {
+      IsConvFusionEnabled(debug_options,
+                          gpu_device_info.gpu_compute_capability())) {
     HloConstantFolding::Options constant_folding_options;
     constant_folding_options.is_layout_sensitive = true;
     constant_folding_options.can_fold_shape = [](const Shape& shape) {
       return ShapeUtil::IsEffectiveScalar(shape);
     };
     fusion.AddPass<HloConstantFolding>(constant_folding_options);
-    fusion.AddPass<ConvCanonicalizer>();
+    // ConvCanonicalizer brings convolutions into the form that cuDNN needs
+    // for its epilogue fusions, which is of no use to hipDNN.
+    if (!IsHipDnnEnabled(debug_options,
+                         gpu_device_info.gpu_compute_capability())) {
+      fusion.AddPass<ConvCanonicalizer>();
+    }
     fusion.AddPass<ConvFusionRewriter>(gpu_device_info);
   }
 

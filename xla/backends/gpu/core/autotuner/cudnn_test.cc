@@ -15,13 +15,12 @@ limitations under the License.
 
 #include "xla/backends/gpu/core/autotuner/cudnn.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <memory>
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
@@ -32,10 +31,11 @@ limitations under the License.
 #include "xla/backends/core/mlir_context_pool.h"
 #include "xla/backends/gpu/codegen/emitters/mlir_kernel_emitter.h"
 #include "xla/backends/gpu/core/autotuner/fission_backend.h"
+#include "xla/backends/gpu/gpu_compiler.h"
 #include "xla/backends/gpu/hlo/analysis/alias_info.h"
 #include "xla/backends/gpu/hlo/transforms/block_scaling_rewriter.h"
-#include "xla/backends/gpu/nvptx_compiler.h"
 #include "xla/backends/gpu/target_config/target_config.h"
+#include "xla/backends/gpu/tests/dnn_graph_test_util.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_opcode.h"
@@ -47,8 +47,8 @@ limitations under the License.
 #include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/platform_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
-#include "xla/stream_executor/cuda/cuda_dnn.h"
 #include "xla/stream_executor/device_description.pb.h"
+#include "xla/stream_executor/gpu/cudnn_graph.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/protobuf/dnn.pb.h"
@@ -391,21 +391,21 @@ class CudnnBackendTest : public HloHardwareIndependentTestBase {
             HloHardwareIndependentTestBase::GetDebugOptionsForTest()) {
     debug_options_.set_xla_gpu_cudnn_gemm_fusion_level(2);
     backend_ = std::make_unique<CudnnBackend>(stream_executor_, &debug_options_,
-                                              &compiler_, &target_config_);
+                                              compiler_.get(), &target_config_);
   }
 
   std::unique_ptr<FissionBackend> CreateFissionBackend() {
     auto pipeline = std::make_unique<HloPassPipeline>("cudnn_fission");
     pipeline->AddPass(std::make_unique<CudnnScaledDotRewriter>());
     return std::make_unique<FissionBackend>(
-        &debug_options_, &compiler_, &target_config_,
+        &debug_options_, compiler_.get(), &target_config_,
         std::make_unique<CudnnBackend>(stream_executor_, &debug_options_,
-                                       &compiler_, &target_config_),
+                                       compiler_.get(), &target_config_),
         std::move(pipeline), &alias_info_, &mlir_context_pool_,
         stream_executor_);
   }
 
-  NVPTXCompiler compiler_;
+  std::unique_ptr<GpuCompiler> compiler_ = CreateDnnGraphTestCompiler();
   se::StreamExecutor* stream_executor_;
   Compiler::GpuTargetConfig target_config_;
   DebugOptions debug_options_;
@@ -473,13 +473,13 @@ TEST_F(CudnnBackendTest,
   DebugOptions debug_options = debug_options_;
   debug_options.set_xla_gpu_cudnn_gemm_max_plans(5);
   debug_options.set_xla_gpu_use_runtime_fusion(false);
-  CudnnBackend capped_backend(stream_executor_, &debug_options, &compiler_,
+  CudnnBackend capped_backend(stream_executor_, &debug_options, compiler_.get(),
                               &target_config_);
   EXPECT_THAT(capped_backend.GetSupportedConfigs(fusion),
               IsOkAndHolds(SizeIs(1)));
 
   debug_options.set_xla_gpu_use_runtime_fusion(true);
-  CudnnBackend full_backend(stream_executor_, &debug_options, &compiler_,
+  CudnnBackend full_backend(stream_executor_, &debug_options, compiler_.get(),
                             &target_config_);
   EXPECT_THAT(full_backend.GetSupportedConfigs(fusion),
               IsOkAndHolds(SizeIs(Gt(1))));
@@ -514,7 +514,7 @@ TEST_F(CudnnBackendTest, GetSupportedConfigsFromScaledDotCudnnFusion) {
   // Test with cudnn_gemm_fusion_level = 0 to ensure it is permanently enabled.
   DebugOptions debug_options = debug_options_;
   debug_options.set_xla_gpu_cudnn_gemm_fusion_level(0);
-  CudnnBackend backend(stream_executor_, &debug_options, &compiler_,
+  CudnnBackend backend(stream_executor_, &debug_options, compiler_.get(),
                        &target_config_);
   absl::StatusOr<std::vector<std::unique_ptr<BackendConfig>>> configs =
       backend.GetSupportedConfigs(
@@ -527,8 +527,8 @@ TEST_F(CudnnBackendTest, GetSupportedConfigsFromScaledDotGemmFusionIsEmpty) {
                        GetGpuTargetConfig(GpuModel::B200));
   ASSERT_OK_AND_ASSIGN(Compiler::GpuTargetConfig b200_target_config,
                        Compiler::GpuTargetConfig::FromProto(proto));
-  CudnnBackend backend(/*stream_executor=*/nullptr, &debug_options_, &compiler_,
-                       &b200_target_config);
+  CudnnBackend backend(/*stream_executor=*/nullptr, &debug_options_,
+                       compiler_.get(), &b200_target_config);
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
                        ParseAndReturnVerifiedModule(kScaledDotGemmFusionHlo));
   EXPECT_THAT(backend.GetSupportedConfigs(
@@ -573,8 +573,8 @@ TEST_F(CudnnBackendTest,
 
 TEST_F(CudnnBackendTest,
        GetSupportedConfigsReturnsErrorForConvolutionWithNullStreamExecutor) {
-  CudnnBackend backend_without_stream_executor(nullptr, &debug_options_,
-                                               &compiler_, &target_config_);
+  CudnnBackend backend_without_stream_executor(
+      nullptr, &debug_options_, compiler_.get(), &target_config_);
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
                        ParseAndReturnVerifiedModule(kCudnnCustomCallHlo));
 
@@ -623,7 +623,8 @@ TEST_F(CudnnBackendTest, GetDefaultConfigSucceedsWithNullStreamExecutor) {
   debug_options.set_xla_gpu_cudnn_deviceless_compilation_mode(
       DebugOptions::CUDNN_DEVICELESS_COMPILATION_AUTO);
   CudnnBackend backend_without_stream_executor(
-      /*stream_executor=*/nullptr, &debug_options, &compiler_, &target_config);
+      /*stream_executor=*/nullptr, &debug_options, compiler_.get(),
+      &target_config);
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
                        ParseAndReturnVerifiedModule(kCudnnFusionHlo));
 
@@ -643,7 +644,8 @@ TEST_F(CudnnBackendTest, CudnnDevicelessCompilationDisabledFails) {
   debug_options.set_xla_gpu_cudnn_deviceless_compilation_mode(
       DebugOptions::CUDNN_DEVICELESS_COMPILATION_DISABLED);
   CudnnBackend backend_without_stream_executor(
-      /*stream_executor=*/nullptr, &debug_options, &compiler_, &target_config);
+      /*stream_executor=*/nullptr, &debug_options, compiler_.get(),
+      &target_config);
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
                        ParseAndReturnVerifiedModule(kCudnnFusionHlo));
 
@@ -877,7 +879,7 @@ TEST_F(CudnnBackendTest,
       ParseAndReturnVerifiedModule(kConcatFusionTaggedCustomFusionKindHlo));
   DebugOptions debug_options = debug_options_;
   debug_options.set_xla_gpu_cudnn_non_gemm_fusion_level(1);
-  CudnnBackend backend(stream_executor_, &debug_options, &compiler_,
+  CudnnBackend backend(stream_executor_, &debug_options, compiler_.get(),
                        &target_config_);
   EXPECT_FALSE(backend.IsSupported(
       *hlo_module->entry_computation()->root_instruction()));
@@ -893,7 +895,7 @@ TEST_F(CudnnBackendTest,
   Compiler::GpuTargetConfig target_config = target_config_;
   target_config.device_description.set_dnn_version(
       stream_executor::SemanticVersion(9, 25, 0));
-  CudnnBackend backend(stream_executor_, &debug_options, &compiler_,
+  CudnnBackend backend(stream_executor_, &debug_options, compiler_.get(),
                        &target_config);
   EXPECT_FALSE(backend.IsSupported(
       *hlo_module->entry_computation()->root_instruction()));
@@ -909,7 +911,7 @@ TEST_F(CudnnBackendTest, IsSupportedForFusionWithMultipleConcatsIsFalse) {
       stream_executor::SemanticVersion(9, 26, 0));
   target_config.device_description.set_gpu_compute_capability(
       se::CudaComputeCapability::Blackwell());
-  CudnnBackend backend(stream_executor_, &debug_options, &compiler_,
+  CudnnBackend backend(stream_executor_, &debug_options, compiler_.get(),
                        &target_config);
   EXPECT_FALSE(backend.IsSupported(
       *hlo_module->entry_computation()->root_instruction()));

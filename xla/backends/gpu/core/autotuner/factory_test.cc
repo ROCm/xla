@@ -15,14 +15,14 @@ limitations under the License.
 
 #include "xla/backends/gpu/core/autotuner/factory.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
@@ -148,6 +148,74 @@ INSTANTIATE_TEST_SUITE_P(
                           2,
                           /*run_on_cuda=*/false,
                           /*run_on_rocm=*/true}));
+
+// On ROCm devices the cuDNN fusions are compiled with hipDNN, where it is
+// used: the backend that determines their execution plans is among the
+// backends then, and only then.
+class HipDnnFactoryTest : public FactoryTest {
+ protected:
+  // Returns the backends of the platform for `debug_options_`.
+  std::vector<Backend> GetBackends() {
+    auto& registry =
+        stream_executor::PlatformObjectRegistry::GetGlobalRegistry();
+    const GetCodegenBackends::Type& get_codegen_backends =
+        registry.FindObject<GetCodegenBackends>(platform_->id()).value();
+    mlir::MLIRContext mlir_context;
+    AliasInfo alias_info;
+    xla::RegisterSymbolicExprStorage(&mlir_context);
+    MlirContextPool mlir_context_pool(CreateMlirContext);
+    std::vector<Backend> backends;
+    for (const std::unique_ptr<CodegenBackend>& backend : get_codegen_backends(
+             stream_executor_, &allocator_, &debug_options_, compiler_.get(),
+             &target_config_, &alias_info, &mlir_context,
+             /*shape_size_fn=*/[](const Shape&) { return 0; },
+             /*backend_allowlist=*/{},
+             /*thread_pool=*/nullptr, &mlir_context_pool)) {
+      backends.push_back(backend->backend());
+    }
+    return backends;
+  }
+};
+
+TEST_F(HipDnnFactoryTest, CudnnBackendIsThereWithHipDnn) {
+  if (!stream_executor_->GetDeviceDescription()
+           .gpu_compute_capability()
+           .IsRocm()) {
+    GTEST_SKIP() << "hipDNN is the DNN library of ROCm devices.";
+  }
+  debug_options_.set_xla_gpu_enable_hipdnn(false);
+  const std::vector<Backend> without_hipdnn = GetBackends();
+  EXPECT_THAT(without_hipdnn,
+              ::testing::Not(::testing::AnyOf(
+                  ::testing::Contains(Backend::CUDNN),
+                  ::testing::Contains(Backend::CUDNN_FISSION))));
+  EXPECT_THAT(without_hipdnn, ::testing::Contains(Backend::MIOPEN));
+
+  debug_options_.set_xla_gpu_enable_hipdnn(true);
+  std::vector<Backend> with_hipdnn = GetBackends();
+  // The test is told whether XLA is built with hipDNN, which is an optional
+  // part of a ROCm toolkit. Without it the backends are the same.
+  const char* built_with_hipdnn = std::getenv("XLA_TEST_BUILT_WITH_HIPDNN");
+  ASSERT_NE(built_with_hipdnn, nullptr);
+  if (std::string(built_with_hipdnn) == "1") {
+    EXPECT_THAT(with_hipdnn, ::testing::Contains(Backend::CUDNN).Times(1));
+    // The fission of a fusion that has more than a convolution is the
+    // convolution alone, which hipDNN runs as well.
+    EXPECT_THAT(with_hipdnn,
+                ::testing::Contains(Backend::CUDNN_FISSION).Times(1));
+    // MIOpen still runs the convolutions that hipDNN does not support.
+    EXPECT_THAT(with_hipdnn, ::testing::Contains(Backend::MIOPEN));
+    EXPECT_EQ(with_hipdnn.size(), without_hipdnn.size() + 2);
+  } else {
+    EXPECT_EQ(with_hipdnn, without_hipdnn);
+  }
+
+  // Not without binary libraries.
+  debug_options_.set_xla_gpu_experimental_disable_binary_libraries(true);
+  EXPECT_THAT(GetBackends(), ::testing::Not(::testing::AnyOf(
+                                 ::testing::Contains(Backend::CUDNN),
+                                 ::testing::Contains(Backend::CUDNN_FISSION))));
+}
 
 }  // namespace
 }  // namespace gpu

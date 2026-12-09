@@ -15,20 +15,19 @@ limitations under the License.
 
 #include "xla/backends/gpu/hlo/transforms/cudnn_fusion_compiler.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <memory>
 #include <string>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
-#include "third_party/cudnn_frontend/include/cudnn_frontend.h"
 #include "xla/backends/gpu/hlo/transforms/compiled_cudnn_graph_cache.h"
+#include "xla/backends/gpu/tests/dnn_graph_test_util.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -45,12 +44,13 @@ namespace xla {
 namespace gpu {
 namespace {
 
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 using ::testing::ElementsAre;
 
 // Runs CuDnnFusionCompiler on the module's single cuDNN fusion and returns the
-// serialized cuDNN graph as JSON.
-absl::StatusOr<nlohmann::json> CompileAndGetCudnnGraph(
+// serialized cuDNN graph.
+absl::StatusOr<std::string> CompileAndGetCudnnGraph(
     se::StreamExecutor* executor, HloModule& module) {
   BinaryMap compilation_results;
   CuDnnFusionCompiler compiler(executor, executor->GetDeviceDescription(),
@@ -59,18 +59,7 @@ absl::StatusOr<nlohmann::json> CompileAndGetCudnnGraph(
   if (compilation_results.size() != 1) {
     return absl::InternalError("Expected exactly one compiled cuDNN graph.");
   }
-  const std::string& data = compilation_results.begin()->second;
-  return nlohmann::json::from_ubjson(data.begin(), data.end());
-}
-
-bool ContainsPointwiseNode(const nlohmann::json& graph,
-                           absl::string_view mode) {
-  for (const auto& node : graph["nodes"]) {
-    if (node.value("mode", "") == mode) {
-      return true;
-    }
-  }
-  return false;
+  return compilation_results.begin()->second;
 }
 
 class CudnnFusionCompilerConstTest
@@ -119,11 +108,13 @@ TEST_P(CudnnFusionCompilerConstTest, MaximumWithZeroLowersToReluFwd) {
 
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
                        ParseAndReturnVerifiedModule(hlo_text));
-  ASSERT_OK_AND_ASSIGN(nlohmann::json graph,
+  ASSERT_OK_AND_ASSIGN(std::string graph,
                        CompileAndGetCudnnGraph(stream_executor(), *hlo_module));
   const bool expect_relu = primitive_util::IsFloatingPointType(type);
-  EXPECT_EQ(ContainsPointwiseNode(graph, "RELU_FWD"), expect_relu);
-  EXPECT_EQ(ContainsPointwiseNode(graph, "MAX"), !expect_relu);
+  EXPECT_THAT(SerializedDnnGraphHasPointwise(graph, "RELU_FWD"),
+              IsOkAndHolds(expect_relu));
+  EXPECT_THAT(SerializedDnnGraphHasPointwise(graph, "MAX"),
+              IsOkAndHolds(!expect_relu));
 }
 
 TEST_P(CudnnFusionCompilerConstTest, MaximumWithNonZeroLowersToMax) {
@@ -157,10 +148,11 @@ TEST_P(CudnnFusionCompilerConstTest, MaximumWithNonZeroLowersToMax) {
 
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
                        ParseAndReturnVerifiedModule(hlo_text));
-  ASSERT_OK_AND_ASSIGN(nlohmann::json graph,
+  ASSERT_OK_AND_ASSIGN(std::string graph,
                        CompileAndGetCudnnGraph(stream_executor(), *hlo_module));
-  EXPECT_TRUE(ContainsPointwiseNode(graph, "MAX"));
-  EXPECT_FALSE(ContainsPointwiseNode(graph, "RELU_FWD"));
+  EXPECT_THAT(SerializedDnnGraphHasPointwise(graph, "MAX"), IsOkAndHolds(true));
+  EXPECT_THAT(SerializedDnnGraphHasPointwise(graph, "RELU_FWD"),
+              IsOkAndHolds(false));
 }
 
 TEST_P(CudnnFusionCompilerConstTest,

@@ -15,6 +15,7 @@
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_test")
+load("//xla/stream_executor/gpu:cudnn_frontend.bzl", "cudnn_frontend_xla_test")
 load(
     "//xla/tests:build_defs.bzl",
     "GPU_DEFAULT_BACKENDS",
@@ -87,12 +88,31 @@ cc_library(
     ],
 )
 
-xla_test(
+cudnn_frontend_xla_test(
     name = "cudnn_test",
     srcs = ["cudnn_test.cc"],
     backends = NVIDIA_GPU_DEFAULT_BACKENDS,
+    cudnn_deps = [
+        "//xla/stream_executor/cuda:cudnn_plugin",
+    ] + if_google([
+        # For non-GEMM cuDNN fusions.
+        "@local_config_cuda//cuda:cudnn_engines_tensor_ir",
+    ]),
+    cudnn_frontend_deps = [
+        "//xla/backends/gpu/hlo/transforms:cudnn_fusion_compiler",
+        "//xla/backends/gpu/tests:dnn_graph_test_util",
+        "//xla/stream_executor/gpu:cudnn_graph",
+    ],
+    # hipDNN: the convolution with the ReLU that hipDNN fuses. hipDNN has no
+    # engine for the other graphs of this test: matrix multiplications and
+    # what is fused with them, the fusions without a convolution or a matrix
+    # multiplication, an activation after the gradient of a convolution, and
+    # int8 convolutions. It does not compile without a device.
+    hipdnn_tests = [
+        "CuDnnFusionExecutionTest.ConvDevicelessCompilationFailsBelowMinCudnnVersion",
+        "CuDnnFusionExecutionTest.ConvFpropWithNHWCLayoutExecutesCorrectly",
+    ],
     shard_count = 5,
-    tags = ["cuda-only"],
     deps = [
         "//xla:comparison_util",
         "//xla:debug_options_flags",
@@ -100,7 +120,6 @@ xla_test(
         "//xla:xla_data_proto_cc",
         "//xla:xla_proto_cc",
         "//xla/backends/core/autotuner:backends_proto_cc",
-        "//xla/backends/gpu/hlo/transforms:cudnn_fusion_compiler",
         "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:filecheck",
@@ -117,7 +136,6 @@ xla_test(
         "//xla/stream_executor:semantic_version",
         "//xla/stream_executor:stream_executor_h",
         "//xla/stream_executor/cuda:cuda_compute_capability",
-        "//xla/stream_executor/cuda:cudnn_plugin",
         "//xla/tests:hlo_interpreter_reference_mixin",
         "//xla/tsl/platform:env",
         "//xla/tsl/platform:test",
@@ -130,10 +148,7 @@ xla_test(
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
         "@tsl//tsl/platform:path",
-    ] + if_google([
-        # For non-GEMM cuDNN fusions.
-        "@local_config_cuda//cuda:cudnn_engines_tensor_ir",
-    ]),
+    ],
 )
 
 xla_test(

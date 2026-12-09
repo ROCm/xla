@@ -1,0 +1,50 @@
+// Copyright 2026 The OpenXLA Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+// ==============================================================================
+
+syntax = "proto3";
+
+package stream_executor.gpu;
+
+// The serialized form of a hipDNN graph with a built execution plan: what
+// CudnnGraph::Serialize() writes and HipDnnSupport::DeserializeGraph() reads
+// in a ROCm build of XLA.
+//
+// hipDNN serializes the execution plan with the graph only for engines that
+// support it, and the engines that XLA's graphs run on do not. The plan then
+// has to be built again when the graph is deserialized. This message records
+// what that takes besides the graph: which plan it was, and the size of the
+// workspace buffer that the compiler allocated for it, which the plan that is
+// built at run time must not exceed.
+//
+// The fields other than the version are optional so that DeserializeGraph()
+// can tell a missing value from a zero.
+message HipDnnGraphProto {
+  // The version of this format. A reader accepts the versions it knows.
+  int32 format_version = 1;
+
+  // The graph as written by cudnn_frontend::graph::Graph::serialize() of the
+  // cuDNN compatibility layer of hipDNN.
+  optional bytes graph = 2;
+
+  // The name of the execution plan that was built, which names its engine.
+  optional string plan_name = 3;
+
+  // Size in bytes of the workspace that the execution plan needed when it was
+  // built.
+  optional int64 workspace_size = 4;
+
+  // Whether the plan was selected from the deterministic engines alone.
+  optional bool require_determinism = 5;
+}

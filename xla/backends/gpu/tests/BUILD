@@ -2,11 +2,19 @@
 # verify the IR emitted.
 
 load("@local_config_cuda//cuda:build_defs.bzl", "cuda_library")
-load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_is_configured")
+load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_hipdnn", "if_rocm_is_configured")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:lit.bzl", "enforce_glob", "lit_test_suite_for_gpus")
 load("//xla:xla.default.bzl", "xla_cc_test")
+load(
+    "//xla/stream_executor/gpu:cudnn_frontend.bzl",
+    "CUDNN_FRONTEND_DEPS",
+    "HIPDNN_COPTS",
+    "HIPDNN_FRONTEND_DEPS",
+    "HIPDNN_SUFFIX",
+    "hipdnn_tags",
+)
 load(
     "//xla/tests:build_defs.bzl",
     "AMD_GPU_ANY_BACKEND",
@@ -46,6 +54,77 @@ filegroup(
         "**/*.cc",
         "**/*.h",
     ]),
+)
+
+# Makes a test of convolutions that links it a test of hipDNN: it checks, for
+# every test case, that hipDNN ran the convolutions. See the source.
+cc_library(
+    name = "hipdnn_convolution_test_listener",
+    testonly = True,
+    srcs = ["hipdnn_convolution_test_listener.cc"],
+    deps = [
+        "//xla:debug_options_flags",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/parser:hlo_parser",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_for_library",
+        "@tsl//tsl/platform:path",
+    ],
+    alwayslink = True,
+)
+
+# What the tests of the graphs of a DNN library need from the platform of the
+# library. There is a variant for cuDNN and one for hipDNN, named as
+# cudnn_frontend_cc_library() names the variants of a library.
+cc_library(
+    name = "dnn_graph_test_util",
+    testonly = True,
+    srcs = ["dnn_graph_test_util_cudnn.cc"],
+    hdrs = ["dnn_graph_test_util.h"],
+    tags = [
+        "cuda-only",
+        "gpu",
+    ],
+    deps = [
+        "//xla/backends/gpu:gpu_compiler",
+        "//xla/backends/gpu:nvptx_compiler_impl",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ] + CUDNN_FRONTEND_DEPS,
+)
+
+cc_library(
+    name = "dnn_graph_test_util" + HIPDNN_SUFFIX,
+    testonly = True,
+    srcs = ["dnn_graph_test_util_hipdnn.cc"],
+    hdrs = ["dnn_graph_test_util.h"],
+    copts = HIPDNN_COPTS,
+    tags = hipdnn_tags(),
+    deps = [
+        "//xla/backends/gpu:amdgpu_compiler_impl",
+        "//xla/backends/gpu:gpu_compiler",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor/gpu:cudnn_graph" + HIPDNN_SUFFIX,
+        "//xla/stream_executor/rocm:hip_dnn_graph_proto_cc",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+    ] + HIPDNN_FRONTEND_DEPS,
 )
 
 cc_library(
@@ -1039,6 +1118,52 @@ xla_test(
         AMD_GPU_ANY_BACKEND,
     ],
     shard_count = 2,
+    deps = [
+        ":hlo_pjrt_gpu_test_base",
+        "//xla:array4d",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:shape_util",
+        "//xla:types",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/hlo/testlib:test_helpers",
+        "//xla/stream_executor:semantic_version",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/tests:hlo_pjrt_interpreter_reference_mixin",
+        "//xla/tsl/lib/core:status_test_util",
+        "//xla/tsl/platform:statusor",
+        "//xla/tsl/platform:test",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+# The tests of fused attention that hipDNN runs, with hipDNN. hipDNN has no
+# engine for paged attention, for attention over segments, for a score
+# modifier or for FP8, and computes the gradient of a bias of one shape only.
+xla_test(
+    name = "gpu_fused_mha_hipdnn_test",
+    srcs = ["gpu_fused_mha_test.cc"],
+    args = ["--gtest_filter=" + ":".join([
+        "FlashAttentionBMMScaleBiasSoftmaxBMM.Flash_Attention_BMM1_Bias_Softmax_BMM2_BF16",
+        "FlashAttentionBMMScaleBiasSoftmaxBMM.Flash_Attention_BMM1_Bias_Softmax_BMM2_BF16_Cross_Attention",
+        "FlashAttentionBMMScaleBiasSoftmaxBMM.Flash_Attention_Training_BMM1_Bias_Softmax_BMM2_BF16",
+        "FlashAttentionBMMScaleCausalMaskSoftmaxBMM.*",
+        "FlashAttentionBMMScalePaddingMaskSoftmaxBMM.*",
+        "FlashAttentionBMMScaleSlidingWindowMaskSoftmaxBMM.*",
+        "FlashAttentionBMMScaleSoftmaxBMM.*",
+        "FlashAttentionBMMScaleSoftmaxDropoutBMM.*",
+    ])],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    env = {"XLA_FLAGS": "--xla_gpu_enable_hipdnn=true"},
+    shard_count = 2,
+    tags = ["rocm-only"] + if_rocm_hipdnn(
+        [],
+        ["manual"],
+    ),
     deps = [
         ":hlo_pjrt_gpu_test_base",
         "//xla:array4d",

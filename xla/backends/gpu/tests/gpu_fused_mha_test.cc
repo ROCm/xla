@@ -46,6 +46,18 @@ class MultiHeadedAttentionTest
     : public HloInterpreterReferenceMixin<HloPjRtGpuTestBase> {
  public:
   MultiHeadedAttentionTest() {
+    if (device_description().gpu_compute_capability().IsRocm()) {
+      // On ROCm devices hipDNN runs fused attention, where it is used. It
+      // has a part of what cuDNN has: the test target for hipDNN runs the
+      // tests of that part.
+      if (!HloPjRtGpuTestBase::GetDebugOptionsForTest()
+               .xla_gpu_enable_hipdnn()) {
+        skip_reason_ =
+            "Fused MHA requires hipDNN on ROCm devices "
+            "(--xla_gpu_enable_hipdnn).";
+      }
+      return;
+    }
     if (!device_description().gpu_compute_capability().IsCuda() ||
         device_description().runtime_version() <
             stream_executor::SemanticVersion{12, 0, 0}) {
@@ -65,6 +77,14 @@ class MultiHeadedAttentionTest
 
   se::CudaComputeCapability GetCudaComputeCapability() {
     return device_description().cuda_compute_capability();
+  }
+
+  // Returns whether a test needs a newer cuDNN than the device has. Not on a
+  // ROCm device: what hipDNN has does not go by a version of cuDNN.
+  bool IsCudnnOlderThan(int major, int minor, int patch) {
+    return !device_description().gpu_compute_capability().IsRocm() &&
+           device_description().dnn_version() <
+               stream_executor::SemanticVersion(major, minor, patch);
   }
 
  protected:
@@ -308,8 +328,7 @@ class FlashAttentionBMMScaleCausalMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_BMM1_CausalMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -323,8 +342,7 @@ class FlashAttentionBMMScaleCausalMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_CausalMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -718,8 +736,7 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_BMM1_Bias_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -748,8 +765,7 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_Training_BMM1_Bias_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -762,8 +778,7 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_BMM1_Bias_Softmax_BMM2_Cross_Attention() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention cross attention requires "
                       "cuDNN >= 9.0.0.";
     }
@@ -778,9 +793,7 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
   void TestImpl_Flash_Attention_BMM1_Bias_Softmax_BMM2_Dbias() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
     auto cc = GetCudaComputeCapability();
-    if (device_description().dnn_version() <
-            stream_executor::SemanticVersion(9, 0, 0) ||
-        !cc.IsAtLeastHopper() || cc.minor != 0) {
+    if (IsCudnnOlderThan(9, 0, 0) || !cc.IsAtLeastHopper() || cc.minor != 0) {
       GTEST_SKIP()
           << "Flash Attention dbias requires cuDNN >= 9.0.0 and Hopper arch.";
     }
@@ -943,8 +956,7 @@ class FlashAttentionBMMScaleSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_Training_BMM1_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -958,9 +970,9 @@ class FlashAttentionBMMScaleSoftmaxBMM : public MultiHeadedAttentionTest {
   void TestImpl_Flash_Attention_Training_BMM1_Softmax_BMM2_Deterministic() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
     auto cc = GetCudaComputeCapability();
-    if (device_description().dnn_version() <
-            stream_executor::SemanticVersion(9, 0, 0) ||
-        !cc.IsAtLeastHopper() || cc.minor != 0) {
+    // hipDNN has deterministic kernels on every ROCm device.
+    if (!device_description().gpu_compute_capability().IsRocm() &&
+        (IsCudnnOlderThan(9, 0, 0) || !cc.IsAtLeastHopper() || cc.minor != 0)) {
       GTEST_SKIP() << "Flash Attention deterministic kernels requires cuDNN >= "
                       "9.0.0 and Hopper arch.";
     }
@@ -1064,8 +1076,7 @@ class FlashAttentionBMMScalePaddingMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_PaddingMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     // pass padding mask as bias
@@ -1171,8 +1182,7 @@ class FlashAttentionBMMScaleSlidingWindowMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_SlidingWindowMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 2, 0)) {
+    if (IsCudnnOlderThan(9, 2, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.2.0.";
     }
     // pass sliding window mask as bias
@@ -1301,8 +1311,7 @@ class FlashAttentionBMMScaleSegmentMaskSoftmaxBMM
   template <typename T>
   void TestImpl_Flash_Attention_Training_BMM1_SegmentMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 6, 0)) {
+    if (IsCudnnOlderThan(9, 6, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.6.0.";
     }
     auto cc = GetCudaComputeCapability();
@@ -1365,8 +1374,7 @@ class FlashAttentionPagedAttention : public MultiHeadedAttentionTest {
   template <typename T>
   void TestImpl_Flash_Attention_Paged_Attention() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 5, 0)) {
+    if (IsCudnnOlderThan(9, 5, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.5.0.";
     }
     // Cudnn paged attention where kv is converted to kv blocks with paged table
@@ -1469,8 +1477,7 @@ class FlashAttentionFlexAttention : public MultiHeadedAttentionTest {
   template <typename T>
   void TestImpl_Flash_Attention_Flex_Attention() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 7, 0)) {
+    if (IsCudnnOlderThan(9, 7, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.7.0.";
     }
     // Extend cudnn sdpa soft capping using flex attention
@@ -1519,8 +1526,7 @@ class FlashAttentionBMMScaleSoftmaxDropoutBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_Softmax_Dropout_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (IsCudnnOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
 
@@ -1698,8 +1704,7 @@ TEST_F(FlashAttentionBMMScaleSoftmaxBMMF8,
   if (skip_reason_) {
     GTEST_SKIP() << *skip_reason_;
   }
-  if (device_description().dnn_version() <
-      stream_executor::SemanticVersion(9, 1, 0)) {
+  if (IsCudnnOlderThan(9, 1, 0)) {
     GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.1.0.";
   }
   if (device_description().dnn_version() ==
@@ -1877,8 +1882,7 @@ TEST_F(FlashAttentionBMMScaleSoftmaxBMMF8,
   if (skip_reason_) {
     GTEST_SKIP() << *skip_reason_;
   }
-  if (device_description().dnn_version() <
-      stream_executor::SemanticVersion(9, 1, 0)) {
+  if (IsCudnnOlderThan(9, 1, 0)) {
     GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.1.0.";
   }
   if (device_description().dnn_version() ==
@@ -2059,8 +2063,7 @@ TEST_F(FlashAttentionBMMScaleSoftmaxDropoutBMM,
 TEST_F(FlashAttentionBMMScaleSoftmaxBMMF8,
        Flash_Attention_Bwd_BMM1_NoMask_Softmax_BMM2_F8) {
   if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-  if (device_description().dnn_version() <
-      stream_executor::SemanticVersion(9, 1, 0)) {
+  if (IsCudnnOlderThan(9, 1, 0)) {
     GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.1.0.";
   }
   auto cc = GetCudaComputeCapability();

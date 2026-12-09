@@ -31,6 +31,11 @@ load(
     "tf_additional_cudnn_plugin_copts",
 )
 load(
+    "//xla/stream_executor/gpu:cudnn_frontend.bzl",
+    "HIPDNN_FRONTEND_DEPS",
+    "cudnn_frontend_cc_library",
+)
+load(
     "//xla/tests:build_defs.bzl",
     "NVIDIA_GPU_ANY_BACKEND",
     "NVIDIA_GPU_BACKENDS",
@@ -599,6 +604,7 @@ cc_library(
         "//xla/stream_executor:semantic_version",
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/gpu:cudnn_graph",
         "//xla/stream_executor/gpu:scoped_activate_context",
         "//xla/stream_executor/platform:initialize",
         "//xla/tsl/cuda:cudnn",
@@ -613,6 +619,7 @@ cc_library(
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/container:inlined_vector",
+        "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
@@ -677,14 +684,14 @@ xla_cc_test(
     ],
 )
 
-cc_library(
+cudnn_frontend_cc_library(
     name = "cudnn_sdpa_score_mod",
     srcs = ["cudnn_sdpa_score_mod.cc"],
     hdrs = ["cudnn_sdpa_score_mod.h"],
-    tags = [
-        "cuda-only",
-        "gpu",
+    cudnn_deps = [
+        "@cudnn_frontend_archive//:cudnn_frontend",
     ],
+    hipdnn_deps = HIPDNN_FRONTEND_DEPS,
     deps = [
         "//xla:xla_data_proto_cc",
         "//xla/hlo/ir:hlo",
@@ -698,7 +705,6 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/strings",
-        "@cudnn_frontend_archive//:cudnn_frontend",
     ],
 )
 
@@ -2475,6 +2481,7 @@ xla_test(
         "//xla/stream_executor:platform",
         "//xla/stream_executor:platform_manager",
         "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/gpu:cudnn_graph_builders",
         "//xla/tsl/protobuf:dnn_proto_cc",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/status:status_macros",

@@ -42,6 +42,7 @@ limitations under the License.
 #include "xla/service/gpu/cublas_cudnn.h"
 #include "xla/service/gpu/cudnn_support_utils.h"
 #include "xla/service/gpu/gpu_conv_runner.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
 #include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu/stream_executor_util.h"
 #include "xla/shape.h"
@@ -170,6 +171,16 @@ bool IsSupportedCudnnFusion(const HloInstruction& instr,
   if (!algorithm_util::IsSupportedByCudnn(algorithm)) {
     VLOG(1) << "Fusion contains a precision config not supported by cudnn.";
     return false;
+  }
+
+  const se::GpuComputeCapability& gpu_version =
+      target_config.device_description.gpu_compute_capability();
+  if (gpu_version.IsRocm()) {
+    // On a ROCm device the cuDNN fusions are compiled with hipDNN, if it is
+    // used, which runs the convolutions among them. The DNN version of the
+    // device is the one of MIOpen.
+    return IsHipDnnEnabled(debug_options, gpu_version) &&
+           IsCudnnFusion(instr) && hero->opcode() == HloOpcode::kConvolution;
   }
 
   if (target_config.device_description.dnn_version().major_version() < 9) {
@@ -414,7 +425,12 @@ bool CudnnBackend::IsSupported(const HloInstruction& instr) {
   }
 
   if (instr.opcode() == HloOpcode::kCustomCall) {
-    return IsCustomCallToDnnConvolution(instr);
+    // On a ROCm device the convolution custom calls are run by MIOpen, see
+    // MIOpenBackend.
+    return !target_config()
+                .device_description.gpu_compute_capability()
+                .IsRocm() &&
+           IsCustomCallToDnnConvolution(instr);
   }
 
   return false;
@@ -422,7 +438,7 @@ bool CudnnBackend::IsSupported(const HloInstruction& instr) {
 
 absl::StatusOr<std::unique_ptr<BackendConfig>> CudnnBackend::GetDefaultConfig(
     const HloInstruction& instr) {
-  if (IsCustomCallToDnnConvolution(instr)) {
+  if (instr.opcode() == HloOpcode::kCustomCall && IsSupported(instr)) {
     // If the instruction is a custom call to a DnnConvolution, we can return
     // the default config.
     auto config = std::make_unique<BackendConfig>();
