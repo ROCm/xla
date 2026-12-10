@@ -327,6 +327,46 @@ def _find_rocsolver_config(rocm_install_path):
   return rocsolver_config
 
 
+# The oldest hipDNN frontend whose cuDNN compatibility headers XLA is built
+# with.
+_MIN_HIPDNN_FRONTEND_VERSION = (0, 7, 0)
+
+
+def _find_hipdnn_config(rocm_install_path):
+  """Returns the version of the hipDNN frontend that XLA can be built with.
+
+  Unlike the other components, hipDNN is optional: a ROCm installation without
+  it, without its cuDNN compatibility headers, or with a frontend older than
+  the one XLA is written against is a valid configuration, in which XLA is
+  built without hipDNN support. The version is reported as 0 then, instead of
+  raising ConfigError.
+
+  Only headers are looked for. The frontend is header-only, and the hipDNN
+  backend library is loaded at run time.
+  """
+  frontend_path = os.path.join(rocm_install_path, "include/hipdnn/frontend")
+  version_file = os.path.join(frontend_path,
+                              "hipdnn_frontend/version_number.h")
+  cudnn_compatibility_header = os.path.join(
+      frontend_path, "hipdnn_compatibility/cudnn/cudnn_frontend.h")
+
+  version_number = 0
+  if os.path.exists(version_file) and os.path.exists(
+      cudnn_compatibility_header):
+    try:
+      version = (
+          _get_header_version(version_file, "HIPDNN_FRONTEND_VERSION_MAJOR"),
+          _get_header_version(version_file, "HIPDNN_FRONTEND_VERSION_MINOR"),
+          _get_header_version(version_file, "HIPDNN_FRONTEND_VERSION_PATCH"),
+      )
+      if version >= _MIN_HIPDNN_FRONTEND_VERSION:
+        version_number = _get_composite_version_number(*version)
+    except ConfigError:
+      pass
+
+  return {"hipdnn_version_number": version_number}
+
+
 def find_rocm_config():
   """Returns a dictionary of ROCm components config info."""
   rocm_install_path = _get_rocm_install_path()
@@ -348,6 +388,7 @@ def find_rocm_config():
   result.update(_find_hipsparse_config(rocm_install_path))
   result.update(_find_hipsolver_config(rocm_install_path))
   result.update(_find_rocsolver_config(rocm_install_path))
+  result.update(_find_hipdnn_config(rocm_install_path))
 
   return result
 

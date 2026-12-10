@@ -26,8 +26,10 @@ limitations under the License.
 #include "llvm/IR/Module.h"
 #include "xla/backends/gpu/gpu_compiler.h"
 #include "xla/backends/gpu/hlo/analysis/alias_info.h"
+#include "xla/backends/gpu/hlo/transforms/compiled_cudnn_graph_cache.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/service/compiler.h"
+#include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/stream_executor/device_description.h"
@@ -64,12 +66,24 @@ class AMDGPUCompiler : public GpuCompiler {
       const se::DeviceDescription& device_description, bool relocatable,
       const HloModule* debug_module, std::optional<int> shard_number) override;
 
+  // Compiles the cuDNN fusions and the cuDNN custom calls of `module` with
+  // hipDNN, if hipDNN is used.
+  absl::Status RunCudnnCompilerPasses(HloModule* module,
+                                      se::StreamExecutor* stream_exec,
+                                      const GpuTargetConfig& gpu_target_config,
+                                      BinaryMap* dnn_compiled_graphs) override;
+
  private:
   AMDGPUCompiler(const AMDGPUCompiler&) = delete;
   AMDGPUCompiler& operator=(const AMDGPUCompiler&) = delete;
 
   std::vector<std::string> GetLLVMCommandLineOptions(
       const DebugOptions& debug_options) const override;
+
+  // The hipDNN graphs that were built, across the compilations of this
+  // compiler: the same fusion is built by the autotuner and by
+  // RunCudnnCompilerPasses().
+  CompiledCudnnGraphCache cudnn_graph_cache_;
 };
 
 }  // namespace gpu

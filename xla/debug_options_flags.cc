@@ -389,6 +389,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_pgle_profile_file_or_directory_path("");
   opts.set_xla_gpu_memory_limit_slop_factor(95);
   opts.set_xla_gpu_enable_highest_priority_async_stream(true);
+  opts.set_xla_gpu_enable_hipdnn(false);
 
   opts.set_xla_gpu_pipeline_all_reduce(
       DebugOptions::COLLECTIVE_PIPELINING_MODE_DEFAULT);
@@ -2716,6 +2717,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
             &DebugOptions::set_xla_gpu_enable_highest_priority_async_stream),
         debug_options->xla_gpu_enable_highest_priority_async_stream(),
         "Enable async stream to have the highest priority."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_enable_hipdnn",
+        bool_setter_for(&DebugOptions::set_xla_gpu_enable_hipdnn),
+        debug_options->xla_gpu_enable_hipdnn(),
+        "On ROCm devices, run the operations that go to the graph API of cuDNN "
+        "on CUDA devices with hipDNN: the convolutions that hipDNN supports, "
+        "and fused attention. The other ones, and all of them when this is "
+        "false, are run by MIOpen. No effect on other devices."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_enable_pipelined_all_reduce",
         legacy_collective_pipelining_setter_for(

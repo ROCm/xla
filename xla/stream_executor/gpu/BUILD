@@ -53,6 +53,12 @@ load(
     "//xla/tsl/platform/default:cuda_build_defs.bzl",
     "if_cuda_is_configured",
 )
+load(
+    ":cudnn_frontend.bzl",
+    "CUDNN_FRONTEND_DEPS",
+    "HIPDNN_FRONTEND_DEPS",
+    "cudnn_frontend_cc_library",
+)
 
 package(
     # copybara:uncomment default_applicable_licenses = ["//tensorflow:license"],
@@ -63,6 +69,61 @@ package(
 package_group(
     name = "friends",
     packages = stream_executor_gpu_friends(),
+)
+
+# The graph of the cuDNN frontend API as a dnn::DnnGraph. It is defined by the
+# DNN plugin of the platform: //xla/stream_executor/cuda:cudnn_plugin for
+# cuDNN, //xla/stream_executor/rocm:hipdnn_plugin for hipDNN.
+cudnn_frontend_cc_library(
+    name = "cudnn_graph",
+    hdrs = ["cudnn_graph.h"],
+    cudnn_deps = CUDNN_FRONTEND_DEPS,
+    cudnn_frontend_deps = [
+        "//xla/stream_executor/cuda:cudnn_sdpa_score_mod",
+    ],
+    hipdnn_deps = HIPDNN_FRONTEND_DEPS,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor:semantic_version",
+        "//xla/stream_executor:stream",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+# The graphs of scaled dot product attention, for cuDNN and for hipDNN.
+cudnn_frontend_cc_library(
+    name = "cudnn_graph_builders",
+    srcs = ["cudnn_graph_builders.cc"],
+    cudnn_deps = CUDNN_FRONTEND_DEPS + [
+        "//xla/stream_executor/cuda:cudnn_plugin",
+    ],
+    cudnn_frontend_deps = [
+        ":cudnn_graph",
+        "//xla/stream_executor/cuda:cudnn_sdpa_score_mod",
+    ],
+    hipdnn_deps = HIPDNN_FRONTEND_DEPS + [
+        "//xla/stream_executor/rocm:hipdnn_plugin",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/stream_executor:engine_options",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/cuda:cudnn_frontend_helpers",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+    ],
 )
 
 cc_library(

@@ -51,6 +51,8 @@ class MIOpenCTCLossDescriptor;
 class MIOpenSupport : public dnn::DnnSupport {
  public:
   explicit MIOpenSupport(StreamExecutor* parent);
+  // Defined where MIOpenAccess is, so that a class can derive from this one.
+  ~MIOpenSupport() override;
 
   absl::Status Init() override;
   absl::StatusOr<stream_executor::dnn::VersionInfo> GetVersion() override;

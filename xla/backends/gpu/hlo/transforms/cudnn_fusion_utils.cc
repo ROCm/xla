@@ -123,6 +123,13 @@ bool IsEpilogueOpSupportedByCuDNN(const HloInstruction& hlo,
     return false;
   }
 
+  // On ROCm devices the fusions are run by hipDNN. ConvFusionRewriter gives a
+  // fusion exactly what hipDNN runs with a convolution
+  // (MatchHipDnnConvEpilogue): nothing is added to that.
+  if (device_info.gpu_compute_capability().IsRocm()) {
+    return false;
+  }
+
   // cuDNN only supports epilogues on Ampere and above.
   const se::CudaComputeCapability* cuda_cc =
       device_info.gpu_compute_capability().cuda_compute_capability();

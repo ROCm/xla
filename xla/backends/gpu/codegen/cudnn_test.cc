@@ -13,15 +13,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/algorithm/container.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
@@ -33,9 +33,9 @@ limitations under the License.
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
-#include "tsl/platform/path.h"
 #include "xla/backends/core/autotuner/backends.pb.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fusion_compiler.h"
+#include "xla/backends/gpu/tests/dnn_graph_test_util.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/comparison_util.h"
 #include "xla/debug_options_flags.h"
@@ -55,8 +55,8 @@ limitations under the License.
 #include "xla/service/hlo_module_config.h"
 #include "xla/service/pattern_matcher.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
-#include "xla/stream_executor/cuda/cuda_dnn.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/gpu/cudnn_graph.h"
 #include "xla/stream_executor/platform_manager.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/stream_executor/stream_executor.h"
@@ -65,6 +65,7 @@ limitations under the License.
 #include "xla/tsl/platform/test.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/platform/path.h"
 
 namespace xla::gpu {
 namespace {
@@ -95,12 +96,6 @@ class CuDnnFusionTest
   se::CudaComputeCapability get_cuda_cc() const {
     return device_description().cuda_compute_capability();
   }
-  bool IsAtLeastAmpereWithCuDnn9() {
-    return get_cuda_cc().IsAtLeastAmpere() &&
-           gpu_target_config()
-                   .device_description.dnn_version()
-                   .major_version() >= 9;
-  }
   bool IsAtLeastCuDnnVersion(int major_version, int minor_version) {
     const se::SemanticVersion version =
         gpu_target_config().device_description.dnn_version();
@@ -116,9 +111,9 @@ class CuDnnFusionTest
 
  protected:
   void SetUp() override {
-    if (!IsAtLeastAmpereWithCuDnn9()) {
-      GTEST_SKIP()
-          << "cuDNN GEMM fusion is not tested before Ampere / cuDNN 9.";
+    if (const std::optional<std::string> reason =
+            DnnGraphTestSkipReason(device_description())) {
+      GTEST_SKIP() << *reason;
     }
   }
 };

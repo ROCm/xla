@@ -895,6 +895,12 @@ message DebugOptions {
 
   optional bool xla_gpu_enable_highest_priority_async_stream = 216;
 
+  // If true, the operations that go to the graph API of cuDNN on a CUDA device
+  // go to hipDNN on a ROCm device: the convolutions that hipDNN supports, and
+  // fused attention. The other ones, and all of them when this is false, are
+  // run by MIOpen. Has no effect on other devices.
+  optional bool xla_gpu_enable_hipdnn = 595;
+
   // If true, will enable host memory offloading on a device.
   optional bool xla_gpu_enable_host_memory_offloading = 296;
 
@@ -2157,7 +2163,7 @@ message DebugOptions {
   }
   optional TempBufferMode xla_gpu_experimental_temp_buffer_mode = 593;
 
-  // Next id: 595
+  // Next id: 596
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

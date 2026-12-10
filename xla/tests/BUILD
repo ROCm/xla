@@ -19,6 +19,7 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
 load(
     "@local_config_rocm//rocm:build_defs.bzl",
+    "if_rocm_hipdnn",
     "if_rocm_is_configured",
 )
 load("//xla:package_groups.bzl", "xla_test_friend_package_group")
@@ -1688,6 +1689,299 @@ xla_test(
         "@com_google_absl//absl/status:statusor",
     ],
 )
+
+# The convolution tests above as tests of hipDNN, which runs the convolutions
+# of ROCm devices with --xla_gpu_enable_hipdnn: as cuDNN fusions, like the
+# graph API of cuDNN runs them on CUDA devices. Without the flag MIOpen runs
+# them, and with it MIOpen still runs those that hipDNN does not support, so
+# that a test that passes says nothing about hipDNN by itself. Each of these
+# tests therefore links a listener that fails a test case unless hipDNN ran its
+# convolutions (//xla/backends/gpu/tests:hipdnn_convolution_test_listener).
+# The test cases that have no convolution for hipDNN are named, with the
+# reason, and fail if hipDNN runs one of theirs after all.
+#
+# They are defined only where XLA is built with hipDNN, an optional part of a
+# ROCm toolkit.
+
+# The flags of every one of these tests. The listener reads the convolutions
+# from the optimized modules that the compiler dumps.
+_HIPDNN_FLAGS = "--xla_gpu_enable_hipdnn=true --xla_dump_to=sponge --xla_dump_hlo_as_text"
+
+# The variants of a test: the suffix of the name, the flags that are added to
+# _HIPDNN_FLAGS, and whether the variant exists for a test that has no variant
+# without autotuning above.
+_HIPDNN_VARIANTS = [
+    # The default of the compiler: the layout NCHW, and the autotuner chooses
+    # between the two engines of hipDNN.
+    ("", "", True),
+    # hipDNN gets the convolutions in the layout NHWC. (The tests with
+    # "gpu_alternative_layout" above set their option for NVIDIA GPUs only.)
+    ("_nhwc", " --xla_gpu_force_conv_nhwc=true", True),
+    # Without autotuning the first engine of hipDNN runs every convolution.
+    ("_autotune_disabled", " --xla_gpu_autotune_level=0", False),
+]
+
+_CONVOLUTION_TEST_DEPS = [
+    ":client_library_test_runner_mixin",
+    ":hlo_pjrt_interpreter_reference_mixin",
+    ":hlo_pjrt_test_base",
+    ":xla_internal_test_main",  # fixdeps: keep
+    "//xla:array2d",
+    "//xla:array4d",
+    "//xla:error_spec",
+    "//xla:literal",
+    "//xla:literal_util",
+    "//xla:shape_util",
+    "//xla:types",
+    "//xla:window_util",
+    "//xla:xla_data_proto_cc",
+    "//xla/hlo/builder:padding",
+    "//xla/hlo/builder:xla_builder",
+    "//xla/service:hlo_runner_interface",
+    "//xla/stream_executor:device_description",
+    "//xla/tests:xla_test_backend_predicates",
+    "@com_google_absl//absl/status:statusor",
+    "@com_google_absl//absl/strings",
+    "@com_google_googletest//:gtest",
+    "@eigen_archive//:eigen3",
+]
+
+_CONVOLUTION_1D_TEST_DEPS = [
+    ":client_library_test_runner_mixin",
+    ":hlo_pjrt_interpreter_reference_mixin",
+    ":hlo_pjrt_test_base",
+    ":xla_internal_test_main",
+    "//xla:array3d",
+    "//xla:error_spec",
+    "//xla:literal",
+    "//xla:literal_util",
+    "//xla:shape_util",
+    "//xla:xla_data_proto_cc",
+    "//xla/hlo/builder:padding",
+    "//xla/hlo/builder:xla_builder",
+    "//xla/tests:xla_test_backend_predicates",
+    "//xla/tsl/platform:test",
+    "@eigen_archive//:eigen3",
+]
+
+_CONVOLUTION_VARIANTS_TEST_DEPS = [
+    ":client_library_test_runner_mixin",
+    ":hlo_pjrt_interpreter_reference_mixin",
+    ":hlo_pjrt_test_base",
+    ":xla_internal_test_main",  # fixdeps: keep
+    "//xla:array3d",
+    "//xla:array4d",
+    "//xla:error_spec",
+    "//xla:literal",
+    "//xla:literal_util",
+    "//xla:reference_util",
+    "//xla:xla_data_proto_cc",
+    "//xla/hlo/builder:padding",
+    "//xla/hlo/builder:xla_builder",
+    "//xla/tests:xla_test_backend_predicates",
+    "//xla/tsl/platform:test",
+    "@com_google_absl//absl/types:span",
+]
+
+_CONVOLUTION_DIMENSION_NUMBERS_TEST_DEPS = [
+    ":client_library_test_runner_mixin",
+    ":hlo_pjrt_interpreter_reference_mixin",
+    ":hlo_pjrt_test_base",
+    ":xla_internal_test_main",  # fixdeps: keep
+    "//xla:array4d",
+    "//xla:error_spec",
+    "//xla:literal",
+    "//xla:literal_util",
+    "//xla:reference_util",
+    "//xla:shape_util",
+    "//xla/hlo/builder:padding",
+    "//xla/hlo/builder:xla_builder",
+    "//xla/hlo/testlib:test",
+    "//xla/tsl/platform:errors",
+    "//xla/tsl/platform:test",
+    "@com_google_absl//absl/status:status_macros",
+    "@com_google_absl//absl/status:statusor",
+]
+
+_CONV_DEPTHWISE_TEST_DEPS = [
+    ":conv_depthwise_common",
+    ":hlo_pjrt_interpreter_reference_mixin",
+    ":hlo_pjrt_test_base",
+    ":xla_internal_test_main",  # fixdeps: keep
+    "//xla:error_spec",
+    "//xla/hlo/ir:hlo",
+    "//xla/hlo/testlib:test",
+    "//xla/hlo/transforms:despecializer",
+    "//xla/hlo/transforms/simplifiers:float_normalization",
+    "//xla/tsl/platform:errors",
+    "//xla/tsl/platform:test",
+    "@com_google_absl//absl/status",
+    "@com_google_absl//absl/status:status_macros",
+]
+
+_CONV_DEPTHWISE_BACKPROP_FILTER_TEST_DEPS = [
+    ":hlo_pjrt_interpreter_reference_mixin",
+    ":hlo_pjrt_test_base",
+    ":xla_test_backend_predicates",
+    "//xla:error_spec",
+    "//xla/hlo/testlib:test",
+    "@com_google_absl//absl/algorithm:container",
+    "@com_google_absl//absl/strings",
+    "@com_google_absl//absl/strings:str_format",
+    "@com_google_googletest//:gtest_main",
+]
+
+_GROUPED_CONVOLUTION_TEST_DEPS = [
+    ":hlo_pjrt_interpreter_reference_mixin",
+    ":hlo_pjrt_test_base",
+    ":test_utils",
+    "//xla:error_spec",
+    "//xla:literal",
+    "//xla/hlo/ir:hlo",
+    "//xla/hlo/testlib:test",
+    "//xla/hlo/transforms:despecializer",
+    "//xla/hlo/transforms/simplifiers:float_normalization",
+    "//xla/tsl/platform:errors",
+    "//xla/tsl/platform:statusor",
+    "@com_google_absl//absl/algorithm:container",
+    "@com_google_absl//absl/status",
+    "@com_google_absl//absl/status:status_macros",
+    "@com_google_absl//absl/strings",
+    "@com_google_absl//absl/strings:str_format",
+    "@com_google_googletest//:gtest_main",
+]
+
+[
+    xla_test(
+        name = name + "_hipdnn" + suffix + "_test",
+        timeout = "long",
+        srcs = [src],
+        backends = [AMD_GPU_ANY_BACKEND],
+        env = {
+            "XLA_FLAGS": _HIPDNN_FLAGS + flags + more_flags,
+            "XLA_HIPDNN_NO_FUSION_TESTS": ":".join(no_fusion_tests),
+        },
+        shard_count = shard_count,
+        tags = [
+            "optonly",
+            "rocm-only",
+        ],
+        deps = deps + [
+            "//xla/backends/gpu/tests:hipdnn_convolution_test_listener",
+        ],
+    )
+    for name, src, has_autotune_disabled, more_flags, shard_count, no_fusion_tests, deps in if_rocm_hipdnn([
+        (
+            "convolution",
+            "convolution_test.cc",
+            True,
+            "",
+            10,
+            [
+                # hipDNN runs convolutions with one to three spatial
+                # dimensions: MIOpen runs these.
+                "ConvolutionHloTest.TestConv0D",
+                "*.Convolve2D_NoSpatialDims/*",
+                # The compiler makes a multiplication and a reduction of a
+                # convolution with one input and one output feature whose
+                # window is its whole input (f16, f32 and bf16).
+                "ConvolutionTest.Convolve_bf16_1x1x1x2_1x1x1x2_Valid",
+                "Convolve_1x1x1x2_1x1x1x2_Valid/1.Types",
+                "Convolve_1x1x1x2_1x1x1x2_Valid/2.Types",
+                # The operands are constants, and the compiler computes the
+                # convolution itself (f16 and f32).
+                "ForwardPassConvolution_3x3x256_256_OutputZ_Iota/1.Types",
+                "ForwardPassConvolution_3x3x256_256_OutputZ_Iota/2.Types",
+            ],
+            _CONVOLUTION_TEST_DEPS,
+        ),
+        (
+            "convolution_1d",
+            "convolution_test_1d.cc",
+            True,
+            "",
+            8,
+            [
+                # The compiler makes a multiplication of a convolution with
+                # one feature and a window of the size 1.
+                "*Convolve1D1WindowTestFloat.Convolve1D1Window/0",
+                "*Convolve1D1WindowTestHalf.Convolve1D1Window/0",
+            ],
+            _CONVOLUTION_1D_TEST_DEPS,
+        ),
+        (
+            "convolution_variants",
+            "convolution_variants_test.cc",
+            False,
+            # The operands of the convolutions of this test are constants.
+            # The compiler computes such a convolution itself unless it is
+            # kept from it.
+            " --xla_disable_hlo_passes=constant_folding",
+            6,
+            [
+                # The compiler makes a multiplication, with a reduction where
+                # the window has more than one element, of a convolution with
+                # one input and one output feature whose window is its whole
+                # input.
+                "ConvolutionVariantsTest.Filter1x1x1x1Input16x1x1x1",
+                "ConvolutionVariantsTest.Filter1x1x1x1Input1x2x3x1GeneralPadding",
+                "ConvolutionVariantsTest.Filter1x1x1x1Input1x2x3x1NoPadding",
+                "ConvolutionVariantsTest.Filter1x1x2x2Input16x1x2x2",
+                "ConvolutionVariantsTest.Filter1x1x2x2Input3x1x2x2",
+                "ConvolutionVariantsTest.Filter1x1x8x8Input16x1x8x8",
+                "ConvolutionVariantsTest.Filter1x2in1x2",
+                "ConvolutionVariantsTest.Filter1x2in2x2",
+                "ConvolutionVariantsTest.Filter2x1in2x2",
+                "ConvolutionVariantsTest.Filter2x2in2x2",
+                "ConvolutionVariantsTest.Flat1x1",
+                "ConvolutionVariantsTest.Minimal",
+                "ConvolutionVariantsTest.MinimalWithBatch",
+            ],
+            _CONVOLUTION_VARIANTS_TEST_DEPS,
+        ),
+        (
+            "convolution_dimension_numbers",
+            "convolution_dimension_numbers_test.cc",
+            False,
+            "",
+            1,
+            [
+                # These fail before anything is compiled, as they should.
+                "ConvolutionDimensionNumbersTest.Invalid*",
+            ],
+            _CONVOLUTION_DIMENSION_NUMBERS_TEST_DEPS,
+        ),
+        (
+            "conv_depthwise",
+            "conv_depthwise_test.cc",
+            False,
+            "",
+            6,
+            [],
+            _CONV_DEPTHWISE_TEST_DEPS,
+        ),
+        (
+            "conv_depthwise_backprop_filter",
+            "conv_depthwise_backprop_filter_test.cc",
+            False,
+            "",
+            10,
+            [],
+            _CONV_DEPTHWISE_BACKPROP_FILTER_TEST_DEPS,
+        ),
+        (
+            "grouped_convolution",
+            "grouped_convolution_test.cc",
+            False,
+            "",
+            5,
+            [],
+            _GROUPED_CONVOLUTION_TEST_DEPS,
+        ),
+    ])
+    for suffix, flags, always in _HIPDNN_VARIANTS
+    if always or has_autotune_disabled
+]
 
 xla_test(
     name = "convolution_cudnn_test",

@@ -42,6 +42,7 @@ cc_library(
         "//xla/hlo/transforms/simplifiers:algebraic_simplifier",
         "//xla/service:gpu_topology",
         "//xla/service:hlo_module_config",
+        "//xla/service/gpu:hipdnn_support_utils",
         "//xla/stream_executor:device_description",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",

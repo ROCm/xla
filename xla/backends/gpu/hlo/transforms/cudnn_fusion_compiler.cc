@@ -41,7 +41,6 @@ limitations under the License.
 #include "third_party/cudnn_frontend/include/cudnn_frontend_utils.h"
 #include "third_party/cudnn_frontend/include/cudnn_frontend_version.h"
 #include "third_party/gpus/cudnn/cudnn_version.h"
-#include "tsl/platform/tensor_float_32_utils.h"
 #include "xla/backends/gpu/hlo/transforms/block_scaling_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/compiled_cudnn_graph_cache.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fusion_utils.h"
@@ -64,6 +63,7 @@ limitations under the License.
 #include "xla/service/dump.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/gpu/cudnn_support_utils.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
 #include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu/stream_executor_util.h"
 #include "xla/service/hlo.pb.h"
@@ -71,16 +71,17 @@ limitations under the License.
 #include "xla/shape.h"
 #include "xla/shape_util.h"
 #include "xla/status_macros.h"
-#include "xla/stream_executor/cuda/cuda_dnn.h"
 #include "xla/stream_executor/cuda/cudnn_frontend_helpers.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/dnn.h"
 #include "xla/stream_executor/engine_options.h"
+#include "xla/stream_executor/gpu/cudnn_graph.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/protobuf/dnn.pb.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/platform/tensor_float_32_utils.h"
 
 namespace xla {
 namespace gpu {
@@ -462,15 +463,21 @@ class GemmDimensionAdapter {
 class ConvDimensionAdapter {
   explicit ConvDimensionAdapter(const HloInstruction& conv,
                                 ConvolutionKind convolution_kind,
-                                ConvolutionDimensionNumbers dums)
-      : conv_(conv), convolution_kind_(convolution_kind), dums_(dums) {}
+                                ConvolutionDimensionNumbers dums,
+                                bool packed_strides)
+      : conv_(conv),
+        convolution_kind_(convolution_kind),
+        dums_(dums),
+        packed_strides_(packed_strides) {}
 
  public:
   const HloInstruction& conv_;
   ConvolutionKind convolution_kind_;
 
+  // `gpu_device_info` is the device that the fusion is compiled for.
   static absl::StatusOr<std::optional<ConvDimensionAdapter>> Create(
-      const HloFusionInstruction& fusion, const HloComputation& computation) {
+      const HloFusionInstruction& fusion, const HloComputation& computation,
+      const se::DeviceDescription& gpu_device_info) {
     const HloInstruction* maybe_conv = hlo_query::GetFirstInstructionWithOpcode(
         computation, HloOpcode::kConvolution);
     if (maybe_conv == nullptr) {
@@ -503,8 +510,13 @@ class ConvDimensionAdapter {
                    dnums_for_layout.kernel_spatial_dimensions(i) ==
                        dnums_for_layout.output_spatial_dimensions(i));
     }
-    return ConvDimensionAdapter{*maybe_conv, convolution_kind,
-                                dnums_for_layout};
+    // hipDNN, which is behind the cuDNN frontend API on ROCm devices, takes
+    // the memory layout of a tensor from all of its strides, the ones of the
+    // dimensions of size one included.
+    const bool packed_strides =
+        gpu_device_info.gpu_compute_capability().IsRocm();
+    return ConvDimensionAdapter{*maybe_conv, convolution_kind, dnums_for_layout,
+                                packed_strides};
   }
 
   int64_t HloDimToCudnnDim(int64_t hlo_dim) const {
@@ -550,6 +562,35 @@ class ConvDimensionAdapter {
     return nullptr;
   };
 
+  // Returns the strides of a packed tensor that has the dimensions `sizes`,
+  // given in the order of cuDNN (N, C, spatial dimensions), and the layout of
+  // the result of the convolution. A dummy spatial dimension is on the major
+  // side of the first spatial dimension, where DimensionsAndStrides() puts
+  // it.
+  std::vector<int64_t> PackedStrides(const std::vector<int64_t>& sizes) const {
+    const Shape& shape = conv_.shape();
+    const Layout layout = shape.has_layout()
+                              ? shape.layout()
+                              : LayoutUtil::GetDefaultLayoutForShape(shape);
+    const int64_t dummy_spatial_dims =
+        std::max<int64_t>(0, 2 - dums_.output_spatial_dimensions_size());
+    std::vector<int64_t> strides(sizes.size(), 1);
+    int64_t accumulator = 1;
+    for (const int64_t hlo_dim : layout.minor_to_major()) {
+      const int64_t cudnn_dim = HloDimToCudnnDim(hlo_dim);
+      strides[cudnn_dim] = accumulator;
+      accumulator *= sizes[cudnn_dim];
+      if (dummy_spatial_dims > 0 &&
+          hlo_dim == dums_.output_spatial_dimensions(0)) {
+        for (int64_t i = 0; i < dummy_spatial_dims; ++i) {
+          strides[2 + i] = accumulator;
+          accumulator *= sizes[2 + i];
+        }
+      }
+    }
+    return strides;
+  }
+
   std::optional<CudnnTensorLayout> DimensionsAndStrides(
       const HloInstruction& hlo) {
     int64_t spatial_dims =
@@ -580,6 +621,9 @@ class ConvDimensionAdapter {
             result.strides[cudnn_dim] = 1;
           }
         }
+        if (packed_strides_) {
+          result.strides = PackedStrides(result.sizes);
+        }
         return result;
       }
 
@@ -588,6 +632,9 @@ class ConvDimensionAdapter {
       if (hlo.shape().dimensions().size() == 1) {
         result.sizes[1] = hlo.shape().dimensions(0);
         result.strides[1] = 1;
+        if (packed_strides_) {
+          result.strides = PackedStrides(result.sizes);
+        }
         return result;
       }
 
@@ -617,6 +664,11 @@ class ConvDimensionAdapter {
       int64_t dummy_stride = 1;
       if (dums_.input_spatial_dimensions_size() > 0) {
         dummy_stride = logical_strides[dums_.input_spatial_dimensions(0)];
+        if (packed_strides_) {
+          // The stride that the dummy dimension has in a packed tensor, where
+          // it is on the major side of the first spatial dimension.
+          dummy_stride *= logical_dims[dums_.input_spatial_dimensions(0)];
+        }
       }
       result.strides.push_back(dummy_stride);
     }
@@ -630,6 +682,11 @@ class ConvDimensionAdapter {
 
  private:
   ConvolutionDimensionNumbers dums_;
+  // Whether every dimension of a tensor gets the stride that it has in a
+  // packed tensor: a dummy spatial dimension instead of the stride of the
+  // first spatial dimension, and a dimension that a tensor is broadcast along
+  // instead of 0.
+  bool packed_strides_;
 };
 
 template <PrimitiveType XlaT, typename T>
@@ -680,12 +737,30 @@ HandleConstantHloToCudnnGraph(const HloInstruction& hlo, graph::Graph& graph,
       return LiteralToCudnnTensor<S32, int32_t>(hlo, graph, rank,
                                                 is_gemm_or_conv);
     case S8:
-      return LiteralToCudnnTensor<S8, int8_t>(hlo, graph, rank,
-                                              is_gemm_or_conv);
+      // The cuDNN frontend has no int8 scalars: an int8 constant is an int32
+      // scalar, which is also what an int8_t converts to implicitly.
+      return LiteralToCudnnTensor<S8, int32_t>(hlo, graph, rank,
+                                               is_gemm_or_conv);
     default:
       return absl::UnimplementedError(absl::StrCat(
           "Unsupported constant type: ", PrimitiveType_Name(constant_type),
           " in instruction: ", hlo.ToString()));
+  }
+}
+
+// Sets the reordering type that the scales of a block scaled dot have. Not
+// every implementation of the cuDNN frontend API has reordering types.
+template <typename TensorAttributes>
+absl::Status SetBlockScaleReorderingType(TensorAttributes& scale) {
+  if constexpr (requires {
+                  scale.set_reordering_type(fe::TensorReordering_t::F8_128x4);
+                }) {
+    scale.set_reordering_type(fe::TensorReordering_t::F8_128x4);
+    return absl::OkStatus();
+  } else {
+    return absl::UnimplementedError(
+        "Block scaled dots are not supported: the cuDNN frontend has no "
+        "tensor reordering types.");
   }
 }
 
@@ -793,9 +868,11 @@ HandleMaximumToCudnnGraph(
                              .set_compute_data_type(compute_dtype));
 }
 
-// Traverses fusion computations and creates cuDNN graphs out of them.
-absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
-    const HloFusionInstruction& fusion) {
+// Traverses fusion computations and creates cuDNN graphs out of them. To be
+// called through HloFusionToCuDnnGraph().
+absl::StatusOr<se::gpu::CudnnGraph> DescribeHloFusionAsCuDnnGraph(
+    const HloFusionInstruction& fusion,
+    const se::DeviceDescription& gpu_device_info) {
   const HloComputation& computation = *fusion.fused_instructions_computation();
   VLOG(5) << fusion.ToString();
   VLOG(5) << computation.ToString();
@@ -810,8 +887,9 @@ absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
       hlo_to_cudnn;
   ABSL_ASSIGN_OR_RETURN(std::optional<GemmDimensionAdapter> gemm_adapter,
                         GemmDimensionAdapter::Create(computation));
-  ABSL_ASSIGN_OR_RETURN(std::optional<ConvDimensionAdapter> conv_adapter,
-                        ConvDimensionAdapter::Create(fusion, computation));
+  ABSL_ASSIGN_OR_RETURN(
+      std::optional<ConvDimensionAdapter> conv_adapter,
+      ConvDimensionAdapter::Create(fusion, computation, gpu_device_info));
   ABSL_ASSIGN_OR_RETURN(
       std::optional<RaggedDotDimensionAdapter> ragged_dot_adapter,
       RaggedDotDimensionAdapter::Create(fusion, computation));
@@ -821,6 +899,15 @@ absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
   if (!is_gemm_or_conv) {
     VLOG(4) << "No dot or conv or ragged_dot found inside cudnn fusion.";
   }
+  // On ROCm devices the graph is one of hipDNN. Its engines run a forward
+  // convolution with a bias and a ReLU, and take the graph of them in one
+  // form only: the differences from the graph for cuDNN are marked "hipDNN"
+  // below.
+  const std::optional<HipDnnConvEpilogue> hipdnn_epilogue =
+      conv_adapter.has_value() &&
+              gpu_device_info.gpu_compute_capability().IsRocm()
+          ? MatchHipDnnConvEpilogue(conv_adapter->conv_)
+          : std::nullopt;
 
   auto add_parameter = [&](const HloInstruction& parameter,
                            const CudnnTensorLayout& dims) -> absl::Status {
@@ -1016,16 +1103,32 @@ absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
       hlo_to_cudnn[hlo] = operand(0);
     } else if (hlo->IsElementwise()) {
       const PrimitiveType compute_element_type = ComputeElementType(*hlo);
-      const std::optional<fe::DataType_t> compute_dtype =
+      std::optional<fe::DataType_t> compute_dtype =
           is_gemm_or_conv ? GetComputeDataType(compute_element_type)
                           : ToCudnnDataType(compute_element_type);
+      if (hipdnn_epilogue.has_value() && hlo == hipdnn_epilogue->bias_add) {
+        // hipDNN: the addition of the bias computes in the type of its
+        // tensors. The convolution and the activation compute in FLOAT.
+        compute_dtype = ToCudnnDataType(compute_element_type);
+      }
       if (!compute_dtype.has_value()) {
         return absl::UnimplementedError(
             absl::StrCat("Unsupported compute data type for: ",
                          PrimitiveType_Name(hlo->shape().element_type()),
                          " in instruction: ", hlo->ToString()));
       }
-      if (HloPredicateIsOp<HloOpcode::kClamp>(hlo)) {
+      if (hipdnn_epilogue.has_value() && hlo == hipdnn_epilogue->activation &&
+          hipdnn_epilogue->clamp_bounds.has_value()) {
+        // hipDNN: a clamp is a ReLU that clips at the bounds, which are
+        // attributes of it. No operation of the graph reads a constant.
+        hlo_to_cudnn[hlo] = graph.pointwise(
+            operand(1),
+            graph::Pointwise_attributes()
+                .set_mode(fe::PointwiseMode_t::RELU_FWD)
+                .set_relu_lower_clip(hipdnn_epilogue->clamp_bounds->lower)
+                .set_relu_upper_clip(hipdnn_epilogue->clamp_bounds->upper)
+                .set_compute_data_type(compute_dtype.value()));
+      } else if (HloPredicateIsOp<HloOpcode::kClamp>(hlo)) {
         ABSL_ASSIGN_OR_RETURN(hlo_to_cudnn[hlo],
                               HandleClampToCudnnGraph(*hlo, graph, hlo_to_cudnn,
                                                       compute_dtype.value()));
@@ -1104,7 +1207,7 @@ absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
                              ? BlockScalingRewriter::kBlockSizeMXFP8
                              : BlockScalingRewriter::kBlockSizeNVFP4;
         auto scale = operand(i + 2);
-        scale->set_reordering_type(fe::TensorReordering_t::F8_128x4);
+        ABSL_RETURN_IF_ERROR(SetBlockScaleReorderingType(*scale));
         auto dq_attrs = graph::Block_scale_dequantize_attributes()
                             .set_block_size(block_size)
                             .set_compute_data_type(*compute_dtype);
@@ -1350,13 +1453,20 @@ absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
       return absl::InternalError(absl::StrCat(
           "Creation of the operation failed for: ", hlo->ToString()));
     }
-    const std::optional<fe::DataType_t> data_type =
+    std::optional<fe::DataType_t> data_type =
         ToCudnnDataType(hlo->shape().element_type());
     if (!data_type.has_value()) {
       return absl::UnimplementedError(
           absl::StrCat("Unimplemented data type: ",
                        PrimitiveType_Name(hlo->shape().element_type()),
                        " in instruction: ", hlo->ToString()));
+    }
+    if (hipdnn_epilogue.has_value() && hipdnn_epilogue->bias_add == nullptr &&
+        hlo == &conv_adapter->conv_) {
+      // hipDNN: the result of a convolution that the activation is applied to
+      // has the type FLOAT, whatever the type of the convolution is. It is a
+      // tensor of the graph alone. With a bias in between it keeps its type.
+      data_type = fe::DataType_t::FLOAT;
     }
     hlo_to_cudnn[hlo]
         ->set_data_type(data_type.value())
@@ -1404,18 +1514,33 @@ absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
         .set_uid(se::gpu::CuDnnTensorUID(fusion.operand_count() + i));
   }
 
+  se::gpu::CudnnGraph cudnn_graph(std::move(graph));
   if (!fusion.GetModule()->config().debug_options().xla_dump_to().empty()) {
-    json dump;
-    graph.serialize(dump);
     DumpToFileInDirOrStdout(
         /*module=*/*fusion.GetModule(),
         /*file_prefix=*/"",
         /*file_suffix=*/
         absl::StrCat("cudnn_fusion_", fusion.name(), ".json"),
-        /*contents=*/dump.dump(1));
+        /*contents=*/cudnn_graph.DebugJson());
   }
 
-  return se::gpu::CudnnGraph(std::move(graph));
+  return cudnn_graph;
+}
+
+// Traverses fusion computations and creates cuDNN graphs out of them, for the
+// device `gpu_device_info`.
+absl::StatusOr<se::gpu::CudnnGraph> HloFusionToCuDnnGraph(
+    const HloFusionInstruction& fusion,
+    const se::DeviceDescription& gpu_device_info) {
+  std::optional<se::gpu::CudnnGraph> graph;
+  ABSL_RETURN_IF_ERROR(se::gpu::WithCudnnFrontend([&]() -> absl::Status {
+    absl::StatusOr<se::gpu::CudnnGraph> described =
+        DescribeHloFusionAsCuDnnGraph(fusion, gpu_device_info);
+    ABSL_RETURN_IF_ERROR(described.status());
+    graph.emplace(std::move(*described));
+    return absl::OkStatus();
+  }));
+  return std::move(*graph);
 }
 
 // Returns true when the fusion computation contains no GEMM-like hero
@@ -1455,7 +1580,8 @@ absl::StatusOr<se::gpu::CudnnGraph> PrepareGraph(
     se::dnn::DnnSupport* dnn_support,
     const se::DeviceDescription& gpu_device_info,
     const HloFusionInstruction& hlo) {
-  ABSL_ASSIGN_OR_RETURN(se::gpu::CudnnGraph graph, HloFusionToCuDnnGraph(hlo));
+  ABSL_ASSIGN_OR_RETURN(se::gpu::CudnnGraph graph,
+                        HloFusionToCuDnnGraph(hlo, gpu_device_info));
   ABSL_RETURN_IF_ERROR(
       graph.Prepare(dnn_support, gpu_device_info, GetEngineOptions(hlo)));
   return graph;
@@ -1588,10 +1714,7 @@ class CuDnnFusionVisitor : public DfsHloRewriteVisitor {
 
     auto serialize_graph =
         [](const se::gpu::CudnnGraph& graph) -> absl::StatusOr<std::string> {
-      std::vector<uint8_t> serialized_graph;
-      RETURN_IF_CUDNN_FRONTEND_ERROR(graph.Graph().serialize(serialized_graph));
-      return std::string(reinterpret_cast<char*>(serialized_graph.data()),
-                         serialized_graph.size());
+      return graph.Serialize();
     };
 
     auto get_compiled_graph = [&](absl::string_view fingerprint)
@@ -1632,7 +1755,8 @@ class CuDnnFusionVisitor : public DfsHloRewriteVisitor {
         }
         if (!hlo->GetModule()->config().debug_options().xla_dump_to().empty()) {
           // Converting the fusion dumps its cuDNN graph.
-          ABSL_RETURN_IF_ERROR(HloFusionToCuDnnGraph(*fusion).status());
+          ABSL_RETURN_IF_ERROR(
+              HloFusionToCuDnnGraph(*fusion, gpu_device_info_).status());
         }
         return *std::move(cached);
       }
@@ -1640,7 +1764,7 @@ class CuDnnFusionVisitor : public DfsHloRewriteVisitor {
       ABSL_ASSIGN_OR_RETURN(std::string serialized, serialize_graph(graph));
       CompiledCudnnGraph compiled{
           fusion_backend_config.cudnn_fusion_config().plan_id(),
-          graph.Graph().get_workspace_size(), std::move(serialized)};
+          graph.WorkspaceSize(), std::move(serialized)};
       if (cache_ != nullptr) {
         cache_->Insert(std::move(key), compiled);
       }
@@ -1759,13 +1883,12 @@ absl::StatusOr<std::vector<int>> CuDnnFusionCompiler::GetAvailablePlanIds(
        plan_id < total_plans && static_cast<int>(plan_ids.size()) < max_plans;
        ++plan_id) {
     if (cap_runtime_compiled_plans) {
-      std::vector<cudnn_frontend::BehaviorNote_t> notes;
+      const absl::StatusOr<std::vector<cudnn_frontend::BehaviorNote_t>> notes =
+          graph.PlanBehaviorNotes(plan_id);
       const bool is_runtime_compiled =
-          graph.Graph()
-              .get_behavior_notes_for_plan_at_index(plan_id, notes)
-              .is_good() &&
+          notes.ok() &&
           absl::c_linear_search(
-              notes, cudnn_frontend::BehaviorNote_t::RUNTIME_COMPILATION);
+              *notes, cudnn_frontend::BehaviorNote_t::RUNTIME_COMPILATION);
       if (is_runtime_compiled) {
         if (kept_runtime_compiled_plan) {
           continue;

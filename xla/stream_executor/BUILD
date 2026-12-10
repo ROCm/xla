@@ -1080,6 +1080,20 @@ cc_library(
     ],
 )
 
+xla_cc_test(
+    name = "plugin_registry_test",
+    srcs = ["plugin_registry_test.cc"],
+    deps = [
+        ":blas",
+        ":dnn",
+        ":platform_id",
+        ":plugin_registry",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "allocator_stats",
     srcs = ["allocator_stats.cc"],

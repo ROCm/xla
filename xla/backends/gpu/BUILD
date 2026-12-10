@@ -15,12 +15,15 @@
 
 load(
     "@local_config_rocm//rocm:build_defs.bzl",
+    "if_rocm_hipdnn",
     "if_rocm_is_configured",
 )
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_test", "xla_internal")
+load("//xla/stream_executor/gpu:cudnn_frontend.bzl", "hipdnn_tags")
 load(
     "//xla/tests:build_defs.bzl",
+    "AMD_GPU_DEFAULT_BACKENDS",
     "GPU_DEFAULT_BACKENDS",
     "INTEL_GPU_DEFAULT_BACKENDS",
     "xla_test",
@@ -876,6 +879,55 @@ cc_library(
     alwayslink = True,  # Contains compiler registration
 )
 
+# The part of the AMD GPU compiler that needs hipDNN: the passes that compile
+# cuDNN fusions and cuDNN custom calls, built against hipDNN. hipDNN is an
+# optional part of a ROCm toolkit; without it the compiler links
+# :hipdnn_compiler_stub instead.
+cc_library(
+    name = "hipdnn_compiler",
+    srcs = ["hipdnn_compiler.cc"],
+    hdrs = ["hipdnn_compiler.h"],
+    tags = hipdnn_tags(),
+    deps = [
+        "//xla/backends/gpu/hlo/transforms:compiled_cudnn_graph_cache",
+        "//xla/backends/gpu/hlo/transforms:cudnn_custom_call_compiler_hipdnn",
+        "//xla/backends/gpu/hlo/transforms:cudnn_fusion_compiler_hipdnn",
+        "//xla/hlo/ir:hlo",
+        "//xla/service/gpu:hipdnn_support_utils",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/rocm:hipdnn_plugin",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/strings:string_view",
+        "@tsl//tsl/profiler/lib:scoped_annotation",
+    ],
+)
+
+cc_library(
+    name = "hipdnn_compiler_stub",
+    srcs = ["hipdnn_compiler_stub.cc"],
+    hdrs = ["hipdnn_compiler.h"],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    deps = [
+        "//xla/backends/gpu/hlo/transforms:compiled_cudnn_graph_cache",
+        "//xla/hlo/ir:hlo",
+        "//xla/service/gpu:hipdnn_support_utils",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:stream_executor_h",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/status",
+    ],
+)
+
 cc_library(
     name = "amdgpu_compiler_impl",
     srcs = [
@@ -896,6 +948,8 @@ cc_library(
         "//xla/backends/gpu/hlo:gpu_pipeline",
         "//xla/backends/gpu/hlo/analysis:alias_info",
         "//xla/backends/gpu/hlo/transforms:algebraic_simplifier",
+        "//xla/backends/gpu/hlo/transforms:compiled_cudnn_graph_cache",
+        "//xla/backends/gpu/hlo/transforms:conv_kind_assignment",
         "//xla/backends/gpu/hlo/transforms:conv_padding_legalization",
         "//xla/backends/gpu/hlo/transforms:conv_rewriter",
         "//xla/backends/gpu/hlo/transforms:cudnn_fused_conv_rewriter",
@@ -916,6 +970,8 @@ cc_library(
         "//xla/service:gpu_topology",
         "//xla/service:hlo_module_config",
         "//xla/service:hlo_verifier",
+        "//xla/service/gpu:hipdnn_support_utils",
+        "//xla/service/gpu:ir_emission_utils",
         "//xla/service/gpu:target_constants",
         "//xla/stream_executor:device_description",
         "//xla/stream_executor:dnn",
@@ -928,11 +984,89 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
         "@llvm-project//llvm:ir_headers",
         "@llvm-project//mlir:IR",
+    ] + if_rocm_hipdnn(
+        [":hipdnn_compiler"],
+        [":hipdnn_compiler_stub"],
+    ),
+)
+
+# What the compiler makes of convolutions with and without hipDNN.
+xla_test(
+    name = "amdgpu_compiler_test",
+    srcs = ["amdgpu_compiler_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    shard_count = 4,
+    tags = ["rocm-only"] + if_rocm_hipdnn(
+        [],
+        ["manual"],
+    ),
+    deps = [
+        ":amdgpu_compiler_impl",
+        "//xla:error_spec",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
+        "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/utils:hlo_query",
+        "//xla/service:compiler",
+        "//xla/service:gpu_topology",
+        "//xla/service:hlo_module_config",
+        "//xla/service:hlo_proto_cc",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/service/gpu:ir_emission_utils",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:dnn",
+        "//xla/tests:hlo_interpreter_reference_mixin",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
     ],
 )
+
+# hipDNN is loaded once in a process, so each of these tests has to run in a
+# process in which hipDNN has not been used: there is a target for each.
+[
+    xla_test(
+        name = "amdgpu_compiler_hipdnn_loading_test_" + name,
+        srcs = ["amdgpu_compiler_hipdnn_loading_test.cc"],
+        args = ["--gtest_filter=AMDGPUCompilerHipDnnLoadingTest." + test_case],
+        backends = AMD_GPU_DEFAULT_BACKENDS,
+        tags = ["rocm-only"] + if_rocm_hipdnn(
+            [],
+            ["manual"],
+        ),
+        deps = [
+            "//xla:error_spec",
+            "//xla:xla_proto_cc",
+            "//xla/backends/gpu/tests:hlo_pjrt_gpu_test_base",
+            "//xla/hlo/ir:hlo",
+            "//xla/service:hlo_module_config",
+            "//xla/service/gpu:cublas_cudnn",
+            "//xla/tests:hlo_interpreter_reference_mixin",
+            "@com_google_absl//absl/status",
+            "@com_google_absl//absl/status:status_matchers",
+            "@com_google_absl//absl/status:statusor",
+            "@com_google_absl//absl/strings",
+            "@com_google_absl//absl/strings:string_view",
+            "@com_google_googletest//:gtest_main",
+        ],
+    )
+    for name, test_case in [
+        ("flag", "LoadsHipDnnOnlyWithTheFlag"),
+        ("missing_engines", "ReportsMissingMIOpenEngines"),
+        ("no_libraries", "DoesNotLoadHipDnnWithoutLibraries"),
+        ("unusable_backend", "ReportsABackendLibraryThatIsNotUsable"),
+    ]
+]
 
 cc_library(
     name = "intel_gpu_compiler",

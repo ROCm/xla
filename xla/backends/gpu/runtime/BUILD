@@ -2,6 +2,12 @@ load("@local_config_cuda//cuda:build_defs.bzl", "cuda_library")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_test", "xla_internal", "xla_py_proto_library")
 load(
+    "//xla/stream_executor/gpu:cudnn_frontend.bzl",
+    "CUDNN_FRONTEND_DEPS",
+    "HIPDNN_FRONTEND_DEPS",
+    "cudnn_frontend_xla_test",
+)
+load(
     "//xla/tests:build_defs.bzl",
     "AMD_GPU_DEFAULT_BACKENDS",
     "GPU_BACKENDS",
@@ -4365,11 +4371,25 @@ cc_library(
     ],
 )
 
-xla_test(
+cudnn_frontend_xla_test(
     name = "cudnn_thunk_test",
     srcs = ["cudnn_thunk_test.cc"],
     backends = NVIDIA_GPU_DEFAULT_BACKENDS,
-    tags = ["cuda-only"],
+    cudnn_deps = [
+        "//xla/stream_executor/cuda:cudnn_plugin",
+    ] + CUDNN_FRONTEND_DEPS,
+    cudnn_frontend_deps = [
+        "//xla/stream_executor/gpu:cudnn_graph",
+    ],
+    hipdnn_deps = [
+        "//xla/stream_executor/rocm:hipdnn_plugin",
+    ] + HIPDNN_FRONTEND_DEPS,
+    # hipDNN: what the thunk does without the DNN library. The other test
+    # cases record a graph into a command buffer, which hipDNN does not
+    # support.
+    hipdnn_tests = [
+        "CuDnnThunkTest.TestSerializationDeserialization",
+    ],
     deps = [
         ":buffer_allocations",
         ":collective_params",
@@ -4401,7 +4421,6 @@ xla_test(
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_address_allocator",
         "//xla/stream_executor:stream_executor_h",
-        "//xla/stream_executor/cuda:cudnn_plugin",
         "//xla/tsl/platform:status",
         "//xla/tsl/util/proto:proto_matchers",
         "@com_google_absl//absl/status",
@@ -4411,7 +4430,6 @@ xla_test(
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
         "@com_google_protobuf//:protobuf",
-        "@cudnn_frontend_archive//:cudnn_frontend",
     ],
 )
 

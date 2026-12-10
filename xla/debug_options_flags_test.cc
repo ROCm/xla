@@ -66,6 +66,21 @@ TEST(DebugOptions, GetDebugOptionsFromProtoAndFlags_WithExistingProto) {
   EXPECT_EQ(options.xla_backend_optimization_level(), 1);
 }
 
+TEST(DebugOptions, HipDnnIsDisabledByDefault) {
+  EXPECT_FALSE(DefaultDebugOptionsIgnoringFlags().xla_gpu_enable_hipdnn());
+}
+
+TEST(DebugOptions, HipDnnIsEnabledByFlag) {
+  int* pargc;
+  std::vector<char*>* pargv;
+  ResetFlagsFromEnvForTesting("XLA_FLAGS", &pargc, &pargv);
+  tsl::setenv("XLA_FLAGS", "--xla_gpu_enable_hipdnn=true", 1);
+
+  DebugOptions empty_options;
+  DebugOptions options = GetDebugOptionsFromProtoAndFlags(&empty_options);
+  EXPECT_TRUE(options.xla_gpu_enable_hipdnn());
+}
+
 TEST(DebugOptions, GetDebugOptionsFromProtoAndFlags_PtxCompilerExtraFlags) {
   int* pargc;
   std::vector<char*>* pargv;

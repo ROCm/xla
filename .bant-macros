@@ -47,6 +47,7 @@ embeddable_cuda_library = bant_forward_args(cc_library())
 if_static = _arg_0
 if_cuda_is_configured = _arg_0
 if_rocm_is_configured = _arg_0
+if_rocm_hipdnn = _arg_0
 if_sycl_is_configured = _arg_0
 if_cuda_or_rocm_is_configured = _arg_0
 if_gpu_is_configured = _arg_0

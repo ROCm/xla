@@ -19,6 +19,10 @@ limitations under the License.
 #define TF_ROCM_VERSION %{rocm_version_number}
 #define TF_MIOPEN_VERSION %{miopen_version_number}
 #define TF_HIPRUNTIME_VERSION %{hipruntime_version_number}
+// Version of the hipDNN frontend headers (10000 * major + 100 * minor + patch)
+// that XLA is built with, or 0 if the ROCm toolkit has no hipDNN that XLA can
+// be built with.
+#define TF_HIPDNN_VERSION %{hipdnn_version_number}
 // NOTE: HipBlasLt is now always available, this flag is deprecated !
 #define TF_HIPBLASLT 1
 

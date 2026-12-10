@@ -18,6 +18,7 @@ limitations under the License.
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -44,11 +45,10 @@ limitations under the License.
 #include "xla/shape.h"
 #include "xla/shape_util.h"
 #include "xla/status_macros.h"
-#include "xla/stream_executor/cuda/cuda_dnn.h"
-#include "xla/stream_executor/cuda/cudnn_frontend_helpers.h"
 #include "xla/stream_executor/cuda/cudnn_sdpa_score_mod.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/dnn.h"
+#include "xla/stream_executor/gpu/cudnn_graph.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/protobuf/dnn.pb.h"
 #include "xla/util.h"
@@ -577,21 +577,19 @@ class CuDnnCustomCallVisitor : public DfsHloRewriteVisitor {
           HloCustomCallToCuDnnGraph(dnn_support, gpu_device_info_,
                                     DynCast<HloCustomCallInstruction>(hlo)));
 
-      const int64_t workspace_size = graph.Graph().get_workspace_size();
+      const int64_t workspace_size = graph.WorkspaceSize();
       workspace_sizes_.insert(workspace_size_it,
                               {fingerprint_without_workspace, workspace_size});
       AddWorkspace(*hlo, workspace_size);
 
-      std::vector<uint8_t> serialized_graph;
-      RETURN_IF_CUDNN_FRONTEND_ERROR(graph.Graph().serialize(serialized_graph));
+      ABSL_ASSIGN_OR_RETURN(std::string serialized_graph, graph.Serialize());
       // Compute a new fingerprint with a potential workspace for the
       // compilation results to match a fingerprint computed by the emitter.
       ABSL_ASSIGN_OR_RETURN(
           const std::string fingerprint_with_workspace,
           FingerprintWithBackendConfig<GpuBackendConfig>(*hlo));
       compilation_results_[fingerprint_with_workspace] =
-          std::string(reinterpret_cast<char*>(serialized_graph.data()),
-                      serialized_graph.size());
+          std::move(serialized_graph);
     } else {
       VLOG(4) << "Cache hit.";
       AddWorkspace(*hlo, workspace_size_it->second);

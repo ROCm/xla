@@ -1,6 +1,16 @@
-load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_is_configured")
+load(
+    "@local_config_rocm//rocm:build_defs.bzl",
+    "if_rocm_hipdnn",
+    "if_rocm_is_configured",
+)
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla:xla.default.bzl", "xla_cc_binary", "xla_cc_test")
+load(
+    "//xla/stream_executor/gpu:cudnn_frontend.bzl",
+    "cudnn_frontend_cc_library",
+    "cudnn_frontend_xla_test",
+    "hipdnn_tags",
+)
 load(
     "//xla/tests:build_defs.bzl",
     "AMD_GPU_ANY_BACKEND",
@@ -328,13 +338,12 @@ xla_test(
     ],
 )
 
-cc_library(
+cudnn_frontend_cc_library(
     name = "cudnn",
     srcs = ["cudnn.cc"],
     hdrs = ["cudnn.h"],
-    tags = [
-        "cuda-only",
-        "gpu",
+    cudnn_frontend_deps = [
+        "//xla/backends/gpu/hlo/transforms:cudnn_fusion_compiler",
     ],
     deps = [
         ":gpu_codegen_backend",
@@ -348,7 +357,6 @@ cc_library(
         "//xla/backends/core/autotuner:backends_proto_cc",
         "//xla/backends/core/autotuner:codegen_backend",
         "//xla/backends/gpu/hlo/transforms:block_scaling_rewriter",
-        "//xla/backends/gpu/hlo/transforms:cudnn_fusion_compiler",
         "//xla/backends/gpu/target_config",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/utils:hlo_query",
@@ -358,6 +366,7 @@ cc_library(
         "//xla/service/gpu:cublas_cudnn",
         "//xla/service/gpu:cudnn_support_utils",
         "//xla/service/gpu:gpu_conv_runner",
+        "//xla/service/gpu:hipdnn_support_utils",
         "//xla/service/gpu:ir_emission_utils",
         "//xla/service/gpu:stream_executor_util",
         "//xla/stream_executor:device_address",
@@ -377,7 +386,7 @@ cc_library(
     ],
 )
 
-xla_test(
+cudnn_frontend_xla_test(
     name = "cudnn_test",
     srcs = ["cudnn_test.cc"],
     backends = [
@@ -385,19 +394,36 @@ xla_test(
         "h100",
         "b200",
     ],
-    tags = [
-        "cuda-only",
-        "no_mac",
+    cudnn_deps = [
+        "//xla/stream_executor/cuda:cudnn_plugin",
+    ] + if_google([
+        # For non-GEMM cuDNN fusions.
+        "@local_config_cuda//cuda:cudnn_engines_tensor_ir",
+    ]),
+    cudnn_frontend_deps = [
+        ":cudnn",
+        "//xla/backends/gpu/tests:dnn_graph_test_util",
+        "//xla/stream_executor/gpu:cudnn_graph",
     ],
+    # hipDNN: what the backend does without the DNN library. On ROCm devices
+    # the backend has neither the fusions of matrix multiplications nor the
+    # custom calls of convolutions, which are MIOpen's, hipDNN does not
+    # compile without a device, and it has no engine for the layout of the
+    # convolution of this test. See hipdnn_test for the backend on ROCm
+    # devices.
+    hipdnn_tests = [
+        "CudnnBackendTest.CanCreateCublasBackend",
+        "CudnnBackendTest.ApplyConfigToCudnnFusion",
+    ],
+    tags = ["no_mac"],
     use_legacy_runtime = True,
     deps = [
-        ":cudnn",
         ":fission_backend",
         "//xla:autotuning_proto_cc",
         "//xla:xla_proto_cc",
         "//xla/backends/core:mlir_context_pool",
         "//xla/backends/core/autotuner:codegen_backend",
-        "//xla/backends/gpu:nvptx_compiler_impl",
+        "//xla/backends/gpu:gpu_compiler",
         "//xla/backends/gpu/codegen/emitters:mlir_kernel_emitter",
         "//xla/backends/gpu/hlo/analysis:alias_info",
         "//xla/backends/gpu/hlo/transforms:block_scaling_rewriter",
@@ -414,7 +440,6 @@ xla_test(
         "//xla/stream_executor:platform",
         "//xla/stream_executor:stream_executor_h",
         "//xla/stream_executor/cuda:cuda_compute_capability",
-        "//xla/stream_executor/cuda:cudnn_plugin",
         "//xla/tsl/protobuf:dnn_proto_cc",
         "//xla/tsl/util/proto:proto_matchers",
         "@com_google_absl//absl/log:check",
@@ -423,10 +448,7 @@ xla_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_googletest//:gtest_main",
-    ] + if_google([
-        # For non-GEMM cuDNN fusions.
-        "@local_config_cuda//cuda:cudnn_engines_tensor_ir",
-    ]),
+    ],
 )
 
 cc_library(
@@ -816,6 +838,39 @@ xla_test(
     ],
 )
 
+# The codegen backend for hipDNN: the cuDNN backend, built against hipDNN.
+# hipDNN is an optional part of a ROCm toolkit; without it the factory links
+# :hipdnn_stub instead.
+cc_library(
+    name = "hipdnn",
+    srcs = ["hipdnn.cc"],
+    hdrs = ["hipdnn.h"],
+    tags = hipdnn_tags(),
+    deps = [
+        ":cudnn_hipdnn",
+        ":gpu_codegen_backend",
+        "//xla:xla_proto_cc",
+        "//xla/service:compiler",
+        "//xla/stream_executor:stream_executor_h",
+    ],
+)
+
+cc_library(
+    name = "hipdnn_stub",
+    srcs = ["hipdnn_stub.cc"],
+    hdrs = ["hipdnn.h"],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    deps = [
+        ":gpu_codegen_backend",
+        "//xla:xla_proto_cc",
+        "//xla/service:compiler",
+        "//xla/stream_executor:stream_executor_h",
+    ],
+)
+
 cc_library(
     name = "factory_rocm",
     srcs = ["factory_rocm.cc"],
@@ -827,6 +882,7 @@ cc_library(
         ":block_level_emitter",
         ":factory",
         ":fission_backend",
+        ":gpu_codegen_backend",
         ":hipblaslt",
         ":miopen",
         ":native_emitter",
@@ -838,10 +894,12 @@ cc_library(
         "//xla/backends/gpu/hlo/transforms:dot_algorithm_rewriter",
         "//xla/backends/gpu/hlo/transforms:gemm_rewriter",
         "//xla/backends/gpu/hlo/transforms:scaled_dot_rewriter",
+        "//xla/backends/gpu/hlo/transforms/fusion:conv_fusion_rewriter",
         "//xla/hlo/analysis:alias_info",
         "//xla/hlo/pass:hlo_pass_pipeline",
         "//xla/service:compiler",
         "//xla/service:hlo_cost_analysis",
+        "//xla/service/gpu:hipdnn_support_utils",
         "//xla/stream_executor:device_address_allocator",
         "//xla/stream_executor:device_description",
         "//xla/stream_executor:stream_executor_h",
@@ -850,7 +908,10 @@ cc_library(
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/types:span",
         "@llvm-project//mlir:IR",
-    ],
+    ] + if_rocm_hipdnn(
+        [":hipdnn"],
+        [":hipdnn_stub"],
+    ),
     alwayslink = True,
 )
 
@@ -1265,9 +1326,57 @@ xla_test(
 )
 
 xla_test(
+    name = "hipdnn_test",
+    srcs = ["hipdnn_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    tags = ["rocm-only"] + if_rocm_hipdnn(
+        [],
+        ["manual"],
+    ),
+    use_legacy_runtime = True,
+    deps = [
+        ":factory",
+        ":factory_rocm",
+        ":hipdnn",
+        "//xla:autotuning_proto_cc",
+        "//xla:shape_util",
+        "//xla:xla_proto_cc",
+        "//xla/backends/core:mlir_context_pool",
+        "//xla/backends/core/autotuner:backends_proto_cc",
+        "//xla/backends/core/autotuner:codegen_backend",
+        "//xla/backends/gpu:amdgpu_compiler",
+        "//xla/backends/gpu:amdgpu_compiler_impl",
+        "//xla/backends/gpu/codegen/emitters:mlir_kernel_emitter",
+        "//xla/backends/gpu/hlo/analysis:alias_info",
+        "//xla/hlo/analysis:symbolic_map",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
+        "//xla/service:compiler",
+        "//xla/service:executable",
+        "//xla/service:platform_util",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:cublas_cudnn",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:stream_executor_address_allocator",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/platform:platform_object_registry",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+        "@llvm-project//mlir:IR",
+    ],
+)
+
+xla_test(
     name = "factory_test",
     srcs = ["factory_test.cc"],
     backends = GPU_DEFAULT_BACKENDS,
+    # Whether the ROCm toolkit has a hipDNN that XLA is built with.
+    env = {"XLA_TEST_BUILT_WITH_HIPDNN": if_rocm_hipdnn("1", "0")},
     deps = [
         ":factory",
         "//xla:shape_util",

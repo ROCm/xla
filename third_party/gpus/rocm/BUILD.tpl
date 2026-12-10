@@ -405,6 +405,76 @@ rocm_lib_import(
     ],
 )
 
+# hipDNN is used through the cuDNN compatibility headers of its header-only C++
+# frontend (hipdnn_compatibility/cudnn), which are configured to load the
+# hipDNN backend library at first use instead of linking it, like the cuDNN
+# stub does for cuDNN: hipDNN is an optional part of a ROCm toolkit, and
+# binaries built against these headers must still start where it is missing.
+#
+# All globs are empty for a ROCm toolkit without hipDNN, see if_rocm_hipdnn()
+# in build_defs.bzl. The frontend headers need exceptions: targets that include
+# them set copts = ["-fexceptions"].
+cc_library(
+    name = "hipdnn_headers",
+    hdrs = glob(
+        [
+            rocm_path("include/hipdnn/backend/**"),
+            rocm_path("include/hipdnn/data_sdk/**"),
+            rocm_path("include/hipdnn/frontend/**"),
+        ],
+        allow_empty = True,
+    ),
+    defines = [
+        # Load the backend library at first use, with no DT_NEEDED entry.
+        "HIPDNN_FRONTEND_RUNTIME_LOAD_BACKEND",
+        # Leave out the parts of the frontend that need nlohmann/json.
+        "HIPDNN_FRONTEND_SKIP_JSON_LIB",
+        # Declare the scaled dot-product attention nodes.
+        "HIPDNN_ENABLE_SDPA",
+    ],
+    includes = [
+        rocm_path("include/hipdnn/backend"),
+        rocm_path("include/hipdnn/data_sdk"),
+        rocm_path("include/hipdnn/frontend"),
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":rocm_headers_includes",
+    ],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+)
+
+# The hipDNN backend library, which the frontend loads at run time, and the
+# engine plugins that the backend in turn loads from hipdnn_plugins next to
+# itself. Neither is a link dependency, so both are staged as data, together
+# with the libraries the plugins need: MIOpen, hipBLASLt and hipRTC.
+cc_library(
+    name = "hipdnn",
+    data = glob(
+        [
+            rocm_path("lib/libhipdnn_backend.so*"),
+            rocm_path("lib/hipdnn_plugins/**"),
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":hip_runtime_libs",
+        ":hipblaslt_libs",
+        ":hipdnn_headers",
+        ":hiprtc_libs",
+        ":miopen_libs",
+        ":rocm_rpath",
+    ],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+)
+
 rocm_lib_import(
     name = "rccl",
     data = glob([rocm_path("lib/librccl.so*")]) + glob([

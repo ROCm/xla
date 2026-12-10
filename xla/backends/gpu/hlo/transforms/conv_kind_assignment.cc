@@ -37,6 +37,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
+#include "xla/service/gpu/hipdnn_support_utils.h"
 #include "xla/shape.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
@@ -247,13 +248,20 @@ absl::StatusOr<HloInstruction*> AssignConvKind(
     const se::dnn::VersionInfo& dnn_version) {
   ABSL_RETURN_IF_ERROR(CheckTypes(conv, cc, dnn_version));
 
+  // On ROCm devices the convolutions that have a kind are run by hipDNN. The
+  // ones that it does not support get none, and are left to MIOpen.
+  if (cc.IsRocm() && !IsConvSupportedByHipDnn(*conv)) {
+    return nullptr;
+  }
+
   PrimitiveType element_type = conv->shape().element_type();
   // cuDNN graph API does not support f64 convolutions.
   if (element_type == F64) {
     return nullptr;
   }
   // cuDNN graph API does not support disabling TF32 for f32 convolutions.
-  if (element_type == F32) {
+  // (hipDNN has no TF32.)
+  if (element_type == F32 && !cc.IsRocm()) {
     bool is_highest_precision = !absl::c_all_of(
         conv->precision_config().operand_precision(),
         [](int precision) { return precision <= PrecisionConfig::HIGH; });

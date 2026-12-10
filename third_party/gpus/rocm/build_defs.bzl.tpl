@@ -21,6 +21,9 @@ def rocm_info():
       rocm_root: ROCm toolkit directory, relative to the `rocm` directory of
         this repository.
       rocm_version: The composite ROCm version number, e.g. 70200 for 7.2.0.
+      hipdnn_version: The composite version number of the hipDNN frontend,
+        e.g. 700 for 0.7.0, or 0 if the ROCm toolkit has no hipDNN that XLA
+        can be built with. See if_rocm_hipdnn().
       rocm_toolkit_path: Absolute path of the ROCm toolkit on the host.
       rocm_lib_paths: Colon-separated host library directories to add to the
         rpath when building against multiple ROCm installations. Empty unless
@@ -34,6 +37,7 @@ def rocm_info():
     return struct(
         rocm_root = _ROCM_ROOT,
         rocm_version = %{rocm_version_number},
+        hipdnn_version = %{hipdnn_version_number},
         rocm_toolkit_path = "%{rocm_toolkit_path}",
         rocm_lib_paths = "%{rocm_lib_paths}",
         rocm_rbe_docker_image = "%{rocm_rbe_docker_image}",
@@ -113,6 +117,19 @@ def is_rocm_configured():
     Returns True if ROCm is configured. False otherwise.
     """
     return %{rocm_is_configured}
+
+def if_rocm_hipdnn(if_true, if_false = []):
+    """Tests if the ROCm toolkit has a hipDNN that XLA can be built with.
+
+    hipDNN is an optional part of a ROCm toolkit. XLA uses it through the cuDNN
+    compatibility headers of its frontend, which have to be present and recent
+    enough (see find_rocm_config.py).
+
+    Like if_rocm_is_configured(), this is decided when ROCm is configured and
+    returns one of its arguments as is, not a select(). It returns if_false
+    when ROCm is not configured.
+    """
+    return if_true if %{hipdnn_version_number} > 0 else if_false
 
 def if_rocm_hipblaslt(x):
     """ 

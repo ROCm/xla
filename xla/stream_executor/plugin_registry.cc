@@ -74,6 +74,20 @@ absl::Status PluginRegistry::RegisterFactory(Platform::Id platform_id,
 }
 
 template <typename FactoryT>
+void PluginRegistry::RegisterOrReplaceFactory(Platform::Id platform_id,
+                                              const std::string& name,
+                                              FactoryT factory) {
+  PluginKind plugin_kind = GetPluginKind<FactoryT>();
+  absl::MutexLock lock(registry_mutex_);
+  auto [_, inserted] =
+      factories_.insert_or_assign({platform_id, plugin_kind}, factory);
+  if (!inserted) {
+    VLOG(1) << "The factory for plugin " << name << " replaces the registered "
+            << GetPluginName<FactoryT>() << " factory of its platform";
+  }
+}
+
+template <typename FactoryT>
 absl::StatusOr<FactoryT> PluginRegistry::GetFactory(
     Platform::Id platform_id) const {
   PluginKind plugin_kind = GetPluginKind<FactoryT>();
@@ -96,14 +110,19 @@ bool PluginRegistry::HasFactory(Platform::Id platform_id,
 }
 
 // Explicit instantiations to support types exposed in user/public API.
-#define EMIT_PLUGIN_SPECIALIZATIONS(FACTORY_TYPE)                \
-                                                                 \
-  template absl::Status                                          \
-  PluginRegistry::RegisterFactory<PluginRegistry::FACTORY_TYPE>( \
-      Platform::Id platform_id, const std::string& name,         \
-      PluginRegistry::FACTORY_TYPE factory);                     \
-                                                                 \
-  template absl::StatusOr<PluginRegistry::FACTORY_TYPE>          \
+#define EMIT_PLUGIN_SPECIALIZATIONS(FACTORY_TYPE)                         \
+                                                                          \
+  template absl::Status                                                   \
+  PluginRegistry::RegisterFactory<PluginRegistry::FACTORY_TYPE>(          \
+      Platform::Id platform_id, const std::string& name,                  \
+      PluginRegistry::FACTORY_TYPE factory);                              \
+                                                                          \
+  template void                                                           \
+  PluginRegistry::RegisterOrReplaceFactory<PluginRegistry::FACTORY_TYPE>( \
+      Platform::Id platform_id, const std::string& name,                  \
+      PluginRegistry::FACTORY_TYPE factory);                              \
+                                                                          \
+  template absl::StatusOr<PluginRegistry::FACTORY_TYPE>                   \
   PluginRegistry::GetFactory(Platform::Id platform_id) const;
 
 EMIT_PLUGIN_SPECIALIZATIONS(BlasFactory);

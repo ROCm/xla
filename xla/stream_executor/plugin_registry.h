@@ -70,6 +70,19 @@ class PluginRegistry {
   absl::Status RegisterFactory(Platform::Id platform_id,
                                const std::string& name, FactoryT factory);
 
+  // Registers the specified factory with the specified platform, in place of
+  // the factory of the same kind that has been registered with that platform,
+  // if there is one.
+  //
+  // This is for a plugin that extends another one of its platform, as the
+  // hipDNN plugin extends the MIOpen plugin: the order in which the two are
+  // registered is not defined, so the plugin that extends registers with this
+  // function, and the plugin that is extended leaves a factory that it finds
+  // registered alone.
+  template <typename FactoryT>
+  void RegisterOrReplaceFactory(Platform::Id platform_id,
+                                const std::string& name, FactoryT factory);
+
   // Return true if the factory/kind has been registered for the
   // specified platform and plugin kind and false otherwise.
   bool HasFactory(Platform::Id platform_id, PluginKind plugin_kind) const;

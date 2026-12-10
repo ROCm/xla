@@ -21,6 +21,7 @@ limitations under the License.
 #include "xla/hlo/pass/hlo_pipeline.pb.h"
 #include "xla/hlo/transforms/simplifiers/algebraic_simplifier.h"
 #include "xla/service/hlo_module_config.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/xla.pb.h"
 
 namespace xla::gpu {
@@ -40,6 +41,13 @@ enum class AlgebraicSimplifierMode {
 AlgebraicSimplifierOptions GetAlgebraicSimplifierOptions(
     AlgebraicSimplifierMode mode, const DebugOptions& debug_options,
     bool is_cuda_platform);
+
+// As above, for a device with the given compute capability. This is the one to
+// use where the device is known: on ROCm devices the options also depend on
+// whether hipDNN is used, which a platform alone does not tell.
+AlgebraicSimplifierOptions GetAlgebraicSimplifierOptions(
+    AlgebraicSimplifierMode mode, const DebugOptions& debug_options,
+    const se::GpuComputeCapability& gpu_version);
 
 // Returns the default HLO pass pipeline of the GPU compiler.
 absl::StatusOr<HloPipelineProto> GetDefaultCompilationPipeline(

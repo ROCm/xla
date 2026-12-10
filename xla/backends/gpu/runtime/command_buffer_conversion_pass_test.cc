@@ -1915,6 +1915,16 @@ TEST(CommandBufferConversionPassTest, ConvertsCuDnnThunkToCommandBufferThunk) {
   CommandBufferConversionPass pass("test", /*devices_in_process=*/1,
                                    /*slice_size=*/0);
 
+  if (device_info.gpu_compute_capability().IsRocm()) {
+    // The DNN graphs of a ROCm device are hipDNN's, which cannot be recorded
+    // into a command buffer: the thunk is left as it is.
+    ASSERT_THAT(pass.Run(&thunks, debug_options, /*hlo_module=*/nullptr,
+                         device_info, allocator),
+                IsOkAndHolds(false));
+    EXPECT_THAT(thunks, ThunkKindsAre(Thunk::kCuDnn));
+    return;
+  }
+
   // The expected transformation is: SequentialThunk(CuDnnThunk) ->
   // SequentialThunk(CommandBufferThunk(CuDnnThunk))
   ASSERT_THAT(pass.Run(&thunks, debug_options, /*hlo_module=*/nullptr,
@@ -1928,6 +1938,35 @@ TEST(CommandBufferConversionPassTest, ConvertsCuDnnThunkToCommandBufferThunk) {
   const auto& thunks_in_command_buffer =
       command_buffer_thunk->thunks()->thunks();
   EXPECT_THAT(thunks_in_command_buffer, ThunkKindsAre(Thunk::kCuDnn));
+}
+
+TEST(CommandBufferConversionPassTest,
+     LeavesCuDnnThunkBetweenCommandBuffersOnRocm) {
+  // A DNN graph thunk of a ROCm device, which hipDNN runs, between thunks
+  // that are recorded: the command buffers are formed around it.
+  ThunkSequence thunks;
+  BufferAllocation alloc0(0, 1024, 0);
+  thunks.push_back(CreateCopyThunk(alloc0));
+  thunks.push_back(CreateCuDnnThunk(alloc0));
+  thunks.push_back(CreateCopyThunk(alloc0));
+
+  DebugOptions debug_options = xla::GetDebugOptionsFromFlags();
+  debug_options.set_xla_gpu_graph_min_graph_size(1);
+  debug_options.clear_xla_gpu_enable_command_buffer();
+  debug_options.add_xla_gpu_enable_command_buffer(DebugOptions::FUSION);
+  debug_options.add_xla_gpu_enable_command_buffer(DebugOptions::CUDNN);
+  // The flag for hipDNN is not what decides: it is read while compiling.
+  debug_options.set_xla_gpu_enable_hipdnn(false);
+
+  se::DeviceDescription device_info = TestGpuDeviceInfo::AMDMI350DeviceInfo();
+  FakeErrorAllocator allocator;
+  CommandBufferConversionPass pass("test", /*devices_in_process=*/1,
+                                   /*slice_size=*/0);
+  ASSERT_THAT(pass.Run(&thunks, debug_options, /*hlo_module=*/nullptr,
+                       device_info, allocator),
+              IsOkAndHolds(true));
+  EXPECT_THAT(thunks, ThunkKindsAre(Thunk::kCommandBuffer, Thunk::kCuDnn,
+                                    Thunk::kCommandBuffer));
 }
 
 TEST(CommandBufferConversionPassTest, ConvertTheBodyOfWhileThunk) {

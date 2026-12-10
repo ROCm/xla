@@ -15,25 +15,28 @@ limitations under the License.
 
 #include "xla/backends/gpu/hlo/transforms/fusion/conv_fusion_rewriter.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <array>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
 #include "xla/backends/gpu/hlo/transforms/conv_kind_assignment.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/error_spec.h"
+#include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/ir/hlo_print_options.h"
 #include "xla/hlo/testlib/filecheck.h"
 #include "xla/hlo/testlib/pattern_matcher_gmock.h"
@@ -42,12 +45,14 @@ limitations under the License.
 #include "xla/literal.h"
 #include "xla/literal_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
+#include "xla/service/gpu/cublas_cudnn.h"
 #include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/service/pattern_matcher.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/dnn.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/tests/hlo_interpreter_reference_mixin.h"
 #include "xla/tests/hlo_test_base.h"
@@ -866,6 +871,252 @@ TEST_F(ConvFusionRewriterUnitTest, NoopIfConvKindNotAssigned) {
   EXPECT_FALSE(changed);
   EXPECT_THAT(m->entry_computation()->root_instruction(),
               GmockMatch(m::Add(m::Convolution(), m::Broadcast())));
+}
+
+// On ROCm devices the fusions are run by hipDNN, which runs a forward
+// convolution with a bias and a ReLU in one graph, and nothing else with a
+// convolution. The convolutions of these tests have their kind already.
+class ConvFusionRewriterRocmTest : public ConvFusionRewriterUnitTest {
+ protected:
+  // Runs the pass for a ROCm device on `hlo_string` and returns the module.
+  std::unique_ptr<VerifiedHloModule> Rewrite(absl::string_view hlo_string,
+                                             bool fuse_epilogue = true) {
+    auto module = ParseAndReturnVerifiedModule(hlo_string);
+    EXPECT_OK(module);
+    if (!module.ok()) {
+      return nullptr;
+    }
+    se::DeviceDescription rocm_device;
+    rocm_device.set_gpu_compute_capability(
+        se::GpuComputeCapability(se::RocmComputeCapability("gfx950")));
+    ConvFusionRewriter rewriter(rocm_device, fuse_epilogue);
+    EXPECT_OK(RunHloPass(&rewriter, module->get()).status());
+    return std::move(*module);
+  }
+
+  // Returns the opcodes of the instructions of the computation of `fusion`
+  // other than its parameters, in post order.
+  static std::vector<HloOpcode> OpcodesOf(const HloInstruction* fusion) {
+    std::vector<HloOpcode> opcodes;
+    for (const HloInstruction* instruction :
+         fusion->fused_instructions_computation()->MakeInstructionPostOrder()) {
+      if (instruction->opcode() != HloOpcode::kParameter) {
+        opcodes.push_back(instruction->opcode());
+      }
+    }
+    return opcodes;
+  }
+};
+
+// A forward convolution in each of the two layouts, with its bias, the zeros
+// of a ReLU and the bounds of a ReLU6. The epilogue under test follows.
+constexpr absl::string_view kRocmFeatureLastConv = R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[1,9,9,17] parameter(0)
+      filter = f32[32,3,3,17] parameter(1)
+      bias = f32[32] parameter(2)
+      bias_broadcast = f32[1,9,9,32] broadcast(bias), dimensions={3}
+      zero = f32[] constant(0)
+      zeros = f32[1,9,9,32] broadcast(zero), dimensions={}
+      six = f32[] constant(6)
+      conv = f32[1,9,9,32] convolution(input, filter),
+               window={size=3x3 pad=1_1x1_1},
+               dim_labels=b01f_o01i->b01f, convolution_kind=fprop
+)";
+
+constexpr absl::string_view kRocmFeatureFirstConv = R"(
+    HloModule Test
+
+    ENTRY Test {
+      input = f32[1,17,9,9] parameter(0)
+      filter = f32[32,17,3,3] parameter(1)
+      bias = f32[32] parameter(2)
+      bias_broadcast = f32[1,32,9,9] broadcast(bias), dimensions={1}
+      zero = f32[] constant(0)
+      zeros = f32[1,32,9,9] broadcast(zero), dimensions={}
+      six = f32[] constant(6)
+      conv = f32[1,32,9,9] convolution(input, filter),
+               window={size=3x3 pad=1_1x1_1},
+               dim_labels=bf01_oi01->bf01, convolution_kind=fprop
+)";
+
+TEST_F(ConvFusionRewriterRocmTest, FusesBiasAndReluInBothLayouts) {
+  for (absl::string_view conv : {kRocmFeatureLastConv, kRocmFeatureFirstConv}) {
+    SCOPED_TRACE(conv);
+    std::unique_ptr<VerifiedHloModule> module = Rewrite(absl::StrCat(conv, R"(
+      sum = add(conv, bias_broadcast)
+      ROOT relu = maximum(sum, zeros)
+    })"));
+    ASSERT_NE(module, nullptr);
+    const HloInstruction* root =
+        module->entry_computation()->root_instruction();
+    // The bias is a parameter of the fusion. Its broadcast and the zeros of
+    // the ReLU are in the fusion.
+    ASSERT_THAT(
+        root,
+        GmockMatch(m::Fusion(m::Parameter(0), m::Parameter(1), m::Parameter(2))
+                       .WithFusionKind(HloInstruction::FusionKind::kCustom)));
+    EXPECT_TRUE(IsCudnnFusion(*root));
+    EXPECT_THAT(
+        OpcodesOf(root),
+        ::testing::UnorderedElementsAre(
+            HloOpcode::kConvolution, HloOpcode::kBroadcast, HloOpcode::kAdd,
+            HloOpcode::kConstant, HloOpcode::kBroadcast, HloOpcode::kMaximum));
+  }
+}
+
+TEST_F(ConvFusionRewriterRocmTest, FusesReluWithoutBias) {
+  std::unique_ptr<VerifiedHloModule> module =
+      Rewrite(absl::StrCat(kRocmFeatureFirstConv, R"(
+      ROOT relu = maximum(zeros, conv)
+    })"));
+  ASSERT_NE(module, nullptr);
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_THAT(
+      root,
+      GmockMatch(m::Fusion(m::Parameter(0), m::Parameter(1))
+                     .WithFusionKind(HloInstruction::FusionKind::kCustom)));
+  EXPECT_THAT(OpcodesOf(root),
+              ::testing::UnorderedElementsAre(
+                  HloOpcode::kConvolution, HloOpcode::kConstant,
+                  HloOpcode::kBroadcast, HloOpcode::kMaximum));
+}
+
+// A clamp with constant bounds is a ReLU that clips.
+TEST_F(ConvFusionRewriterRocmTest, FusesBiasAndClamp) {
+  std::unique_ptr<VerifiedHloModule> module =
+      Rewrite(absl::StrCat(kRocmFeatureLastConv, R"(
+      sum = add(bias_broadcast, conv)
+      ROOT relu6 = clamp(zero, sum, six)
+    })"));
+  ASSERT_NE(module, nullptr);
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_THAT(
+      root,
+      GmockMatch(m::Fusion(m::Parameter(0), m::Parameter(1), m::Parameter(2))
+                     .WithFusionKind(HloInstruction::FusionKind::kCustom)));
+  EXPECT_THAT(
+      OpcodesOf(root),
+      ::testing::UnorderedElementsAre(
+          HloOpcode::kConvolution, HloOpcode::kBroadcast, HloOpcode::kAdd,
+          HloOpcode::kConstant, HloOpcode::kConstant, HloOpcode::kClamp));
+}
+
+// hipDNN has no engine for a bias without an activation: the convolution is
+// fused alone.
+TEST_F(ConvFusionRewriterRocmTest, DoesNotFuseBiasWithoutActivation) {
+  std::unique_ptr<VerifiedHloModule> module =
+      Rewrite(absl::StrCat(kRocmFeatureLastConv, R"(
+      ROOT sum = add(conv, bias_broadcast)
+    })"));
+  ASSERT_NE(module, nullptr);
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_THAT(
+      root, GmockMatch(
+                m::Add(m::Fusion(m::Parameter(0), m::Parameter(1))
+                           .WithFusionKind(HloInstruction::FusionKind::kCustom),
+                       m::Broadcast(m::Parameter(2)))));
+  EXPECT_TRUE(IsCudnnFusion(*root->operand(0)));
+  EXPECT_THAT(OpcodesOf(root->operand(0)),
+              ::testing::ElementsAre(HloOpcode::kConvolution));
+}
+
+// What cuDNN fuses with a convolution and hipDNN does not stays outside.
+TEST_F(ConvFusionRewriterRocmTest, DoesNotFuseOtherEpilogues) {
+  std::unique_ptr<VerifiedHloModule> module =
+      Rewrite(absl::StrCat(kRocmFeatureLastConv, R"(
+      sum = add(conv, bias_broadcast)
+      ROOT tanh = tanh(sum)
+    })"));
+  ASSERT_NE(module, nullptr);
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Tanh(m::Add(
+                  m::Fusion(m::Parameter(0), m::Parameter(1))
+                      .WithFusionKind(HloInstruction::FusionKind::kCustom),
+                  m::Broadcast(m::Parameter(2))))));
+}
+
+// Only the first activation is fused: what follows it stays outside.
+TEST_F(ConvFusionRewriterRocmTest, FusesNothingAfterTheActivation) {
+  std::unique_ptr<VerifiedHloModule> module =
+      Rewrite(absl::StrCat(kRocmFeatureLastConv, R"(
+      sum = add(conv, bias_broadcast)
+      relu = maximum(sum, zeros)
+      ROOT negate = negate(relu)
+    })"));
+  ASSERT_NE(module, nullptr);
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Negate(
+                  m::Fusion(m::Parameter(0), m::Parameter(1), m::Parameter(2))
+                      .WithFusionKind(HloInstruction::FusionKind::kCustom))));
+}
+
+// hipDNN has no engine for what follows a backward convolution.
+TEST_F(ConvFusionRewriterRocmTest, DoesNotFuseEpilogueOfBackwardConvolution) {
+  std::unique_ptr<VerifiedHloModule> module = Rewrite(R"(
+    HloModule Test
+
+    ENTRY Test {
+      gradients = f32[1,32,9,9] parameter(0)
+      filter = f32[32,17,3,3] parameter(1)
+      zero = f32[] constant(0)
+      zeros = f32[1,17,9,9] broadcast(zero), dimensions={}
+      conv = f32[1,17,9,9] convolution(gradients, filter),
+               window={size=3x3 pad=1_1x1_1},
+               dim_labels=bf01_io01->bf01, convolution_kind=dgrad
+      ROOT relu = maximum(conv, zeros)
+    })");
+  ASSERT_NE(module, nullptr);
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Maximum(
+                  m::Fusion(m::Parameter(0), m::Parameter(1))
+                      .WithFusionKind(HloInstruction::FusionKind::kCustom),
+                  m::Broadcast(m::ConstantScalar(0)))));
+}
+
+// Each fusion gets a broadcast of its own of a bias that convolutions share.
+TEST_F(ConvFusionRewriterRocmTest, FusesABiasThatConvolutionsShare) {
+  std::unique_ptr<VerifiedHloModule> module =
+      Rewrite(absl::StrCat(kRocmFeatureLastConv, R"(
+      input2 = f32[1,9,9,17] parameter(3)
+      conv2 = f32[1,9,9,32] convolution(input2, filter),
+                window={size=3x3 pad=1_1x1_1},
+                dim_labels=b01f_o01i->b01f, convolution_kind=fprop
+      sum = add(conv, bias_broadcast)
+      relu = maximum(sum, zeros)
+      sum2 = add(conv2, bias_broadcast)
+      relu2 = maximum(sum2, zeros)
+      ROOT tuple = tuple(relu, relu2)
+    })"));
+  ASSERT_NE(module, nullptr);
+  EXPECT_THAT(module->entry_computation()->root_instruction(),
+              GmockMatch(m::Tuple(
+                  m::Fusion(m::Parameter(0), m::Parameter(1), m::Parameter(2))
+                      .WithFusionKind(HloInstruction::FusionKind::kCustom),
+                  m::Fusion(m::Parameter(3), m::Parameter(1), m::Parameter(2))
+                      .WithFusionKind(HloInstruction::FusionKind::kCustom))));
+}
+
+// Without the epilogue the pass fuses each convolution alone, which is what
+// the fission of a fusion with an epilogue takes.
+TEST_F(ConvFusionRewriterRocmTest, FusesTheConvolutionAloneWithoutEpilogue) {
+  std::unique_ptr<VerifiedHloModule> module =
+      Rewrite(absl::StrCat(kRocmFeatureLastConv, R"(
+      sum = add(conv, bias_broadcast)
+      ROOT relu = maximum(sum, zeros)
+    })"),
+              /*fuse_epilogue=*/false);
+  ASSERT_NE(module, nullptr);
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_THAT(
+      root, GmockMatch(m::Maximum(
+                m::Add(m::Fusion(m::Parameter(0), m::Parameter(1))
+                           .WithFusionKind(HloInstruction::FusionKind::kCustom),
+                       m::Broadcast(m::Parameter(2))),
+                m::Broadcast(m::ConstantScalar(0)))));
+  EXPECT_TRUE(IsCudnnFusion(*root->operand(0)->operand(0)));
 }
 
 // This class performs end-to-end integration testing of the ConvFusionRewriter.
