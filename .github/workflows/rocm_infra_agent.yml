@@ -253,26 +253,30 @@ jobs:
         governs what you do): ${{ matrix.instructions }}
         INSTRUCTIONS HASH (use literally in the Step 0/4 marker, don't
         recompute it): ${{ matrix.instructions_hash }}
+        ${{ matrix.is_pr_followup == 'true' && format('THIS IS A FOLLOW-UP COMMENT ON AN EXISTING PR (not a plain issue) - the working tree is already checked out at that PR''s own branch, and any patch you produce must be based on it, never on main or rocm-dev-infra. PR BRANCH (already fixed as the base - do not try to decide main vs rocm-dev-infra, and do not write "pr_base" in claude_result.json at all): {0}', matrix.pr_branch_name) || '' }}
 
         A human added the instructions above by posting a new comment on
-        an ordinary issue, asking you to do something - answer a
-        question, investigate something in the code or its history,
-        build/run/debug something, or make a code change, depending on
-        what the instructions actually say. Run the /respond-to-issue
-        skill, using the values above as its arguments: CI repo, issue
-        number, instructions, instructions hash, in that order. The
-        skill self-caps its own non-build decision-making at 30 minutes -
-        time spent on an actual build/test (if asked for) doesn't count
-        against that, but the whole run still has to fit this step's own
-        timeout. It is responsible for posting its findings as a new
-        comment on the issue via `gh issue comment`. It never commits,
-        pushes, or opens a PR itself - if it ends up with a code change,
-        it only writes out a patch file plus a PR title/body (and, if the
-        change actually belongs on ROCm/xla's own rocm-dev-infra branch
-        rather than main, says so in a third file) for a later,
-        deterministic workflow step to apply and turn into a draft PR.
-        Never edit the issue body, and do not post anything to GitHub
-        yourself outside of what the skill does.
+        an ordinary issue (or, if flagged above, a follow-up on an
+        existing PR), asking you to do something - answer a question,
+        investigate something in the code or its history, build/run/debug
+        something, or make a code change, depending on what the
+        instructions actually say. Run the /respond-to-issue skill, using
+        the values above as its arguments: CI repo, issue number,
+        instructions, instructions hash, in that order. The skill
+        self-caps its own non-build decision-making at 30 minutes - time
+        spent on an actual build/test (if asked for) doesn't count against
+        that, but the whole run still has to fit this step's own timeout.
+        It is responsible for posting its findings as a new comment on the
+        issue via `gh issue comment`. It never commits, pushes, or opens a
+        PR itself - if it ends up with a code change, it only writes out a
+        patch file plus a PR title/body (and, if the change actually
+        belongs on ROCm/xla's own rocm-dev-infra branch rather than main,
+        says so in a third file - unless this is flagged above as a PR
+        follow-up, in which case the base branch is already fixed and no
+        such decision is needed) for a later, deterministic workflow step
+        to apply and turn into a draft PR. Never edit the issue body, and
+        do not post anything to GitHub yourself outside of what the skill
+        does.
     secrets: inherit
 
   apply_mention_patch:

@@ -50,7 +50,16 @@
 #     default branch to read code from and a comment in reply. Mention
 #     marker: `<!-- claude-mention:INSTRUCTIONS_HASH -->` (no job/step to
 #     fold in, since the marker only needs to be unique within this one
-#     issue's own comments).
+#     issue's own comments). A "general" target posted on an existing PR
+#     (rather than a plain issue) whose head branch already lives in
+#     CI_REPO gets a variant of this: repository/head_sha/base_branch point
+#     at the PR's own branch/tip instead of "main", and two extra fields -
+#     is_pr_followup: "true" and pr_branch_name: <the PR's branch> - are
+#     set so respond-to-issue knows to skip its own main-vs-rocm-dev-infra
+#     base-branch decision and just continue that PR's branch. A
+#     cross-repository PR (head lives in a fork) falls back to the plain
+#     "main"-based general target instead - out of scope, same as any
+#     other skip case here.
 #
 # Output:
 #   A single compact JSON array on stdout (diagnostics on stderr). Each
@@ -58,16 +67,22 @@
 #   commenter_login, job_name, step_name, repository, head_sha, failure_url,
 #   run_id, job_id, instructions, instructions_hash, base_branch}, or
 #   `type: "general"` and {issue_number, comment_id, commenter_login,
-#   repository, head_sha, instructions, instructions_hash, base_branch}.
-#   base_branch is always the literal "main": for a ci_failure target
-#   because nightly CI only ever tests main-mirrored code, and for a
-#   general target as just the conservative default - respond-to-issue
-#   decides the real target itself (main, or ROCm/xla's own disjoint
-#   rocm-dev-infra branch, if the request turns out to be about this
-#   pipeline's own files) and overrides this by writing
+#   repository, head_sha, instructions, instructions_hash, base_branch,
+#   is_pr_followup, pr_branch_name}. base_branch is always the literal
+#   "main": for a ci_failure target because nightly CI only ever tests
+#   main-mirrored code, and for a general target as just the conservative
+#   default - respond-to-issue decides the real target itself (main, or
+#   ROCm/xla's own disjoint rocm-dev-infra branch, if the request turns out
+#   to be about this pipeline's own files) and overrides this by writing
 #   claude_result.json's own "pr_base" field, which claude_apply_patch.yml prefers over this
-#   field when present - see respond-to-issue/SKILL.md. repository/head_sha
-#   are likewise fixed at "ROCm/xla"/"main" for a general target - there's
+#   field when present - see respond-to-issue/SKILL.md. The one exception is
+#   a general target whose comment was posted on an existing, same-repo PR:
+#   base_branch (and head_sha/repository) are set to that PR's own
+#   branch/tip instead, is_pr_followup is "true", and pr_branch_name
+#   restates the branch name for the workflow prompt - respond-to-issue
+#   must NOT write a pr_base override for one of these (see its own
+#   SKILL.md). repository/head_sha are likewise fixed at "ROCm/xla"/"main"
+#   for an ordinary general target - there's
 #   no failing job to derive them from, "main" is just the checkout ref
 #   claude_issue_triage.yml starts respond-to-issue's working tree from.
 #   All three fields are included (even for "general", with no distinct
@@ -99,8 +114,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # comment, and never in the title - see the classification comment below).
 # ALL_COMMENTS_TEXT is every existing comment's body on the issue,
 # newline-joined, searched only for the mention-marker dedup check below.
+# PR_BRANCH_NAME/PR_HEAD_SHA are only non-empty when ISSUE_NUMBER is
+# actually a PR whose head branch already lives in CI_REPO (resolved once,
+# below, before this is called) - empty for a plain issue or a
+# cross-repository PR, in which case this falls back to the plain
+# "main"-based general target exactly as before.
 process_comment() {
-    local ISSUE_NUMBER="$1" COMMENT_ID="$2" COMMENT_BODY="$3" ISSUE_BODY="$4" ISSUE_HAS_LABEL="$5" ALL_COMMENTS_TEXT="$6" COMMENTER_LOGIN="$7"
+    local ISSUE_NUMBER="$1" COMMENT_ID="$2" COMMENT_BODY="$3" ISSUE_BODY="$4" ISSUE_HAS_LABEL="$5" ALL_COMMENTS_TEXT="$6" COMMENTER_LOGIN="$7" PR_BRANCH_NAME="$8" PR_HEAD_SHA="$9"
 
     echo "Checking comment ${COMMENT_ID} on issue #${ISSUE_NUMBER}" >&2
 
@@ -157,7 +177,6 @@ process_comment() {
     fi
 
     if [ "$IS_CI_FAILURE" != true ]; then
-        echo "  -> queued (general): ${INSTRUCTIONS}" >&2
         # repository/head_sha are fixed, not derived from any failing job -
         # there isn't one here; head_sha is just the checkout ref
         # claude_issue_triage.yml starts from ("main" - respond-to-issue's
@@ -172,19 +191,42 @@ process_comment() {
         # commit to check out) only so a patch this target's skill run
         # might produce can still be applied/PR'd the same way
         # claude_apply_patch.yml does for a "ci_failure" target.
+        #
+        # Unless this comment was actually posted on an existing, same-repo
+        # PR (PR_BRANCH_NAME/PR_HEAD_SHA non-empty, resolved by the caller
+        # below) - then repository/head_sha/base_branch point at that PR's
+        # own branch/tip instead, so respond-to-issue's working tree starts
+        # from the PR's own branch and claude_apply_patch.yml bases the new
+        # PR on it (continuing that PR's work) rather than on "main".
+        # is_pr_followup/pr_branch_name tell the workflow prompt and the
+        # skill to skip the usual main-vs-rocm-dev-infra decision entirely
+        # for this one - see rocm_infra_agent.yml and respond-to-issue's
+        # own SKILL.md.
+        local HEAD_SHA="main" BASE_BRANCH="main" IS_PR_FOLLOWUP="false"
+        if [ -n "$PR_BRANCH_NAME" ]; then
+            HEAD_SHA="$PR_HEAD_SHA"
+            BASE_BRANCH="$PR_BRANCH_NAME"
+            IS_PR_FOLLOWUP="true"
+            echo "  -> queued (general, PR follow-up on branch ${PR_BRANCH_NAME}): ${INSTRUCTIONS}" >&2
+        else
+            echo "  -> queued (general): ${INSTRUCTIONS}" >&2
+        fi
         jq -nc \
             --arg issue_number "$ISSUE_NUMBER" \
             --arg comment_id "$COMMENT_ID" \
             --arg commenter_login "$COMMENTER_LOGIN" \
             --arg repository "$CI_REPO" \
-            --arg head_sha "main" \
-            --arg base_branch "main" \
+            --arg head_sha "$HEAD_SHA" \
+            --arg base_branch "$BASE_BRANCH" \
             --arg instructions "$INSTRUCTIONS" \
             --arg instructions_hash "$INSTRUCTIONS_HASH" \
+            --arg is_pr_followup "$IS_PR_FOLLOWUP" \
+            --arg pr_branch_name "$PR_BRANCH_NAME" \
             '{type: "general", issue_number: $issue_number, comment_id: $comment_id,
               commenter_login: $commenter_login,
               repository: $repository, head_sha: $head_sha, base_branch: $base_branch,
-              instructions: $instructions, instructions_hash: $instructions_hash}'
+              instructions: $instructions, instructions_hash: $instructions_hash,
+              is_pr_followup: $is_pr_followup, pr_branch_name: $pr_branch_name}'
         return
     fi
 
@@ -254,7 +296,26 @@ ISSUE_JSON=$(gh issue view "$ISSUE_NUMBER" --repo "$CI_REPO" --json body,labels)
 ISSUE_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body')
 ISSUE_HAS_LABEL=$(printf '%s' "$ISSUE_JSON" | jq --arg l "$LABEL" '[.labels[].name] | any(. == $l)')
 ALL_COMMENTS_TEXT=$(gh api --paginate "/repos/${CI_REPO}/issues/${ISSUE_NUMBER}/comments" | jq -r '[.[].body] | join("\n")')
-TARGET=$(process_comment "$ISSUE_NUMBER" "$COMMENT_ID" "$COMMENT_BODY" "$ISSUE_BODY" "$ISSUE_HAS_LABEL" "$ALL_COMMENTS_TEXT" "$COMMENTER_LOGIN")
+
+# Is ISSUE_NUMBER actually a PR? (issue_comment fires for PR comments too -
+# GitHub represents a PR as an issue for this API, with a non-null
+# `pull_request` field.) Only resolved as a PR follow-up target if its head
+# branch already lives in CI_REPO - a cross-repository PR (head in a fork)
+# falls back to the plain "main"-based general target instead, same as any
+# other out-of-scope case here (see the header comment above).
+PR_BRANCH_NAME="" PR_HEAD_SHA=""
+IS_PR=$(gh api "repos/${CI_REPO}/issues/${ISSUE_NUMBER}" --jq '.pull_request != null')
+if [ "$IS_PR" = "true" ]; then
+    PR_JSON=$(gh pr view "$ISSUE_NUMBER" --repo "$CI_REPO" --json headRefName,headRefOid,isCrossRepository)
+    if [ "$(printf '%s' "$PR_JSON" | jq -r '.isCrossRepository')" = "true" ]; then
+        echo "#${ISSUE_NUMBER} is a cross-repository PR (head in a fork) - treating as a plain general target" >&2
+    else
+        PR_BRANCH_NAME=$(printf '%s' "$PR_JSON" | jq -r '.headRefName')
+        PR_HEAD_SHA=$(printf '%s' "$PR_JSON" | jq -r '.headRefOid')
+    fi
+fi
+
+TARGET=$(process_comment "$ISSUE_NUMBER" "$COMMENT_ID" "$COMMENT_BODY" "$ISSUE_BODY" "$ISSUE_HAS_LABEL" "$ALL_COMMENTS_TEXT" "$COMMENTER_LOGIN" "$PR_BRANCH_NAME" "$PR_HEAD_SHA")
 if [ -n "$TARGET" ]; then
     TARGETS=$(printf '%s' "$TARGETS" | jq -c --argjson t "$TARGET" '. + [$t]')
 fi

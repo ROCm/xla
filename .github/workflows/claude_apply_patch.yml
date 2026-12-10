@@ -50,17 +50,23 @@
 # pipeline's own workflows/skills/scripts) that don't exist upstream at
 # all, so there is nothing sensible to compare there.
 #
-# `base_branch`: the `workflow_call` input is always "main" today (the
-# branch openxla/xla mirrors into) - ci_failure/validate_solution fixes
-# always target it, and it's also just the conservative default for a
-# general-issue fix. For the latter, respond-to-issue decides the real
-# target itself (it knows exactly which file(s) it edited) and, if that's
+# `base_branch`: the `workflow_call` input is "main" for a ci_failure/
+# validate_solution fix (always), and for an ordinary general-issue fix as
+# just the conservative default - respond-to-issue decides the real target
+# itself (it knows exactly which file(s) it edited) and, if that's
 # `rocm-dev-infra` instead - ROCm/xla's own disjoint orphan branch, with no
 # shared history with `main`, carrying none of the actual XLA source tree
 # and only this pipeline's own files - overrides the input by writing
 # `claude_result.json`'s own "pr_base" field, which the `apply` job below
 # prefers whenever present (see its own first step for the exact
-# precedence).
+# precedence). A third case: a general-issue target whose comment was
+# actually posted on an existing, same-repo PR (a "PR follow-up" -
+# collect_claude_mention_targets.sh resolves this) sets the input itself to
+# that PR's own branch name instead of "main" - never overridden by
+# `pr_base` (respond-to-issue is told to omit it for these) - so the new PR
+# both bases onto and targets that branch, continuing its work, and gets a
+# branch name derived from it instead of the generic `claude/verify-fix/...`
+# scheme (see the branch-naming step below).
 
 name: Claude Apply Patch
 
@@ -234,26 +240,39 @@ jobs:
             fi
           fi
 
-          # Includes github.run_id, not just the commit and patch hash: two
-          # independent requests (e.g. two separate @claude comments, or a
-          # manual re-run of the same one) can legitimately verify
-          # byte-identical patches against the same head_sha - most
-          # commonly a human re-asking after an earlier PR for that exact
-          # fix was already closed without merging. Branch names used to be
-          # derived purely from (head_sha, patch hash), so a repeat request
-          # computed the exact same branch name as an earlier one; since
-          # closing a PR doesn't delete its branch, and this step builds a
-          # brand new commit object from scratch every run (even for an
-          # identical diff), a plain `git push` could never fast-forward
-          # onto whatever that branch name was already left at, and was
-          # silently rejected - no PR, no comment, no error surfaced
-          # anywhere (confirmed in production on ROCm/xla#1551). A unique
-          # run ID sidesteps that category of bug entirely: every run gets
-          # its own branch and its own draft PR, full stop - no retry ever
-          # needs to reconcile with a previous attempt's leftover state.
-          SHA_SHORT=$(echo "$FETCH_REF" | cut -c1-7)
-          PATCH_HASH=$(sha256sum "$RUNNER_TEMP/claude_fix.patch" | cut -c1-8)
-          BRANCH="claude/verify-fix/${SHA_SHORT}-${PATCH_HASH}-${{ github.run_id }}"
+          if [ "$BASE_BRANCH" = "main" ] || [ "$BASE_BRANCH" = "rocm-dev-infra" ]; then
+            # Includes github.run_id, not just the commit and patch hash: two
+            # independent requests (e.g. two separate @claude comments, or a
+            # manual re-run of the same one) can legitimately verify
+            # byte-identical patches against the same head_sha - most
+            # commonly a human re-asking after an earlier PR for that exact
+            # fix was already closed without merging. Branch names used to be
+            # derived purely from (head_sha, patch hash), so a repeat request
+            # computed the exact same branch name as an earlier one; since
+            # closing a PR doesn't delete its branch, and this step builds a
+            # brand new commit object from scratch every run (even for an
+            # identical diff), a plain `git push` could never fast-forward
+            # onto whatever that branch name was already left at, and was
+            # silently rejected - no PR, no comment, no error surfaced
+            # anywhere (confirmed in production on ROCm/xla#1551). A unique
+            # run ID sidesteps that category of bug entirely: every run gets
+            # its own branch and its own draft PR, full stop - no retry ever
+            # needs to reconcile with a previous attempt's leftover state.
+            SHA_SHORT=$(echo "$FETCH_REF" | cut -c1-7)
+            PATCH_HASH=$(sha256sum "$RUNNER_TEMP/claude_fix.patch" | cut -c1-8)
+            BRANCH="claude/verify-fix/${SHA_SHORT}-${PATCH_HASH}-${{ github.run_id }}"
+          else
+            # BASE_BRANCH is neither of the two known literals, so this is a
+            # PR-follow-up target (collect_claude_mention_targets.sh set
+            # base_branch to an existing PR's own branch name) - continue
+            # that branch by name, with just a random suffix to keep this
+            # run's branch distinct from the PR's own and from any other
+            # follow-up on it, per the user's own request (a hash is enough;
+            # this doesn't need github.run_id's collision-avoidance above,
+            # since it's never reused as a retry key the way FETCH_REF is).
+            SUFFIX=$(openssl rand -hex 4)
+            BRANCH="${BASE_BRANCH}-${SUFFIX}"
+          fi
 
           # Base the fix on the exact commit/branch the skill that produced
           # this patch actually worked from (FETCH_REPO@FETCH_REF - for a
@@ -283,11 +302,13 @@ jobs:
           fi
 
           # Deterministic backstop, independent of whatever the proposing
-          # skill's own capture instructions say: a `main`-targeted patch
-          # has no legitimate reason to touch this pipeline's own
-          # `.claude/` tooling or `AGENTS.md` - both only end up in a
-          # checkout that ran this pipeline because of the rocm-dev-infra
-          # overlay, never because of a real fix. Confirmed in production
+          # skill's own capture instructions say: a non-`rocm-dev-infra`-
+          # targeted patch (`main`, or a PR-follow-up branch - both get the
+          # exact same additive `.claude`/`rocm-dev-infra`-overlay checkout
+          # claude_issue_triage.yml always does) has no legitimate reason to
+          # touch this pipeline's own `.claude/` tooling or `AGENTS.md` -
+          # both only end up in the working tree because of that overlay,
+          # never because of a real fix. Confirmed in production
           # (ROCm/xla#1720): an overly broad patch capture once added
           # `.claude/skills` (a symlink on `main`, replaced by a real
           # directory from the overlay) and `AGENTS.md` as unrelated
@@ -300,8 +321,8 @@ jobs:
           # against via the index) - a patch built only from those would
           # otherwise slip past a check that only looked for the
           # git-format line.
-          if [ "$BASE_BRANCH" = "main" ] && grep -qE '^(diff --git a/|--- a/)(AGENTS\.md|\.claude/)' "$RUNNER_TEMP/claude_fix.patch"; then
-            echo "::warning::Patch touches AGENTS.md or .claude/ on a main-targeted fix - out of scope, needs a human look"
+          if [ "$BASE_BRANCH" != "rocm-dev-infra" ] && grep -qE '^(diff --git a/|--- a/)(AGENTS\.md|\.claude/)' "$RUNNER_TEMP/claude_fix.patch"; then
+            echo "::warning::Patch touches AGENTS.md or .claude/ on a non-rocm-dev-infra-targeted fix - out of scope, needs a human look"
             exit 0
           fi
 

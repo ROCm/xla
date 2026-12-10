@@ -1,6 +1,6 @@
 ---
 name: respond-to-issue
-description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue - not one of the nightly monitor's own per-failure issues (those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel/gdb toolchain analyze-and-propose-fix and respond-to-mention use, or make a code change. A code change is written out as a plain patch file (plus a PR title/body, and which of ROCm/xla's main/rocm-dev-infra branches it actually belongs to) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue.
+description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue, or on an existing PR as a follow-up (not one of the nightly monitor's own per-failure issues - those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's (or PR's) title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel/gdb toolchain analyze-and-propose-fix and respond-to-mention use, or make a code change. A code change is written out as a plain patch file (plus a PR title/body, and which of ROCm/xla's main/rocm-dev-infra branches it actually belongs to - or, for a PR follow-up, the already-fixed base branch of that PR, continued under a new randomly-suffixed branch name) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue or an existing PR.
 argument-hint: "[ci-repo] [issue-number] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
@@ -31,6 +31,12 @@ per-failure issues), but the same `rocmless` toolchain sidecar
 `analyze-and-propose-fix` and `respond-to-mention` use is already running
 too, if `INSTRUCTIONS` actually calls for building, running, or debugging
 something. This is the generic path: read the issue, do what it asks.
+
+**Exception**: if your prompt explicitly flags this as a follow-up comment
+on an existing PR, the working tree above is checked out at that PR's own
+branch instead of `main` (still with the same `rocm-dev-infra` overlay on
+top) - and the `main`-vs-`rocm-dev-infra` decision in Step 3 doesn't apply
+at all, since the base branch is already fixed. See Steps 1 and 3 below.
 
 ## Arguments
 
@@ -113,6 +119,15 @@ if `INSTRUCTIONS` references something ("the bug above", "this", "it")
 that only makes sense in light of the rest of the issue, resolve it from
 what you just read.
 
+**If your prompt flagged this as a follow-up comment on an existing PR**
+(not a plain issue): `gh issue view` above still works - GitHub represents
+a PR as an issue for this API, so its title/body/comments read exactly the
+same way. The working tree you're already in is checked out at that PR's
+own branch (not `main`), so you're reading the code with that PR's changes
+already applied. For extra context on what the PR itself already changed
+(useful if `INSTRUCTIONS` references "this PR" or builds on its diff), you
+may also run `gh pr diff <ISSUE_NUMBER> --repo <CI_REPO>`.
+
 ## Step 2 — Do what INSTRUCTIONS asks
 
 Use your judgment on what's actually being asked, and answer it directly:
@@ -177,7 +192,16 @@ own files (the only way a `rocm-dev-infra` fix can show up at all: every
 one of those paths is already untracked before you touch anything, so a
 plain status diff alone can't see a change to one).
 
-Then decide which branch this patch actually belongs to - `main`/
+**If your prompt flagged this as a follow-up comment on an existing PR,
+skip this entire decision** - the base branch is already fixed to that
+PR's own branch (the workflow already knows it), so just invoke
+`patch-handoff` below and, in the manifest at the end of this step, write
+only `{"pr_title": "..."}`- **omit `pr_base` entirely**. Writing a `pr_base`
+here would be actively wrong: the workflow's own override logic only
+accepts the literal words `main`/`rocm-dev-infra`, and a PR's own branch
+name is neither.
+
+Otherwise, decide which branch this patch actually belongs to - `main`/
 `rocm-dev-infra` share no git history, so the workflow needs to know which
 one to fetch and apply onto before it can push anything. Deciding is purely
 mechanical: look at the path(s) you just touched. If every one of them is
@@ -215,7 +239,9 @@ skill produces, in one shot:
 {"pr_base": "main", "pr_title": "[WIP] <one-line summary>"}
 ```
 `pr_base` is exactly one of the two literal words decided above;
-`pr_title` is what `patch-handoff` just decided.
+`pr_title` is what `patch-handoff` just decided. **Exception: a PR
+follow-up (see above) writes `{"pr_title": "[WIP] <one-line summary>"}`
+only, with no `pr_base` key at all.**
 
 ## Step 4 — Report, as a new comment
 
