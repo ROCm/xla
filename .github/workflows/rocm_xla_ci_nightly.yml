@@ -86,41 +86,50 @@ jobs:
       - name: Compute execute-xla-ut-nightly matrix
         id: matrix
         shell: bash
+        env:
+          # The legs are named outright rather than after the version they
+          # run, because two of them share one: therock_release_bb is the
+          # therock_release distribution exercised on the BuildBarn RBE pool
+          # instead of the default one. "nightly" and "prerelease" are likewise
+          # the two in-development streams of a single ROCm release, tested as
+          # separate legs because they are separate builds.
+          #
+          # A leg whose version is not published drops out: the in-development
+          # streams routinely have nothing yet. Versions must be quoted, or YAML
+          # reads them as numbers. Any key besides name, version and channel is
+          # copied onto the row as-is.
+          MATRIX: |
+            - name: therock_lts_release_7.14.1
+              version: "7.14.1"
+              channel: released
+              is_single_gpu: true
+              run_on_bb_rbe: false
+            - name: therock_release
+              version: "10.2"
+              channel: released
+              is_single_gpu: false
+              run_on_bb_rbe: false
+            - name: therock_release_bb
+              version: "10.2"
+              channel: released
+              is_single_gpu: true
+              run_on_bb_rbe: true
+            - name: therock_next_rc
+              version: "10.3"
+              channel: prerelease
+              is_single_gpu: true
+              run_on_bb_rbe: false
+            - name: therock_nightly
+              version: "10.4"
+              channel: nightly
+              is_single_gpu: true
+              run_on_bb_rbe: false
         run: |
           set -euo pipefail
-          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, sys
-
-          sys.path.append("build_tools/rocm")
-          import compute_nightly_matrix as cnm
-
-          # name, version, channel, is_single_gpu, run_on_bb_rbe. The legs are
-          # named outright rather than after the version they run, because two
-          # of them share one: therock_release_bb is the therock_release
-          # distribution exercised on the BuildBarn RBE pool instead of the
-          # default one. "nightly" and "prerelease" are likewise the two
-          # in-development streams of a single ROCm release, tested as
-          # separate legs because they are separate builds.
-          MODES = [
-              ("therock_lts_release_7.14.1", "7.14.1", "released",   True,  False),
-              ("therock_release",            "10.2",   "released",   False, False),
-              ("therock_release_bb",         "10.2",   "released",   True,  True),
-              ("therock_next_rc",            "10.3",   "prerelease", True,  False),
-              ("therock_nightly",            "10.4",   "nightly",    True,  False),
-          ]
-
-          # A leg whose version is not published drops out: the in-development
-          # streams routinely have nothing yet.
-          modes = [row for row in (
-              cnm.resolved_row(name, version, channel,
-                               is_single_gpu=is_single_gpu, run_on_bb_rbe=run_on_bb_rbe)
-              for name, version, channel, is_single_gpu, run_on_bb_rbe in MODES)
-              if row is not None]
-
-          # One line: a GITHUB_OUTPUT value cannot span lines without a
-          # heredoc delimiter, and this is read back with fromJSON().
-          print("modes=" + json.dumps(modes, separators=(",", ":")))
-          PY
+          # yq ships on the GitHub-hosted Ubuntu images; the script itself
+          # stays stdlib-only and takes JSON.
+          printenv MATRIX | yq -o=json '.' - \
+            | python3 -I build_tools/rocm/compute_nightly_matrix.py --matrix -
 
   execute-xla-ut-nightly:
     needs: rocm-config
