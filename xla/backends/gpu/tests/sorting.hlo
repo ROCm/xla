@@ -169,17 +169,55 @@ ENTRY main {
   ROOT sort = f32[40, 16384] sort(param0), dimensions={1}, to_apply=compare
 }
 
-// 14 stages with tile_size 4096. Without clusters (a100, a6000, ROCm), launches
-// 5 unique kernels (@sort__4 .. @sort). On Hopper+ (h100_sxm, b200), a 2-block
-// cluster covers 13 stages (cluster_tile_size 8192), deduplicated to 3 unique
-// kernels (@sort__2, @sort__1, @sort).
+// 14 stages with tile_size 4096. Without clusters (a100, a6000, mi200, mi300,
+// mi350), launches 5 unique kernels (@sort__4 .. @sort). On Hopper+ (h100_sxm,
+// b200) and gfx1250 (mi450, gfx1250_strict), a 2-block cluster covers 13
+// stages (cluster_tile_size 8192), deduplicated to 3 unique kernels (@sort__2,
+// @sort__1, @sort). Without DSMEM, gfx1250 blocks compare all 4 of their
+// elements per thread against the peer tile in the output buffer.
 // CHECK-a100_pcie_80-LABEL:    @sort__4(
 // CHECK-a100_pcie_80-NOT:      llvm.nvvm.mapa
 // CHECK-a100_pcie_80-NOT:      nvvm.cluster_dim
 // CHECK-a6000-LABEL:           @sort__4(
 // CHECK-a6000-NOT:             llvm.nvvm.mapa
 // CHECK-a6000-NOT:             nvvm.cluster_dim
-// CHECK-GCN-LABEL:             @sort__4(
+// CHECK-mi200-LABEL:           @sort__4(
+// CHECK-mi300-LABEL:           @sort__4(
+// CHECK-mi350-LABEL:           @sort__4(
+// CHECK-mi450-NOT:             @sort__3(
+// CHECK-mi450-LABEL:           @sort__2(
+// CHECK-mi450-COUNT-4:         call i8 @compare_lt
+// CHECK-mi450:                 fence syncscope("cluster") release
+// CHECK-mi450-NEXT:            call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-mi450-NEXT:            fence syncscope("cluster") acquire
+// CHECK-mi450-COUNT-24:        call i8 @compare_lt
+// CHECK-mi450-NOT:             call i8 @compare_lt
+// CHECK-mi450-LABEL:           @sort__1(
+// CHECK-mi450-LABEL:           @sort(
+// CHECK-mi450-COUNT-58:        call i8 @compare_lt
+// CHECK-mi450:                 call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-mi450-COUNT-4:         call i8 @compare_lt
+// CHECK-mi450:                 call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-mi450-COUNT-2:         call i8 @compare_lt
+// CHECK-mi450-NOT:             call i8 @compare_lt
+// CHECK-mi450:                 "amdgpu-cluster-dims"="2,1,1"
+// CHECK-gfx1250_strict-NOT:    @sort__3(
+// CHECK-gfx1250_strict-LABEL:  @sort__2(
+// CHECK-gfx1250_strict-COUNT-4: call i8 @compare_lt
+// CHECK-gfx1250_strict:        fence syncscope("cluster") release
+// CHECK-gfx1250_strict-NEXT:   call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-gfx1250_strict-NEXT:   fence syncscope("cluster") acquire
+// CHECK-gfx1250_strict-COUNT-24: call i8 @compare_lt
+// CHECK-gfx1250_strict-NOT:    call i8 @compare_lt
+// CHECK-gfx1250_strict-LABEL:  @sort__1(
+// CHECK-gfx1250_strict-LABEL:  @sort(
+// CHECK-gfx1250_strict-COUNT-58: call i8 @compare_lt
+// CHECK-gfx1250_strict:        call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-gfx1250_strict-COUNT-4: call i8 @compare_lt
+// CHECK-gfx1250_strict:        call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-gfx1250_strict-COUNT-2: call i8 @compare_lt
+// CHECK-gfx1250_strict-NOT:    call i8 @compare_lt
+// CHECK-gfx1250_strict:        "amdgpu-cluster-dims"="2,1,1"
 // CHECK-h100_sxm-NOT:          @sort__3(
 // CHECK-h100_sxm-LABEL:        @sort__2(
 // CHECK-h100_sxm:              llvm.nvvm.barrier.cluster.arrive.aligned()
@@ -228,15 +266,51 @@ ENTRY main {
 
 // Non-power-of-2 multi-tile sort splits per-tile so full tiles run the
 // unrolled fast path while the trailing partial tile stays rolled. On Hopper+
-// (h100_sxm, b200), 4 active tiles launch in 2-block clusters (3 unique
-// kernels) and keep the full-tile fast path on tiles 0..2.
+// (h100_sxm, b200) and gfx1250 (mi450, gfx1250_strict), 4 active tiles launch
+// in 2-block clusters (3 unique kernels) and keep the full-tile fast path on
+// tiles 0..2. On gfx1250, the cross-block steps of the last cluster and of
+// the full clusters end in one shared cluster barrier.
 // CHECK-a100_pcie_80-LABEL:    @sort__4(
 // CHECK-a100_pcie_80-NOT:      llvm.nvvm.mapa
 // CHECK-a100_pcie_80-NOT:      nvvm.cluster_dim
 // CHECK-a6000-LABEL:           @sort__4(
 // CHECK-a6000-NOT:             llvm.nvvm.mapa
 // CHECK-a6000-NOT:             nvvm.cluster_dim
-// CHECK-GCN-LABEL:             @sort__4(
+// CHECK-mi200-LABEL:           @sort__4(
+// CHECK-mi300-LABEL:           @sort__4(
+// CHECK-mi350-LABEL:           @sort__4(
+// CHECK-mi450-NOT:             @sort__3(
+// CHECK-mi450-LABEL:           @sort__2(
+// CHECK-mi450-COUNT-4:         call i8 @compare_lt
+// CHECK-mi450:                 call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-mi450-COUNT-30:        call i8 @compare_lt
+// CHECK-mi450-NOT:             call i8 @compare_lt
+// CHECK-mi450-LABEL:           @sort__1(
+// CHECK-mi450-LABEL:           @sort(
+// CHECK-mi450-COUNT-62:        call i8 @compare_lt
+// CHECK-mi450:                 call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-mi450-COUNT-4:         call i8 @compare_lt
+// CHECK-mi450-COUNT-2:         call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-mi450-COUNT-8:         call i8 @compare_lt
+// CHECK-mi450-NOT:             call i8 @compare_lt
+// CHECK-mi450:                 ret void
+// CHECK-mi450:                 "amdgpu-cluster-dims"="2,1,1"
+// CHECK-gfx1250_strict-NOT:    @sort__3(
+// CHECK-gfx1250_strict-LABEL:  @sort__2(
+// CHECK-gfx1250_strict-COUNT-4: call i8 @compare_lt
+// CHECK-gfx1250_strict:        call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-gfx1250_strict-COUNT-30: call i8 @compare_lt
+// CHECK-gfx1250_strict-NOT:    call i8 @compare_lt
+// CHECK-gfx1250_strict-LABEL:  @sort__1(
+// CHECK-gfx1250_strict-LABEL:  @sort(
+// CHECK-gfx1250_strict-COUNT-62: call i8 @compare_lt
+// CHECK-gfx1250_strict:        call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-gfx1250_strict-COUNT-4: call i8 @compare_lt
+// CHECK-gfx1250_strict-COUNT-2: call void @llvm.amdgcn.s.cluster.barrier()
+// CHECK-gfx1250_strict-COUNT-8: call i8 @compare_lt
+// CHECK-gfx1250_strict-NOT:    call i8 @compare_lt
+// CHECK-gfx1250_strict:        ret void
+// CHECK-gfx1250_strict:        "amdgpu-cluster-dims"="2,1,1"
 // CHECK-h100_sxm-NOT:          @sort__3(
 // CHECK-h100_sxm-LABEL:        @sort__2(
 // CHECK-h100_sxm-COUNT-30:     call i8 @compare_lt
@@ -287,6 +361,7 @@ ENTRY main {
 // CHECK-NOT:      call i8 @compare_lt
 // CHECK-NOT:      llvm.nvvm.mapa
 // CHECK-NOT:      nvvm.cluster_dim
+// CHECK-NOT:      amdgpu-cluster-dims
 
 // -----
 
@@ -318,6 +393,7 @@ ENTRY main {
 // CHECK:          ret void
 // CHECK-NOT:      llvm.nvvm.mapa
 // CHECK-NOT:      nvvm.cluster_dim
+// CHECK-NOT:      amdgpu-cluster-dims
 
 // -----
 
