@@ -97,13 +97,18 @@ jobs:
           # A leg whose version is not published drops out: the in-development
           # streams routinely have nothing yet. Versions must be quoted, or YAML
           # reads them as numbers. Any key besides name, version and channel is
-          # copied onto the row as-is.
+          # copied onto the row as-is; an optional extra_bazel_args is appended
+          # to every Test XLA step of that leg.
           MATRIX: |
             - name: therock_lts_release_7.14.1
               version: "7.14.1"
               channel: released
               is_single_gpu: true
               run_on_bb_rbe: false
+              # 7.14 HIP graph segment scheduling can drop the completion
+              # signal of a leaf empty node and hang the stream (fixed later
+              # by ROCm/rocm-systems#10752, not backported; ROCm/xla#1670).
+              extra_bazel_args: --test_env=DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0
             - name: therock_release
               version: "10.2"
               channel: released
@@ -155,6 +160,7 @@ jobs:
         --bes_keywords=nightly
         --keep_going
         --nocache_test_results
+        ${{ matrix.mode.extra_bazel_args }}
       # Selects the ROCm stack each matrix mode is named after. Without these,
       # rocm_configure.bzl falls back to its default hermetic redistributable
       # and every mode would silently build the same ROCm. ROCM_PATH is blanked
