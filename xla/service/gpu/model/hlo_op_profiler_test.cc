@@ -103,12 +103,9 @@ TEST_F(HloOpProfilerTest, AllSupportedCombinationsAreMeasurable) {
       // go/keep-sorted end
   };
 
-  // TODO(esjoblom): These ops fail with too fast to measure on ROCm
-  // but let's just skip them for now.
+  // TODO(anurmukh): A chain of popcnt is too fast to measure on ROCm.
   const std::unordered_set<HloOpcode> skip_on_rocm = {
       HloOpcode::kPopulationCount,
-      HloOpcode::kRoundNearestAfz,
-      HloOpcode::kRoundNearestEven,
   };
 
   FloatTypes.insert(MeasurebleInFloat.begin(), MeasurebleInFloat.end());
