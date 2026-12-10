@@ -1,6 +1,6 @@
 ---
 name: respond-to-mention
-description: Hard-capped at 30 minutes of non-build decision-making - triggered when a human posts a new `@claude <instructions>` comment on a per-failure issue analyze-and-propose-fix created, asking Claude to act on that failure - verify the already-proposed fix, dig further (e.g. set a breakpoint and inspect), try a different approach, or devise a new solution, per whatever the instructions literally say. If it ends up with a candidate fix, it applies it, captures it as a plain patch (plus a PR title/body, unverified), and stops there - a separate, deterministic workflow job (claude_validate_fix.yml) does the actual reproduce/apply/revert validation afterward and opens the draft PR if it holds up; this skill never builds/tests to confirm its own candidate, never commits, pushes, or opens a PR itself. Posts its findings (noting a candidate fix is queued for automatic validation, a plain "not applicable"/investigative statement, or whatever was actually investigated) as a new comment on the issue, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction.
+description: Hard-capped at 30 minutes of non-build decision-making - triggered when a human posts a new `@claude <instructions>` comment on a per-failure issue analyze-and-propose-fix created, asking Claude to act on that failure - verify the already-proposed fix, dig further (e.g. set a breakpoint and inspect - rocgdb/gdb attach is prohibited on the RBE cluster, but still fine directly against a host-built, non-GPU binary), try a different approach, or devise a new solution, per whatever the instructions literally say. If it ends up with a candidate fix, it applies it, captures it as a plain patch (plus a PR title/body, unverified), and stops there - a separate, deterministic workflow job (claude_validate_fix.yml) does the actual reproduce/apply/revert validation afterward and opens the draft PR if it holds up; this skill never builds/tests to confirm its own candidate, never commits, pushes, or opens a PR itself. Posts its findings (noting a candidate fix is queued for automatic validation, a plain "not applicable"/investigative statement, or whatever was actually investigated) as a new comment on the issue, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction.
 argument-hint: "[ci-repo] [issue-number] [job-name] [step-name] [repository] [head-sha] [failure-url] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
@@ -53,7 +53,7 @@ each value on its own labeled line; read the values from there.
 
 - Invoke the `rocm-build-safety` skill
   (`.claude/skills/rocm-build-safety/SKILL.md`) and follow it for any
-  build/test/`gdb` you run yourself during a custom investigation
+  build/test/debugging you run yourself during a custom investigation
   (Step 1) - the default verify path (Step 2) never builds or tests
   anything itself; that happens afterward, deterministically, in
   `claude_validate_fix.yml`.
@@ -133,16 +133,18 @@ works from.
   inspecting specific state, digging into a particular hypothesis, trying
   a different approach than what's in that report, re-deriving root cause,
   or anything else a human might reasonably ask for - follow those literal
-  instructions instead of the default verify path. `gdb`/`objdump` are
-  available for this (e.g. `gdb --batch -ex 'break <file>:<line>' -ex run
-  -ex bt -ex quit --args <binary> <args>` inside
-  `docker exec CONTAINER_NAME ...` (substitute your literal value, not
-  `rocmless-debug` - see `rocm-build-safety`'s own note on why), or against
-  a host-built binary if the
-  investigation doesn't need the ROCm toolchain; see
-  `.claude/skills/gpu-debugging/SKILL.md` for more involved
-  crash/hang/VLOG/disassembly patterns). This may end with no code change
-  at all (pure investigation - skip straight to Step 3 with your findings),
+  instructions instead of the default verify path. `rocgdb`/`gdb` attach to
+  the GPU test action itself is prohibited - it runs on the RBE cluster,
+  which doesn't grant the `ptrace` capability it needs; use
+  `.claude/skills/gpu-debugging/SKILL.md`'s techniques instead (reading
+  crash output from the test log, the ROCR Debug Agent for hangs, VLOG
+  instrumentation, `objdump` disassembly). `gdb`/`objdump` are still
+  available directly against a host-built binary that doesn't need the
+  ROCm toolchain or a GPU (e.g. `gdb --batch -ex 'break <file>:<line>' -ex
+  run -ex bt -ex quit --args <binary> <args>`, run directly on the bare host
+  - this debug runner has no GPU at all, so this only ever applies to a
+  non-GPU binary in the first place). This may end with no code change at
+  all (pure investigation - skip straight to Step 3 with your findings),
   or with a candidate fix. For the latter, Step 2's output contract works
   for any reproduction you can express as one `claude_repro_command.json`
   (a different `--test_filter`, a narrower target, extra flags, ...) - use
@@ -187,7 +189,7 @@ below, not a Bash heredoc/`echo`/`cat >`.
 1. **Apply the fix** to the clean working tree: `git apply` for a
    \`\`\`diff\`\`\` block, or the `Edit`-based change from Step 1 for a
    prose-only fix. If a custom investigation left scratch files behind (an
-   ad hoc build script, a `debug_tools/claude_scratch/` gdb wrapper),
+   ad hoc build script, a `debug_tools/claude_scratch/` debug wrapper target),
    delete them now - before capturing, not merely before you finish; see
    `rocm-build-safety`'s own note on why this ordering matters.
 2. **Capture it as a patch**, into `OUTPUT_DIR/claude_fix.patch`:
