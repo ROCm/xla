@@ -1194,6 +1194,165 @@ TEST_F(MultiOutputFusionTest,
   ASSERT_FALSE(mof_.Run(module.get()).value());
 }
 
+TEST_F(MultiOutputFusionTest,
+       ProducerConsumerFusionDoNotFuseDynamicUpdateSliceIntoColumnReduction) {
+  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+    fused_masked_select {
+      p0.1 = f32[8,1984,4]{2,1,0} parameter(0)
+      p1.1 = s32[1984]{0} parameter(1)
+      p2.1 = s32[] parameter(2)
+      one = s32[1]{0} constant({1})
+      dus = s32[1984]{0} dynamic-update-slice(p1.1, one, p2.1)
+      c1 = s32[] constant(1)
+      b1 = s32[1984]{0} broadcast(c1), dimensions={}
+      eq = pred[1984]{0} compare(dus, b1), direction=EQ
+      mask = pred[8,1984,4]{2,1,0} broadcast(eq), dimensions={1}
+      c0 = f32[] constant(0)
+      b0 = f32[8,1984,4]{2,1,0} broadcast(c0), dimensions={}
+      ROOT select = f32[8,1984,4]{2,1,0} select(mask, p0.1, b0)
+    }
+    fused_reduce {
+      p0.2 = f32[8,1984,4]{2,1,0} parameter(0)
+      c0.2 = f32[] constant(0)
+      ROOT reduce = f32[8,4]{1,0} reduce(p0.2, c0.2), dimensions={1},
+        to_apply=scalar_add_computation
+    }
+    ENTRY reduce {
+      p0 = f32[8,1984,4]{2,1,0} parameter(0)
+      p1 = s32[1984]{0} parameter(1)
+      p2 = s32[] parameter(2)
+      select = f32[8,1984,4]{2,1,0} fusion(p0, p1, p2), kind=kLoop,
+        calls=fused_masked_select
+      reduce = f32[8,4]{1,0} fusion(select), kind=kInput, calls=fused_reduce
+      ROOT root = (f32[8,4]{1,0}, f32[8,1984,4]{2,1,0}) tuple(reduce, select)
+    })"))
+                    .value();
+  ASSERT_FALSE(mof_.Run(module.get()).value());
+}
+
+TEST_F(MultiOutputFusionTest,
+       ProducerConsumerFusionDynamicUpdateSliceIntoRowReductionFusion) {
+  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+    fused_masked_select {
+      p0.1 = f32[1024,1984]{1,0} parameter(0)
+      p1.1 = s32[1984]{0} parameter(1)
+      p2.1 = s32[] parameter(2)
+      one = s32[1]{0} constant({1})
+      dus = s32[1984]{0} dynamic-update-slice(p1.1, one, p2.1)
+      c1 = s32[] constant(1)
+      b1 = s32[1984]{0} broadcast(c1), dimensions={}
+      eq = pred[1984]{0} compare(dus, b1), direction=EQ
+      mask = pred[1024,1984]{1,0} broadcast(eq), dimensions={1}
+      c0 = f32[] constant(0)
+      b0 = f32[1024,1984]{1,0} broadcast(c0), dimensions={}
+      ROOT select = f32[1024,1984]{1,0} select(mask, p0.1, b0)
+    }
+    fused_reduce {
+      p0.2 = f32[1024,1984]{1,0} parameter(0)
+      c0.2 = f32[] constant(0)
+      ROOT reduce = f32[1024]{0} reduce(p0.2, c0.2), dimensions={1},
+        to_apply=scalar_add_computation
+    }
+    ENTRY reduce {
+      p0 = f32[1024,1984]{1,0} parameter(0)
+      p1 = s32[1984]{0} parameter(1)
+      p2 = s32[] parameter(2)
+      select = f32[1024,1984]{1,0} fusion(p0, p1, p2), kind=kLoop,
+        calls=fused_masked_select
+      reduce = f32[1024]{0} fusion(select), kind=kInput, calls=fused_reduce
+      ROOT root = (f32[1024]{0}, f32[1024,1984]{1,0}) tuple(reduce, select)
+    })"))
+                    .value();
+  ASSERT_TRUE(mof_.Run(module.get()).value());
+  SCOPED_TRACE(module->ToString());
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  const HloInstruction* fusion = nullptr;
+  ASSERT_THAT(root, GmockMatch(m::Tuple(m::GetTupleElement(m::Fusion(&fusion)),
+                                        m::GetTupleElement())));
+  ASSERT_TRUE(fusion->IsMultiOutputFusion());
+  EXPECT_THAT(fusion->fused_expression_root(),
+              GmockMatch(m::Tuple(m::Reduce(), m::Select())));
+}
+
+TEST_F(MultiOutputFusionTest,
+       ProducerConsumerFusionMaskedSelectWithoutDynamicUpdateSlice) {
+  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+    fused_masked_select {
+      p0.1 = f32[8,1984,4]{2,1,0} parameter(0)
+      p1.1 = pred[1984]{0} parameter(1)
+      mask = pred[8,1984,4]{2,1,0} broadcast(p1.1), dimensions={1}
+      c0 = f32[] constant(0)
+      b0 = f32[8,1984,4]{2,1,0} broadcast(c0), dimensions={}
+      ROOT select = f32[8,1984,4]{2,1,0} select(mask, p0.1, b0)
+    }
+    fused_reduce {
+      p0.2 = f32[8,1984,4]{2,1,0} parameter(0)
+      c0.2 = f32[] constant(0)
+      ROOT reduce = f32[8,4]{1,0} reduce(p0.2, c0.2), dimensions={1},
+        to_apply=scalar_add_computation
+    }
+    ENTRY reduce {
+      p0 = f32[8,1984,4]{2,1,0} parameter(0)
+      p1 = pred[1984]{0} parameter(1)
+      select = f32[8,1984,4]{2,1,0} fusion(p0, p1), kind=kLoop,
+        calls=fused_masked_select
+      reduce = f32[8,4]{1,0} fusion(select), kind=kInput, calls=fused_reduce
+      ROOT root = (f32[8,4]{1,0}, f32[8,1984,4]{2,1,0}) tuple(reduce, select)
+    })"))
+                    .value();
+  ASSERT_TRUE(mof_.Run(module.get()).value());
+  SCOPED_TRACE(module->ToString());
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  const HloInstruction* fusion = nullptr;
+  ASSERT_THAT(root, GmockMatch(m::Tuple(m::GetTupleElement(m::Fusion(&fusion)),
+                                        m::GetTupleElement())));
+  ASSERT_TRUE(fusion->IsMultiOutputFusion());
+  EXPECT_THAT(fusion->fused_expression_root(),
+              GmockMatch(m::Tuple(m::Reduce(), m::Select())));
+}
+
+TEST_F(MultiOutputFusionTest,
+       ProducerConsumerFusionDynamicUpdateSliceIntoLoopFusion) {
+  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+    fused_masked_select {
+      p0.1 = f32[8,1984,4]{2,1,0} parameter(0)
+      p1.1 = s32[1984]{0} parameter(1)
+      p2.1 = s32[] parameter(2)
+      one = s32[1]{0} constant({1})
+      dus = s32[1984]{0} dynamic-update-slice(p1.1, one, p2.1)
+      c1 = s32[] constant(1)
+      b1 = s32[1984]{0} broadcast(c1), dimensions={}
+      eq = pred[1984]{0} compare(dus, b1), direction=EQ
+      mask = pred[8,1984,4]{2,1,0} broadcast(eq), dimensions={1}
+      c0 = f32[] constant(0)
+      b0 = f32[8,1984,4]{2,1,0} broadcast(c0), dimensions={}
+      ROOT select = f32[8,1984,4]{2,1,0} select(mask, p0.1, b0)
+    }
+    fused_exp {
+      p0.2 = f32[8,1984,4]{2,1,0} parameter(0)
+      ROOT exp = f32[8,1984,4]{2,1,0} exponential(p0.2)
+    }
+    ENTRY reduce {
+      p0 = f32[8,1984,4]{2,1,0} parameter(0)
+      p1 = s32[1984]{0} parameter(1)
+      p2 = s32[] parameter(2)
+      select = f32[8,1984,4]{2,1,0} fusion(p0, p1, p2), kind=kLoop,
+        calls=fused_masked_select
+      exp = f32[8,1984,4]{2,1,0} fusion(select), kind=kLoop, calls=fused_exp
+      ROOT root = (f32[8,1984,4]{2,1,0}, f32[8,1984,4]{2,1,0}) tuple(exp, select)
+    })"))
+                    .value();
+  ASSERT_TRUE(mof_.Run(module.get()).value());
+  SCOPED_TRACE(module->ToString());
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  const HloInstruction* fusion = nullptr;
+  ASSERT_THAT(root, GmockMatch(m::Tuple(m::GetTupleElement(m::Fusion(&fusion)),
+                                        m::GetTupleElement())));
+  ASSERT_TRUE(fusion->IsMultiOutputFusion());
+  EXPECT_THAT(fusion->fused_expression_root(),
+              GmockMatch(m::Tuple(m::Exp(), m::Select())));
+}
+
 TEST_F(MultiOutputFusionTest, ProducerConsumerFusionAvoidsCycles) {
   auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
     fused_add {
