@@ -238,6 +238,10 @@ class TilingSpace {
 
   bool IsSymbolic() const { return is_symbolic_; }
 
+  // Returns true if the fusion has several roots that share one set of
+  // parallel dimensions, so all roots have the same tile sizes.
+  bool RootsShareDimensions() const { return roots_share_dimensions_; }
+
   // Returns true if `hlo` is a tuple-producing instruction tiled with one
   // distinct tile per output (consumed through `get-tuple-element`), rather
   // than a single shared tile for all outputs (such as variadic `reduce`).
@@ -345,6 +349,9 @@ class TilingSpace {
 
   // Whether the tiling space is symbolic.
   bool is_symbolic_ = true;
+
+  // See `RootsShareDimensions`.
+  bool roots_share_dimensions_ = false;
 
   // Cached variables for building actual indexing maps during simplification.
   // These are populated by AssignTileSizes.
