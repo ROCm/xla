@@ -39,6 +39,7 @@ load("//third_party/dlpack:workspace.bzl", dlpack = "repo")
 load("//third_party/ducc:workspace.bzl", ducc = "repo")
 load("//third_party/eigen3:workspace.bzl", eigen3 = "repo")
 load("//third_party/farmhash:workspace.bzl", farmhash = "repo")
+load("//third_party/flydsl:workspace.bzl", flydsl = "repo")
 load("//third_party/flatbuffers:workspace.bzl", flatbuffers = "repo")
 load("//third_party/fmt:workspace.bzl", fmt = "repo")
 load("//third_party/FP16:workspace.bzl", FP16 = "repo")
@@ -110,6 +111,7 @@ def _initialize_third_party():
     ducc()
     eigen3()
     farmhash()
+    flydsl()
 
     # Only needed in WORKSPACE builds; bzlmod uses the BCR module.
     flatbuffers()

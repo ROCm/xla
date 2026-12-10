@@ -139,6 +139,7 @@ use_repo(
     "eigen_archive",
     "farmhash_archive",
     "farmhash_gpu_archive",
+    "flydsl",
     "fmt",
     "gloo",
     "highwayhash",

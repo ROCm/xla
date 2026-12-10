@@ -1,0 +1,33 @@
+FlyDSL's register-placement lowering (fly.register_value) creates the MLIR ops
+rocdl.sched.vgpr, rocdl.sched.sgpr and rocdl.sched.agpr. Those ops are not in
+upstream LLVM: FlyDSL adds them, with the AMDGPU code generator support behind
+them, in thirdparty/llvm-extensions/schedule-bank-and-gpr.patch. XLA builds
+FlyDSL against its own unpatched LLVM, so the lowering is compiled only when
+FLYDSL_HAS_ROCDL_SCHED_GPR_OPS is defined and reports an error otherwise.
+Kernels that do not pin values to registers are unaffected.
+
+diff --git a/lib/Conversion/FlyToROCDL/FlyToROCDL.cpp b/lib/Conversion/FlyToROCDL/FlyToROCDL.cpp
+index 52cf11c0..5f76a1d0 100644
+--- a/lib/Conversion/FlyToROCDL/FlyToROCDL.cpp
++++ b/lib/Conversion/FlyToROCDL/FlyToROCDL.cpp
+@@ -1319,6 +1319,12 @@ public:
+   using OpConversionPattern::OpConversionPattern;
+   LogicalResult matchAndRewrite(RegisterValueOp op, OpAdaptor adaptor,
+                                 ConversionPatternRewriter &rewriter) const override {
++#ifndef FLYDSL_HAS_ROCDL_SCHED_GPR_OPS
++    // rocdl.sched.vgpr, rocdl.sched.sgpr and rocdl.sched.agpr exist only in an
++    // LLVM that carries thirdparty/llvm-extensions/schedule-bank-and-gpr.patch.
++    return op.emitOpError("explicit register placement needs the ROCDL sched.vgpr, sched.sgpr and "
++                          "sched.agpr ops, which the LLVM this was built against does not have");
++#else
+     auto registerClass = op.getRegisterClass();
+     if (registerClass.getTarget() != "amdgcn")
+       return op.emitOpError("Fly-to-ROCDL register placement requires target amdgcn");
+@@ -1386,6 +1392,7 @@ public:
+     }
+     rewriter.replaceOp(op, bitcast(result, type));
+     return success();
++#endif // FLYDSL_HAS_ROCDL_SCHED_GPR_OPS
+   }
+ };
+ 
