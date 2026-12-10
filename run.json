@@ -1,16 +1,16 @@
 {
-  "days_in_branch": 50,
+  "days_in_branch": 51,
   "days_in_window_without_rows": [],
   "days_written": [
-    "2026-12-03",
     "2026-12-04",
     "2026-12-05",
     "2026-12-06",
     "2026-12-07",
     "2026-12-08",
-    "2026-12-09"
+    "2026-12-09",
+    "2026-12-10"
   ],
-  "invocations_collected": 205,
+  "invocations_collected": 211,
   "notes": [
     "All figures are client-reported by Bazel via BEP; the portal exposes no server-side CAS size, usage or eviction counters.",
     "remote_cache_hits comes from runnerCount['remote cache hit']; ActionSummary.remoteCacheHits is present but always 0.",
@@ -22,8 +22,8 @@
   "schema_version": 2,
   "source": "https://portal.bb-rbe.amd.com/graphql",
   "source_kind": "bb-portal (BES/BuildMetrics)",
-  "timestamp": "2026-12-09T04:29:09Z",
+  "timestamp": "2026-12-10T04:29:25Z",
   "window_days": 7,
-  "window_since": "2026-12-03T00:00:00Z",
+  "window_since": "2026-12-04T00:00:00Z",
   "window_until": null
 }
