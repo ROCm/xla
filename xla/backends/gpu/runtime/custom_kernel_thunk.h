@@ -99,7 +99,7 @@ class CustomKernelThunk : public Command {
       int devices_in_process,
       const std::optional<se::KernelLoaderSpec::SymbolResolver>&
           symbol_resolver = std::nullopt,
-      const KernelSpecTable* absl_nullable kernel_spec_table = nullptr);
+      KernelSpecTable* absl_nullable kernel_spec_table = nullptr);
 
  private:
   struct KernelState {

@@ -272,7 +272,7 @@ absl::StatusOr<std::unique_ptr<CustomKernelThunk>> CustomKernelThunk::FromProto(
     absl::Span<const BufferAllocation> buffer_allocations,
     int devices_in_process,
     const std::optional<se::KernelLoaderSpec::SymbolResolver>& symbol_resolver,
-    const KernelSpecTable* absl_nullable kernel_spec_table) {
+    KernelSpecTable* absl_nullable kernel_spec_table) {
   ABSL_ASSIGN_OR_RETURN(
       CustomKernel custom_kernel,
       CustomKernel::FromProto(proto.custom_kernel(), symbol_resolver,
