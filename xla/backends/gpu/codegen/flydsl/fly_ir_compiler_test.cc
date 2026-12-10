@@ -29,28 +29,18 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "llvm/Support/raw_ostream.h"
 #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
-#include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/DialectRegistry.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
-#include "mlir/Parser/Parser.h"
 #include "xla/backends/gpu/codegen/flydsl/compilation_pipeline.h"
+#include "xla/backends/gpu/codegen/flydsl/fly_ir_test_base.h"
 #include "xla/stream_executor/device_address.h"
-#include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/kernel.h"
 #include "xla/stream_executor/kernel_args.h"
-#include "xla/stream_executor/kernel_spec.h"
 #include "xla/stream_executor/launch_dim.h"
-#include "xla/stream_executor/platform.h"
-#include "xla/stream_executor/platform_manager.h"
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/stream_executor/stream.h"
-#include "xla/stream_executor/stream_executor.h"
 #include "xla/types.h"
 
 namespace xla::gpu {
@@ -145,101 +135,19 @@ constexpr absl::string_view kInvalidKernel = R"(
     }
 )";
 
-// Device memory holding an array of `T`, freed with the object.
-template <typename T>
-class DeviceArray {
- public:
-  DeviceArray(se::StreamExecutor* executor, size_t size)
-      : executor_(executor),
-        size_(size),
-        address_(executor->AllocateArray<T>(size)) {}
-  ~DeviceArray() { executor_->Deallocate(&address_); }
-
-  DeviceArray(const DeviceArray&) = delete;
-  DeviceArray& operator=(const DeviceArray&) = delete;
-
-  const se::DeviceAddress<T>& address() const { return address_; }
-
-  absl::Status CopyFromHost(se::Stream* stream, const std::vector<T>& host) {
-    return stream->Memcpy(&address_, host.data(), size_ * sizeof(T));
-  }
-
-  absl::StatusOr<std::vector<T>> CopyToHost(se::Stream* stream) const {
-    std::vector<T> host(size_);
-    ABSL_RETURN_IF_ERROR(
-        stream->Memcpy(host.data(), address_, size_ * sizeof(T)));
-    return host;
-  }
-
- private:
-  se::StreamExecutor* executor_;
-  size_t size_;
-  se::DeviceAddress<T> address_;
-};
-
-class FlyIrCompilerTest : public ::testing::Test {
+class FlyIrCompilerTest : public FlyIrDeviceTest {
  protected:
-  void SetUp() override {
-    ASSERT_OK_AND_ASSIGN(se::Platform * platform,
-                         se::PlatformManager::PlatformWithName("ROCM"));
-    ASSERT_OK_AND_ASSIGN(executor_, platform->ExecutorForDevice(0));
-    ASSERT_OK_AND_ASSIGN(stream_, executor_->CreateStream());
-    rocm_cc_ = executor_->GetDeviceDescription().rocm_compute_capability();
-
-    mlir::DialectRegistry registry;
-    RegisterFlyDslDialects(registry);
-    context_.appendDialectRegistry(registry);
-  }
-
-  // Wraps `kernels` into a module that targets `target_cc` and compiles it
-  // for the device.
+  // Compiles `kernels`, built for `target_cc`, for the device.
   absl::StatusOr<FlyDslBinary> Compile(
       absl::string_view kernels, const se::RocmComputeCapability& target_cc) {
-    ABSL_ASSIGN_OR_RETURN(mlir::ROCDL::ROCDLTargetAttr target,
-                          GetFlyDslTarget(&context_, target_cc));
-    std::string target_text;
-    llvm::raw_string_ostream target_stream(target_text);
-    mlir::Attribute(target).print(target_stream);
-
-    const std::string module_text = absl::StrCat(
-        "module attributes {gpu.container_module} {\n",
-        "  gpu.module @kernels [", target_text, "] {", kernels, "  }\n}\n");
-    mlir::OwningOpRef<mlir::ModuleOp> module =
-        mlir::parseSourceString<mlir::ModuleOp>(module_text,
-                                                mlir::ParserConfig(&context_));
-    if (!module) {
-      return absl::InvalidArgumentError("The test module does not parse");
-    }
+    ABSL_ASSIGN_OR_RETURN(mlir::OwningOpRef<mlir::ModuleOp> module,
+                          ParseKernels(kernels, target_cc));
     return CompileFlyIr(*module, rocm_cc_);
   }
 
   absl::StatusOr<FlyDslBinary> Compile(absl::string_view kernels) {
     return Compile(kernels, rocm_cc_);
   }
-
-  // Loads `kernel_name` of `binary` through the same loader that XLA's
-  // kernel thunks use.
-  absl::StatusOr<std::unique_ptr<se::Kernel>> LoadKernel(
-      FlyDslBinary binary, const std::string& kernel_name, size_t arity) {
-    // The executor identifies a loaded module by the address of its bytes,
-    // so they stay alive as long as the test.
-    hsaco_ = std::make_shared<const std::vector<uint8_t>>(
-        std::move(binary.hsaco));
-    return executor_->LoadKernel(
-        se::KernelLoaderSpec::CreateSharedCudaCubinInMemorySpec(
-            hsaco_, kernel_name, arity));
-  }
-
-  bool HasCdna3Mfma() const {
-    return rocm_cc_.gfx_version() == "gfx942" ||
-           rocm_cc_.gfx_version() == "gfx950";
-  }
-
-  se::StreamExecutor* executor_ = nullptr;
-  std::unique_ptr<se::Stream> stream_;
-  se::RocmComputeCapability rocm_cc_;
-  mlir::MLIRContext context_;
-  std::shared_ptr<const std::vector<uint8_t>> hsaco_;
 };
 
 TEST_F(FlyIrCompilerTest, TargetNamesTheChipInItsTriple) {
@@ -295,8 +203,7 @@ TEST_F(FlyIrCompilerTest, ElementwiseKernelRunsOnDevice) {
                            *se::PackKernelArgs(args, /*shmem_bytes=*/0)));
   ASSERT_OK(stream_->BlockHostUntilDone());
 
-  ASSERT_OK_AND_ASSIGN(std::vector<float> c_host,
-                       c.CopyToHost(stream_.get()));
+  ASSERT_OK_AND_ASSIGN(std::vector<float> c_host, c.CopyToHost(stream_.get()));
   EXPECT_EQ(c_host, expected);
 }
 
@@ -367,8 +274,7 @@ TEST_F(FlyIrCompilerTest, MfmaKernelMultipliesMatricesOnDevice) {
                            *se::PackKernelArgs(args, /*shmem_bytes=*/0)));
   ASSERT_OK(stream_->BlockHostUntilDone());
 
-  ASSERT_OK_AND_ASSIGN(std::vector<float> c_host,
-                       c.CopyToHost(stream_.get()));
+  ASSERT_OK_AND_ASSIGN(std::vector<float> c_host, c.CopyToHost(stream_.get()));
   EXPECT_EQ(c_host, expected);
 }
 

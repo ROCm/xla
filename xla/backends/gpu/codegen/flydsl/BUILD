@@ -101,6 +101,37 @@ cc_library(
     ],
 )
 
+# What the device tests below share: the device, the Fly IR context, and
+# loading a compiled kernel.
+cc_library(
+    name = "fly_ir_test_base",
+    testonly = True,
+    hdrs = ["fly_ir_test_base.h"],
+    tags = ["rocm-only"],
+    deps = [
+        ":compilation_pipeline",
+        ":fly_ir_compiler",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:kernel",
+        "//xla/stream_executor:kernel_spec",
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:ROCDLDialect",
+    ],
+)
+
 # Compiles Fly IR kernels and runs them on the GPU, so it needs a device.
 xla_test(
     name = "fly_ir_compiler_test",
@@ -114,17 +145,13 @@ xla_test(
     deps = [
         ":compilation_pipeline",
         ":fly_ir_compiler",
+        ":fly_ir_test_base",
         "//xla:types",
         "//xla/stream_executor:device_address",
-        "//xla/stream_executor:device_description",
         "//xla/stream_executor:kernel",
         "//xla/stream_executor:kernel_args",
-        "//xla/stream_executor:kernel_spec",
         "//xla/stream_executor:launch_dim",
-        "//xla/stream_executor:platform",
-        "//xla/stream_executor:platform_manager",
         "//xla/stream_executor:stream",
-        "//xla/stream_executor:stream_executor_h",
         "//xla/stream_executor/rocm:rocm_compute_capability",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
@@ -132,9 +159,43 @@ xla_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
-        "@llvm-project//llvm:Support",
         "@llvm-project//mlir:IR",
-        "@llvm-project//mlir:Parser",
         "@llvm-project//mlir:ROCDLDialect",
+    ],
+)
+
+# A tiled matrix product built with FlyDSL's layout ops, run on the GPU.
+xla_test(
+    name = "tiled_matmul_test",
+    size = "small",
+    srcs = ["tiled_matmul_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    deps = [
+        ":fly_ir_compiler",
+        ":fly_ir_test_base",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:kernel",
+        "//xla/stream_executor:kernel_args",
+        "//xla/stream_executor:launch_dim",
+        "//xla/stream_executor:stream",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest_main",
+        "@flydsl//:FlyDialect",
+        "@flydsl//:headers",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:AsmParser",
+        "@llvm-project//mlir:GPUDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:SCFDialect",
     ],
 )
