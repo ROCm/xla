@@ -152,6 +152,7 @@ cc_library(
         "//xla/backends/gpu/hlo/transforms:conv_canonicalizer",
         "//xla/backends/gpu/hlo/transforms:ragged_dot_fusion_rewriter",
         "//xla/backends/gpu/hlo/transforms:sort_iota_fusion",
+        "//xla/backends/gpu/hlo/transforms:triton_conv_fusion_rewriter",
         "//xla/backends/gpu/hlo/transforms:variadic_op_splitter",
         "//xla/hlo/pass:hlo_pass",
         "//xla/hlo/pass:hlo_pass_pipeline",

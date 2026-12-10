@@ -1134,6 +1134,9 @@ message DebugOptions {
   // If true, enable autotuning between the native & triton fusion emitters.
   optional bool xla_gpu_experimental_enable_fusion_autotuner = 409;
 
+  // Experimentally route eligible convolutions to the Triton emitter.
+  optional bool xla_gpu_experimental_enable_triton_conv_fusion = 595;
+
   // If true, enable heuristic based collective combining.
   optional bool xla_gpu_experimental_enable_heuristic_collective_combining =
       366;
@@ -2157,7 +2160,7 @@ message DebugOptions {
   }
   optional TempBufferMode xla_gpu_experimental_temp_buffer_mode = 593;
 
-  // Next id: 595
+  // Next id: 596
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.
