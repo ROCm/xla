@@ -135,8 +135,9 @@ works from.
   or anything else a human might reasonably ask for - follow those literal
   instructions instead of the default verify path. `rocgdb`/`gdb` attach to
   the GPU test action itself is prohibited - it runs on the RBE cluster,
-  which doesn't grant the `ptrace` capability it needs; use
-  `.claude/skills/gpu-debugging/SKILL.md`'s techniques instead (reading
+  where attaching a debugger has caused the GPU driver to hang permanently
+  and unkillably (an RBE-virtualization-specific issue, not seen on regular
+  nodes); use `.claude/skills/gpu-debugging/SKILL.md`'s techniques instead (reading
   crash output from the test log, the ROCR Debug Agent for hangs, VLOG
   instrumentation, `objdump` disassembly). `gdb`/`objdump` are still
   available directly against a host-built binary that doesn't need the

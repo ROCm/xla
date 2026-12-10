@@ -19,12 +19,13 @@ single-target narrowing) on top of what's shown here.
 **`rocgdb`/`gdb` attach is prohibited here.** `rocm-build-safety` requires
 `--strategy=TestRunner=remote,local` on every invocation, because this host
 has no GPU - so every GPU test action always executes on a remote RBE worker
-from the pool, never locally. Attaching a debugger needs
-`--cap-add=SYS_PTRACE` (see `debug_tools/README.md`), a capability RBE's
-ephemeral worker sandbox does not grant; without it, `rocgdb`/`gdb` fails
-outright with `ptrace: Operation not permitted`. Don't spend budget trying it
-here - use the tracing/non-blocking techniques below instead, which don't
-need to attach to the process at all.
+from the pool, never locally. On these RBE nodes specifically, attaching
+`rocgdb`/`gdb` to a GPU process has caused the AMD GPU driver itself to hang
+permanently - not the test, the driver - in a state that survives `SIGKILL`
+and leaves the node needing a reset. This is a property of RBE's
+virtualization layer; it hasn't been seen on regular (non-RBE) nodes. Don't
+attach a debugger here, full stop - use the tracing/non-blocking techniques
+below instead, which don't attach to the process at all.
 
 **`--run_under`**: Bazel's `--run_under` flag accepts either a build-target
 label (this repo's own `//build_tools/rocm:parallel_gpu_execute` and
@@ -54,7 +55,7 @@ to reproduce under a debugger.
 the **ROCR Debug Agent** instead of attaching a debugger. It loads into the
 process itself (via an env var) and dumps every AMD GPU wavefront's state
 on demand via `SIGQUIT` - an in-process signal handler, not an external
-`ptrace` attach, so it isn't blocked by the RBE sandbox (see
+debugger attach, so it doesn't trigger the driver hang above (see
 `debug_tools/README.md`'s Hang investigation section). Set the env var as a
 `--test_env` on the same invocation (visible to the remote worker, unlike a
 loose host script), and launch/signal/wait from a scratch wrapper target:
@@ -73,6 +74,8 @@ cat > debug_tools/claude_scratch/hang_wrapper.sh <<'EOF'
 pid=$!
 sleep 60   # tune to when the hang is expected to have occurred
 kill -s SIGQUIT "$pid"
+sleep 5   # give the agent a moment to flush the dump
+kill -9 "$pid" 2>/dev/null   # SIGQUIT only dumps state and lets it keep running - still hung otherwise
 wait "$pid" 2>/dev/null
 EOF
 chmod +x debug_tools/claude_scratch/hang_wrapper.sh

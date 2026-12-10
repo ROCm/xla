@@ -117,8 +117,8 @@ item: skip one an open PR already covers and name the PR in the report.
 Read the failure, the test, and the code it exercises. For crashes and hangs,
 use the techniques in `gpu-debugging` (reading crash output from the test
 log, the ROCR Debug Agent for hangs, VLOG modules, hsaco disassembly -
-rocgdb/gdb attach is prohibited there, since RBE's remote-worker sandbox
-doesn't grant the `ptrace` capability it needs). Look first at ROCm/CUDA divergence:
+rocgdb/gdb attach is prohibited there, since it has caused the GPU driver on
+RBE nodes to hang permanently and unkillably). Look first at ROCm/CUDA divergence:
 `IsCuda()` gates, warp size 64, gfx predicates, a CUDA-only path with no ROCm
 counterpart.
 
