@@ -1,0 +1,714 @@
+HloModule jit_ekf, entry_computation_layout={(f32[8]{0}, f32[8,8]{1,0}, f32[8,8]{1,0}, f32[4,4]{1,0}, f32[2048,4]{1,0})->(f32[], f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}, f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0})}, allow_spmd_sharding_propagation_to_parameters={true,true,true,true,true}, allow_spmd_sharding_propagation_to_output={true,true,true,true,true}
+
+FileNames
+1 "/root/dynamax-hlo-gen/ssm_hlo/cases.py"
+2 "/root/dynamax/dynamax/nonlinear_gaussian_ssm/inference_ekf.py"
+3 "<frozen runpy>"
+4 "/root/dynamax-hlo-gen/ssm_hlo/dump.py"
+5 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/distributions/distribution.py"
+6 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/internal/distribution_util.py"
+7 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/distributions/mvn_linear_operator.py"
+8 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/distributions/transformed_distribution.py"
+9 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/distributions/sample.py"
+10 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/python/internal/backend/jax/_utils.py"
+11 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/python/internal/backend/jax/numpy_math.py"
+12 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/bijectors/bijector.py"
+13 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/experimental/tangent_spaces/spaces.py"
+14 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/bijectors/composition.py"
+15 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/bijectors/scale_matvec_linear_operator.py"
+16 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/python/internal/backend/jax/gen/linear_operator.py"
+17 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/python/internal/backend/jax/gen/linear_operator_lower_triangular.py"
+18 "/root/dynamax/dynamax/utils/utils.py"
+19 "/usr/local/lib/python3.12/dist-packages/decorator/__init__.py"
+20 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/distributions/mvn_full_covariance.py"
+21 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/python/internal/backend/jax/linalg_impl.py"
+22 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/internal/cache_util.py"
+23 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/bijectors/chain.py"
+24 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/bijectors/shift.py"
+25 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/python/internal/backend/jax/numpy_array.py"
+26 "/usr/local/lib/python3.12/dist-packages/tensorflow_probability/substrates/jax/distributions/normal.py"
+
+FunctionNames
+1 "ekf"
+2 "extended_kalman_filter"
+3 "_run_module_as_main"
+4 "_run_code"
+5 "<module>"
+6 "main"
+7 "_run_single"
+8 "dump_module"
+9 "extended_kalman_filter.<locals>._step"
+10 "Distribution.log_prob"
+11 "Distribution._call_log_prob"
+12 "AppendDocstring.__call__.<locals>._fn"
+13 "MultivariateNormalLinearOperator._log_prob"
+14 "_TransformedDistribution._log_prob"
+15 "_TransformedDistribution.experimental_local_measure"
+16 "Distribution.experimental_local_measure"
+17 "_Sample._log_prob"
+18 "_Sample._finish_log_prob"
+19 "partial.<locals>.<lambda>"
+20 "_apply_reduction"
+21 "Bijector.experimental_compute_density_correction"
+22 "Bijector._experimental_compute_density_correction"
+23 "TangentSpace.transform_dimension_preserving"
+24 "FullSpace._transform_dimension_preserving"
+25 "jacobian_determinant"
+26 "Bijector.forward_log_det_jacobian"
+27 "Composition._call_forward_log_det_jacobian"
+28 "Composition._forward_log_det_jacobian"
+29 "Bijector._call_forward_log_det_jacobian"
+30 "_ScaleMatvecLinearOperatorBase._forward_log_det_jacobian"
+31 "LinearOperator.log_abs_determinant"
+32 "LinearOperatorLowerTriangular._log_abs_determinant"
+33 "reduce_jacobian_det_over_shape"
+34 "Bijector._sum_fn"
+35 "_condition_on"
+36 "_condition_on.<locals>._step"
+37 "<lambda>.<locals>.<lambda>"
+38 "_nl_emission"
+39 "psd_solve"
+40 "symmetrize"
+41 "decorate.<locals>.sync_fun"
+42 "_DistributionMeta.__new__.<locals>.wrapped_init"
+43 "MultivariateNormalFullCovariance.__init__"
+44 "<lambda>"
+45 "Bijector.inverse"
+46 "Bijector._call_inverse"
+47 "BijectorCache.inverse"
+48 "BijectorCache._lookup"
+49 "BijectorCache._invoke"
+50 "Composition._inverse"
+51 "Composition._call_walk_inverse"
+52 "_Chain._walk_inverse"
+53 "Composition._inverse.<locals>.<lambda>"
+54 "_ScaleMatvecLinearOperatorBase._inverse"
+55 "LinearOperator.solvevec"
+56 "LinearOperator._solvevec"
+57 "LinearOperator.solve"
+58 "LinearOperatorLowerTriangular._solve"
+59 "LinearOperatorLowerTriangular._get_tril"
+60 "_band_part"
+61 "Shift._inverse"
+62 "_triangular_solve"
+63 "Normal._log_prob"
+64 "LinearOperatorLowerTriangular._get_diag"
+65 "_max_precision_sum"
+66 "_predict"
+67 "_nl_dynamics"
+
+FileLocations
+1 {file_name_id=1 function_name_id=1 line=191 end_line=191 column=11 end_column=52}
+2 {file_name_id=2 function_name_id=2 line=160 end_line=160 column=26 end_column=75}
+3 {file_name_id=3 function_name_id=3 line=198 end_line=199 column=11 end_column=42}
+4 {file_name_id=3 function_name_id=4 line=88 end_line=88 column=4 end_column=27}
+5 {file_name_id=4 function_name_id=5 line=318 end_line=318 column=4 end_column=10}
+6 {file_name_id=4 function_name_id=6 line=314 end_line=314 column=4 end_column=21}
+7 {file_name_id=4 function_name_id=7 line=244 end_line=244 column=15 end_column=73}
+8 {file_name_id=4 function_name_id=8 line=146 end_line=146 column=4 end_column=28}
+9 {file_name_id=2 function_name_id=9 line=135 end_line=135 column=14 end_column=62}
+10 {file_name_id=5 function_name_id=10 line=1287 end_line=1287 column=11 end_column=53}
+11 {file_name_id=5 function_name_id=11 line=1269 end_line=1269 column=15 end_column=46}
+12 {file_name_id=6 function_name_id=12 line=1351 end_line=1351 column=13 end_column=32}
+13 {file_name_id=7 function_name_id=13 line=243 end_line=243 column=11 end_column=69}
+14 {file_name_id=8 function_name_id=14 line=364 end_line=365 column=20 end_column=44}
+15 {file_name_id=8 function_name_id=15 line=619 end_line=620 column=37 end_column=68}
+16 {file_name_id=5 function_name_id=16 line=1898 end_line=1898 column=15 end_column=45}
+17 {file_name_id=9 function_name_id=17 line=287 end_line=289 column=11 end_column=12}
+18 {file_name_id=9 function_name_id=18 line=268 end_line=268 column=11 end_column=40}
+19 {file_name_id=10 function_name_id=19 line=127 end_line=127 column=33 end_column=59}
+20 {file_name_id=11 function_name_id=20 line=877 end_line=877 column=9 end_column=65}
+21 {file_name_id=8 function_name_id=15 line=621 end_line=626 column=38 end_column=28}
+22 {file_name_id=12 function_name_id=21 line=1672 end_line=1673 column=11 end_column=68}
+23 {file_name_id=12 function_name_id=22 line=1681 end_line=1681 column=13 end_column=76}
+24 {file_name_id=13 function_name_id=23 line=143 end_line=143 column=11 end_column=63}
+25 {file_name_id=13 function_name_id=24 line=359 end_line=359 column=11 end_column=47}
+26 {file_name_id=13 function_name_id=25 line=340 end_line=340 column=9 end_column=48}
+27 {file_name_id=12 function_name_id=26 line=1640 end_line=1640 column=11 end_column=78}
+28 {file_name_id=14 function_name_id=27 line=501 end_line=501 column=13 end_column=69}
+29 {file_name_id=14 function_name_id=28 line=513 end_line=514 column=10 end_column=59}
+30 {file_name_id=12 function_name_id=29 line=1573 end_line=1573 column=34 end_column=77}
+31 {file_name_id=15 function_name_id=30 line=60 end_line=60 column=11 end_column=43}
+32 {file_name_id=16 function_name_id=31 line=902 end_line=902 column=13 end_column=40}
+33 {file_name_id=17 function_name_id=32 line=244 end_line=245 column=11 end_column=64}
+34 {file_name_id=12 function_name_id=29 line=1600 end_line=1601 column=15 end_column=53}
+35 {file_name_id=12 function_name_id=33 line=2354 end_line=2354 column=9 end_column=51}
+36 {file_name_id=12 function_name_id=34 line=1899 end_line=1899 column=13 end_column=40}
+37 {file_name_id=2 function_name_id=9 line=138 end_line=138 column=38 end_column=97}
+38 {file_name_id=2 function_name_id=35 line=83 end_line=83 column=31 end_column=75}
+39 {file_name_id=2 function_name_id=36 line=74 end_line=74 column=14 end_column=49}
+40 {file_name_id=2 function_name_id=37 line=19 end_line=19 column=41 end_column=45}
+41 {file_name_id=1 function_name_id=38 line=176 end_line=176 column=20 end_column=25}
+42 {file_name_id=1 function_name_id=38 line=176 end_line=176 column=11 end_column=26}
+43 {file_name_id=2 function_name_id=9 line=134 end_line=134 column=14 end_column=29}
+44 {file_name_id=2 function_name_id=36 line=75 end_line=75 column=27 end_column=42}
+45 {file_name_id=2 function_name_id=36 line=75 end_line=75 column=12 end_column=50}
+46 {file_name_id=2 function_name_id=36 line=76 end_line=76 column=12 end_column=41}
+47 {file_name_id=18 function_name_id=39 line=211 end_line=211 column=8 end_column=21}
+48 {file_name_id=18 function_name_id=40 line=218 end_line=218 column=22 end_column=45}
+49 {file_name_id=18 function_name_id=40 line=218 end_line=218 column=18 end_column=45}
+50 {file_name_id=18 function_name_id=40 line=218 end_line=218 column=11 end_column=46}
+51 {file_name_id=18 function_name_id=39 line=211 end_line=211 column=41 end_column=61}
+52 {file_name_id=18 function_name_id=39 line=211 end_line=211 column=24 end_column=61}
+53 {file_name_id=18 function_name_id=39 line=212 end_line=212 column=15 end_column=40}
+54 {file_name_id=2 function_name_id=36 line=76 end_line=76 column=25 end_column=40}
+55 {file_name_id=18 function_name_id=39 line=213 end_line=213 column=8 end_column=32}
+56 {file_name_id=2 function_name_id=36 line=78 end_line=78 column=54 end_column=85}
+57 {file_name_id=2 function_name_id=36 line=78 end_line=78 column=43 end_column=85}
+58 {file_name_id=2 function_name_id=36 line=78 end_line=78 column=38 end_column=86}
+59 {file_name_id=2 function_name_id=36 line=78 end_line=78 column=25 end_column=86}
+60 {file_name_id=2 function_name_id=36 line=77 end_line=77 column=36 end_column=41}
+61 {file_name_id=2 function_name_id=36 line=77 end_line=77 column=24 end_column=47}
+62 {file_name_id=2 function_name_id=9 line=131 end_line=131 column=12 end_column=24}
+63 {file_name_id=2 function_name_id=9 line=135 end_line=135 column=35 end_column=49}
+64 {file_name_id=19 function_name_id=41 line=340 end_line=340 column=19 end_column=55}
+65 {file_name_id=5 function_name_id=42 line=342 end_line=342 column=6 end_column=42}
+66 {file_name_id=20 function_name_id=43 line=190 end_line=190 column=23 end_column=60}
+67 {file_name_id=21 function_name_id=44 line=567 end_line=567 column=29 end_column=77}
+68 {file_name_id=8 function_name_id=15 line=611 end_line=611 column=8 end_column=51}
+69 {file_name_id=12 function_name_id=45 line=1389 end_line=1389 column=11 end_column=48}
+70 {file_name_id=12 function_name_id=46 line=1369 end_line=1369 column=13 end_column=45}
+71 {file_name_id=22 function_name_id=47 line=346 end_line=346 column=11 end_column=76}
+72 {file_name_id=22 function_name_id=48 line=492 end_line=492 column=10 end_column=58}
+73 {file_name_id=22 function_name_id=49 line=531 end_line=531 column=11 end_column=59}
+74 {file_name_id=14 function_name_id=50 line=614 end_line=616 column=11 end_column=20}
+75 {file_name_id=14 function_name_id=51 line=352 end_line=352 column=13 end_column=57}
+76 {file_name_id=23 function_name_id=52 line=150 end_line=150 column=10 end_column=53}
+77 {file_name_id=14 function_name_id=53 line=615 end_line=615 column=31 end_column=53}
+78 {file_name_id=15 function_name_id=54 line=54 end_line=54 column=11 end_column=55}
+79 {file_name_id=16 function_name_id=55 line=1096 end_line=1096 column=13 end_column=49}
+80 {file_name_id=16 function_name_id=56 line=1045 end_line=1045 column=19 end_column=55}
+81 {file_name_id=16 function_name_id=57 line=998 end_line=998 column=13 end_column=71}
+82 {file_name_id=17 function_name_id=58 line=250 end_line=250 column=8 end_column=24}
+83 {file_name_id=17 function_name_id=59 line=200 end_line=200 column=11 end_column=47}
+84 {file_name_id=21 function_name_id=60 line=80 end_line=80 column=13 end_column=39}
+85 {file_name_id=2 function_name_id=9 line=135 end_line=135 column=72 end_column=89}
+86 {file_name_id=2 function_name_id=9 line=135 end_line=135 column=18 end_column=33}
+87 {file_name_id=24 function_name_id=61 line=87 end_line=87 column=11 end_column=25}
+88 {file_name_id=16 function_name_id=56 line=1044 end_line=1044 column=14 end_column=49}
+89 {file_name_id=25 function_name_id=44 line=411 end_line=411 column=35 end_column=62}
+90 {file_name_id=17 function_name_id=58 line=249 end_line=250 column=11 end_column=59}
+91 {file_name_id=21 function_name_id=62 line=530 end_line=532 column=13 end_column=38}
+92 {file_name_id=16 function_name_id=56 line=1046 end_line=1046 column=11 end_column=51}
+93 {file_name_id=25 function_name_id=44 line=508 end_line=508 column=40 end_column=73}
+94 {file_name_id=9 function_name_id=17 line=288 end_line=288 column=8 end_column=47}
+95 {file_name_id=26 function_name_id=63 line=185 end_line=185 column=8 end_column=17}
+96 {file_name_id=26 function_name_id=63 line=184 end_line=185 column=30 end_column=36}
+97 {file_name_id=11 function_name_id=44 line=1008 end_line=1008 column=28 end_column=44}
+98 {file_name_id=26 function_name_id=63 line=184 end_line=185 column=23 end_column=36}
+99 {file_name_id=26 function_name_id=63 line=188 end_line=188 column=11 end_column=47}
+100 {file_name_id=17 function_name_id=32 line=245 end_line=245 column=34 end_column=50}
+101 {file_name_id=17 function_name_id=64 line=204 end_line=204 column=11 end_column=40}
+102 {file_name_id=21 function_name_id=44 line=587 end_line=588 column=29 end_column=57}
+103 {file_name_id=17 function_name_id=32 line=245 end_line=245 column=21 end_column=51}
+104 {file_name_id=11 function_name_id=44 line=475 end_line=475 column=25 end_column=54}
+105 {file_name_id=17 function_name_id=32 line=245 end_line=245 column=8 end_column=52}
+106 {file_name_id=11 function_name_id=44 line=719 end_line=719 column=25 end_column=54}
+107 {file_name_id=12 function_name_id=29 line=1573 end_line=1573 column=33 end_column=77}
+108 {file_name_id=12 function_name_id=29 line=1601 end_line=1601 column=12 end_column=17}
+109 {file_name_id=14 function_name_id=28 line=521 end_line=521 column=16 end_column=48}
+110 {file_name_id=14 function_name_id=65 line=72 end_line=72 column=9 end_column=14}
+111 {file_name_id=8 function_name_id=15 line=627 end_line=627 column=17 end_column=73}
+112 {file_name_id=2 function_name_id=9 line=135 end_line=135 column=8 end_column=90}
+113 {file_name_id=2 function_name_id=9 line=143 end_line=143 column=30 end_column=92}
+114 {file_name_id=2 function_name_id=66 line=40 end_line=40 column=14 end_column=45}
+115 {file_name_id=1 function_name_id=67 line=171 end_line=171 column=11 end_column=18}
+116 {file_name_id=1 function_name_id=67 line=171 end_line=171 column=27 end_column=37}
+117 {file_name_id=1 function_name_id=67 line=171 end_line=171 column=21 end_column=37}
+118 {file_name_id=2 function_name_id=66 line=39 end_line=39 column=10 end_column=45}
+119 {file_name_id=2 function_name_id=35 line=84 end_line=84 column=20 end_column=42}
+120 {file_name_id=2 function_name_id=66 line=41 end_line=41 column=17 end_column=32}
+121 {file_name_id=2 function_name_id=2 line=160 end_line=160 column=49 end_column=74}
+
+StackFrames
+1 {file_location_id=1 parent_frame_id=1}
+2 {file_location_id=2 parent_frame_id=2}
+3 {file_location_id=3 parent_frame_id=1}
+4 {file_location_id=4 parent_frame_id=4}
+5 {file_location_id=5 parent_frame_id=5}
+6 {file_location_id=6 parent_frame_id=6}
+7 {file_location_id=7 parent_frame_id=7}
+8 {file_location_id=8 parent_frame_id=8}
+9 {file_location_id=1 parent_frame_id=9}
+10 {file_location_id=2 parent_frame_id=10}
+11 {file_location_id=1 parent_frame_id=11}
+12 {file_location_id=2 parent_frame_id=12}
+13 {file_location_id=1 parent_frame_id=13}
+14 {file_location_id=2 parent_frame_id=14}
+15 {file_location_id=9 parent_frame_id=15}
+16 {file_location_id=10 parent_frame_id=16}
+17 {file_location_id=11 parent_frame_id=17}
+18 {file_location_id=12 parent_frame_id=18}
+19 {file_location_id=13 parent_frame_id=19}
+20 {file_location_id=14 parent_frame_id=20}
+21 {file_location_id=15 parent_frame_id=21}
+22 {file_location_id=16 parent_frame_id=22}
+23 {file_location_id=10 parent_frame_id=23}
+24 {file_location_id=11 parent_frame_id=24}
+25 {file_location_id=17 parent_frame_id=25}
+26 {file_location_id=18 parent_frame_id=26}
+27 {file_location_id=19 parent_frame_id=27}
+28 {file_location_id=20 parent_frame_id=28}
+29 {file_location_id=21 parent_frame_id=21}
+30 {file_location_id=22 parent_frame_id=30}
+31 {file_location_id=23 parent_frame_id=31}
+32 {file_location_id=24 parent_frame_id=32}
+33 {file_location_id=25 parent_frame_id=33}
+34 {file_location_id=26 parent_frame_id=34}
+35 {file_location_id=27 parent_frame_id=35}
+36 {file_location_id=28 parent_frame_id=36}
+37 {file_location_id=29 parent_frame_id=37}
+38 {file_location_id=27 parent_frame_id=38}
+39 {file_location_id=30 parent_frame_id=39}
+40 {file_location_id=31 parent_frame_id=40}
+41 {file_location_id=32 parent_frame_id=41}
+42 {file_location_id=33 parent_frame_id=42}
+43 {file_location_id=19 parent_frame_id=43}
+44 {file_location_id=20 parent_frame_id=44}
+45 {file_location_id=34 parent_frame_id=39}
+46 {file_location_id=35 parent_frame_id=46}
+47 {file_location_id=36 parent_frame_id=47}
+48 {file_location_id=19 parent_frame_id=48}
+49 {file_location_id=20 parent_frame_id=49}
+50 {file_location_id=37 parent_frame_id=15}
+51 {file_location_id=38 parent_frame_id=51}
+52 {file_location_id=37 parent_frame_id=52}
+53 {file_location_id=38 parent_frame_id=53}
+54 {file_location_id=37 parent_frame_id=54}
+55 {file_location_id=38 parent_frame_id=55}
+56 {file_location_id=39 parent_frame_id=56}
+57 {file_location_id=40 parent_frame_id=57}
+58 {file_location_id=41 parent_frame_id=58}
+59 {file_location_id=42 parent_frame_id=58}
+60 {file_location_id=43 parent_frame_id=60}
+61 {file_location_id=40 parent_frame_id=61}
+62 {file_location_id=42 parent_frame_id=62}
+63 {file_location_id=44 parent_frame_id=56}
+64 {file_location_id=45 parent_frame_id=56}
+65 {file_location_id=46 parent_frame_id=56}
+66 {file_location_id=47 parent_frame_id=66}
+67 {file_location_id=48 parent_frame_id=67}
+68 {file_location_id=49 parent_frame_id=67}
+69 {file_location_id=50 parent_frame_id=67}
+70 {file_location_id=51 parent_frame_id=66}
+71 {file_location_id=52 parent_frame_id=66}
+72 {file_location_id=53 parent_frame_id=66}
+73 {file_location_id=54 parent_frame_id=56}
+74 {file_location_id=55 parent_frame_id=66}
+75 {file_location_id=56 parent_frame_id=56}
+76 {file_location_id=40 parent_frame_id=76}
+77 {file_location_id=41 parent_frame_id=77}
+78 {file_location_id=42 parent_frame_id=77}
+79 {file_location_id=57 parent_frame_id=56}
+80 {file_location_id=58 parent_frame_id=56}
+81 {file_location_id=59 parent_frame_id=56}
+82 {file_location_id=60 parent_frame_id=56}
+83 {file_location_id=61 parent_frame_id=56}
+84 {file_location_id=62 parent_frame_id=15}
+85 {file_location_id=43 parent_frame_id=15}
+86 {file_location_id=40 parent_frame_id=86}
+87 {file_location_id=41 parent_frame_id=87}
+88 {file_location_id=42 parent_frame_id=87}
+89 {file_location_id=43 parent_frame_id=89}
+90 {file_location_id=40 parent_frame_id=90}
+91 {file_location_id=42 parent_frame_id=91}
+92 {file_location_id=63 parent_frame_id=15}
+93 {file_location_id=64 parent_frame_id=16}
+94 {file_location_id=65 parent_frame_id=94}
+95 {file_location_id=66 parent_frame_id=95}
+96 {file_location_id=67 parent_frame_id=96}
+97 {file_location_id=68 parent_frame_id=21}
+98 {file_location_id=69 parent_frame_id=98}
+99 {file_location_id=70 parent_frame_id=99}
+100 {file_location_id=71 parent_frame_id=100}
+101 {file_location_id=72 parent_frame_id=101}
+102 {file_location_id=73 parent_frame_id=102}
+103 {file_location_id=74 parent_frame_id=103}
+104 {file_location_id=75 parent_frame_id=104}
+105 {file_location_id=76 parent_frame_id=105}
+106 {file_location_id=77 parent_frame_id=106}
+107 {file_location_id=69 parent_frame_id=107}
+108 {file_location_id=70 parent_frame_id=108}
+109 {file_location_id=71 parent_frame_id=109}
+110 {file_location_id=72 parent_frame_id=110}
+111 {file_location_id=73 parent_frame_id=111}
+112 {file_location_id=78 parent_frame_id=112}
+113 {file_location_id=79 parent_frame_id=113}
+114 {file_location_id=80 parent_frame_id=114}
+115 {file_location_id=81 parent_frame_id=115}
+116 {file_location_id=82 parent_frame_id=116}
+117 {file_location_id=83 parent_frame_id=117}
+118 {file_location_id=84 parent_frame_id=118}
+119 {file_location_id=85 parent_frame_id=15}
+120 {file_location_id=86 parent_frame_id=15}
+121 {file_location_id=40 parent_frame_id=121}
+122 {file_location_id=41 parent_frame_id=122}
+123 {file_location_id=42 parent_frame_id=122}
+124 {file_location_id=87 parent_frame_id=112}
+125 {file_location_id=88 parent_frame_id=114}
+126 {file_location_id=89 parent_frame_id=126}
+127 {file_location_id=90 parent_frame_id=116}
+128 {file_location_id=91 parent_frame_id=128}
+129 {file_location_id=92 parent_frame_id=114}
+130 {file_location_id=93 parent_frame_id=130}
+131 {file_location_id=94 parent_frame_id=25}
+132 {file_location_id=10 parent_frame_id=132}
+133 {file_location_id=11 parent_frame_id=133}
+134 {file_location_id=95 parent_frame_id=134}
+135 {file_location_id=96 parent_frame_id=134}
+136 {file_location_id=97 parent_frame_id=136}
+137 {file_location_id=98 parent_frame_id=134}
+138 {file_location_id=99 parent_frame_id=134}
+139 {file_location_id=100 parent_frame_id=42}
+140 {file_location_id=101 parent_frame_id=140}
+141 {file_location_id=102 parent_frame_id=141}
+142 {file_location_id=103 parent_frame_id=42}
+143 {file_location_id=104 parent_frame_id=143}
+144 {file_location_id=105 parent_frame_id=42}
+145 {file_location_id=106 parent_frame_id=145}
+146 {file_location_id=107 parent_frame_id=39}
+147 {file_location_id=108 parent_frame_id=39}
+148 {file_location_id=109 parent_frame_id=37}
+149 {file_location_id=110 parent_frame_id=149}
+150 {file_location_id=111 parent_frame_id=21}
+151 {file_location_id=112 parent_frame_id=15}
+152 {file_location_id=113 parent_frame_id=15}
+153 {file_location_id=114 parent_frame_id=153}
+154 {file_location_id=40 parent_frame_id=154}
+155 {file_location_id=115 parent_frame_id=155}
+156 {file_location_id=116 parent_frame_id=155}
+157 {file_location_id=117 parent_frame_id=155}
+158 {file_location_id=118 parent_frame_id=153}
+159 {file_location_id=40 parent_frame_id=159}
+160 {file_location_id=115 parent_frame_id=160}
+161 {file_location_id=116 parent_frame_id=160}
+162 {file_location_id=117 parent_frame_id=160}
+163 {file_location_id=119 parent_frame_id=51}
+164 {file_location_id=48 parent_frame_id=164}
+165 {file_location_id=49 parent_frame_id=164}
+166 {file_location_id=50 parent_frame_id=164}
+167 {file_location_id=120 parent_frame_id=153}
+168 {file_location_id=121 parent_frame_id=10}
+
+
+%dynamic_index_in_dim.1 (Arg_0.1: s32[2048], Arg_1.1: s32[]) -> s32[] {
+  %Arg_0.1 = s32[2048]{0} parameter(0)
+  %Arg_1.1 = s32[] parameter(1)
+  %dynamic_slice.1 = s32[1]{0} dynamic-slice(%Arg_0.1, %Arg_1.1), dynamic_slice_sizes={1}, metadata={op_name="dynamic_slice" stack_frame_id=2}
+  ROOT %squeeze.1 = s32[] reshape(%dynamic_slice.1), metadata={op_name="squeeze" stack_frame_id=2}
+}
+
+%_cholesky.10 (Arg_0.13: f32[4,4]) -> f32[4,4] {
+  %iota.37 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="iota"}
+  %iota.38 = s32[4,4]{1,0} broadcast(%iota.37), dimensions={0}, metadata={op_name="iota"}
+  %iota.39 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="iota"}
+  %iota.40 = s32[4,4]{1,0} broadcast(%iota.39), dimensions={1}, metadata={op_name="iota"}
+  %ge.5 = pred[4,4]{1,0} compare(%iota.38, %iota.40), direction=GE, metadata={op_name="ge"}
+  %Arg_0.13 = f32[4,4]{1,0} parameter(0)
+  %cholesky.3 = f32[4,4]{1,0} cholesky(%Arg_0.13), lower=true, metadata={op_name="cholesky"}
+  %constant.32 = f32[] constant(0)
+  %broadcast.25 = f32[4,4]{1,0} broadcast(%constant.32), dimensions={}
+  ROOT %select_n.10 = f32[4,4]{1,0} select(%ge.5, %cholesky.3, %broadcast.25), metadata={op_name="select_n"}
+}
+
+%_cho_solve.11 (Arg_0.15: f32[4,4], Arg_1.5: f32[4,8]) -> f32[4,8] {
+  %Arg_0.15 = f32[4,4]{1,0} parameter(0)
+  %Arg_1.5 = f32[4,8]{1,0} parameter(1)
+  %triangular_solve.4 = f32[4,8]{1,0} triangular-solve(%Arg_0.15, %Arg_1.5), left_side=true, lower=true, transpose_a=NO_TRANSPOSE, metadata={op_name="triangular_solve"}
+  ROOT %triangular_solve.5 = f32[4,8]{1,0} triangular-solve(%Arg_0.15, %triangular_solve.4), left_side=true, lower=true, transpose_a=TRANSPOSE, metadata={op_name="triangular_solve"}
+}
+
+%region_4.12 (arg_tuple.2: (s32[], f32[8], f32[8,8], f32[4,4], f32[4])) -> (s32[], f32[8], f32[8,8], f32[4,4], f32[4]) {
+  %arg_tuple.2 = (s32[], f32[8]{0}, f32[8,8]{1,0}, f32[4,4]{1,0}, f32[4]{0}) parameter(0)
+  %constant.33 = s32[] constant(1)
+  %add.22 = s32[] add(%arg_tuple.2#0, %constant.33), metadata={op_name="jit(ekf)/while/body/while/body/add" stack_frame_id=55}
+  %iota.41 = s32[8]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=57}
+  %iota.42 = s32[8,8]{1,0} broadcast(%iota.41), dimensions={0}, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=57}
+  %iota.43 = s32[8]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=57}
+  %iota.44 = s32[8,8]{1,0} broadcast(%iota.43), dimensions={1}, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=57}
+  %eq.3 = pred[8,8]{1,0} compare(%iota.42, %iota.44), direction=EQ, metadata={op_name="jit(ekf)/while/body/while/body/eq" stack_frame_id=57}
+  %convert_element_type.3 = f32[8,8]{1,0} convert(%eq.3), metadata={op_name="jit(ekf)/while/body/while/body/convert_element_type" stack_frame_id=57}
+  %slice.7 = f32[8,4]{1,0} slice(%convert_element_type.3), slice={[0:8], [0:4]}, metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/slice" stack_frame_id=58}
+  %slice.6 = f32[4]{0} slice(%arg_tuple.2#1), slice={[0:4]}, metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/slice" stack_frame_id=58}
+  %tanh.4 = f32[4]{0} tanh(%slice.6), metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/tanh" stack_frame_id=59}
+  %constant.36 = f32[] constant(1)
+  %broadcast.28 = f32[4]{0} broadcast(%constant.36), dimensions={}
+  %add.17 = f32[4]{0} add(%tanh.4, %broadcast.28), metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/add" stack_frame_id=62}
+  %sub.7 = f32[4]{0} subtract(%broadcast.28, %tanh.4), metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/sub" stack_frame_id=62}
+  %mul.13 = f32[4]{0} multiply(%add.17, %sub.7), metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/mul" stack_frame_id=62}
+  %broadcast_in_dim.7 = f32[1,4]{1,0} reshape(%mul.13), metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/broadcast_in_dim" stack_frame_id=59}
+  %mul.14 = f32[1,4]{1,0} broadcast(%broadcast_in_dim.7), dimensions={0,1}, metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/mul" stack_frame_id=59}
+  %mul.15 = f32[4]{0} reshape(%mul.14), metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/mul" stack_frame_id=59}
+  %mul.16 = f32[8,4]{1,0} broadcast(%mul.15), dimensions={1}, metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/mul" stack_frame_id=59}
+  %mul.17 = f32[8,4]{1,0} multiply(%slice.7, %mul.16), metadata={op_name="jit(ekf)/while/body/while/body/vmap(jvp())/mul" stack_frame_id=59}
+  %transpose.6 = f32[4,8]{0,1} transpose(%mul.17), dimensions={1,0}, metadata={op_name="jit(ekf)/while/body/while/body/vmap()/transpose" stack_frame_id=57}
+  %dot_general.8 = f32[4,8]{1,0} dot(%transpose.6, %arg_tuple.2#2), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/while/body/dot_general" stack_frame_id=63}
+  %dot_general.9 = f32[4,4]{1,0} dot(%dot_general.8, %mul.17), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/while/body/dot_general" stack_frame_id=63}
+  %add.18 = f32[4,4]{1,0} add(%arg_tuple.2#3, %dot_general.9), metadata={op_name="jit(ekf)/while/body/while/body/add" stack_frame_id=64}
+  %transpose.7 = f32[4,4]{0,1} transpose(%add.18), dimensions={1,0}, metadata={op_name="jit(ekf)/while/body/while/body/transpose" stack_frame_id=67}
+  %add.19 = f32[4,4]{1,0} add(%add.18, %transpose.7), metadata={op_name="jit(ekf)/while/body/while/body/add" stack_frame_id=68}
+  %constant.35 = f32[] constant(0.5)
+  %broadcast.27 = f32[4,4]{1,0} broadcast(%constant.35), dimensions={}
+  %mul.18 = f32[4,4]{1,0} multiply(%add.19, %broadcast.27), metadata={op_name="jit(ekf)/while/body/while/body/mul" stack_frame_id=69}
+  %iota.45 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=70}
+  %iota.46 = s32[4,4]{1,0} broadcast(%iota.45), dimensions={0}, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=70}
+  %iota.47 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=70}
+  %iota.48 = s32[4,4]{1,0} broadcast(%iota.47), dimensions={1}, metadata={op_name="jit(ekf)/while/body/while/body/iota" stack_frame_id=70}
+  %eq.4 = pred[4,4]{1,0} compare(%iota.46, %iota.48), direction=EQ, metadata={op_name="jit(ekf)/while/body/while/body/eq" stack_frame_id=70}
+  %convert_element_type.4 = f32[4,4]{1,0} convert(%eq.4), metadata={op_name="jit(ekf)/while/body/while/body/convert_element_type" stack_frame_id=70}
+  %constant.34 = f32[] constant(1e-09)
+  %broadcast.26 = f32[4,4]{1,0} broadcast(%constant.34), dimensions={}
+  %mul.19 = f32[4,4]{1,0} multiply(%convert_element_type.4, %broadcast.26), metadata={op_name="jit(ekf)/while/body/while/body/mul" stack_frame_id=71}
+  %add.20 = f32[4,4]{1,0} add(%mul.18, %mul.19), metadata={op_name="jit(ekf)/while/body/while/body/add" stack_frame_id=66}
+  %jit__cholesky_.1 = f32[4,4]{1,0} call(%add.20), to_apply=%_cholesky.10, metadata={op_name="jit(ekf)/while/body/while/body/jit(_cholesky)" stack_frame_id=72}
+  %dot_general.10 = f32[4,8]{1,0} dot(%transpose.6, %arg_tuple.2#2), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/while/body/dot_general" stack_frame_id=73}
+  %jit__cho_solve_.1 = f32[4,8]{1,0} call(%jit__cholesky_.1, %dot_general.10), to_apply=%_cho_solve.11, metadata={op_name="jit(ekf)/while/body/while/body/jit(_cho_solve)" stack_frame_id=74}
+  %transpose.8 = f32[8,4]{0,1} transpose(%jit__cho_solve_.1), dimensions={1,0}, metadata={op_name="jit(ekf)/while/body/while/body/transpose" stack_frame_id=65}
+  %slice.8 = f32[4]{0} slice(%arg_tuple.2#1), slice={[0:4]}, metadata={op_name="jit(ekf)/while/body/while/body/slice" stack_frame_id=77}
+  %tanh.5 = f32[4]{0} tanh(%slice.8), metadata={op_name="jit(ekf)/while/body/while/body/tanh" stack_frame_id=78}
+  %sub.9 = f32[4]{0} subtract(%arg_tuple.2#4, %tanh.5), metadata={op_name="jit(ekf)/while/body/while/body/sub" stack_frame_id=79}
+  %dot_general.13 = f32[8]{0} dot(%transpose.8, %sub.9), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/while/body/dot_general" stack_frame_id=80}
+  %add.21 = f32[8]{0} add(%arg_tuple.2#1, %dot_general.13), metadata={op_name="jit(ekf)/while/body/while/body/add" stack_frame_id=81}
+  %dot_general.11 = f32[8,4]{1,0} dot(%transpose.8, %add.18), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/while/body/dot_general" stack_frame_id=82}
+  %dot_general.12 = f32[8,8]{1,0} dot(%dot_general.11, %jit__cho_solve_.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/while/body/dot_general" stack_frame_id=82}
+  %sub.8 = f32[8,8]{1,0} subtract(%arg_tuple.2#2, %dot_general.12), metadata={op_name="jit(ekf)/while/body/while/body/sub" stack_frame_id=83}
+  ROOT %tuple.1 = (s32[], f32[8]{0}, f32[8,8]{1,0}, f32[4,4]{1,0}, f32[4]{0}) tuple(%add.22, %add.21, %sub.8, %arg_tuple.2#3, %arg_tuple.2#4)
+}
+
+%region_5.13 (arg_tuple.4: (s32[], f32[8], f32[8,8], f32[4,4], f32[4])) -> pred[] {
+  %arg_tuple.4 = (s32[], f32[8]{0}, f32[8,8]{1,0}, f32[4,4]{1,0}, f32[4]{0}) parameter(0)
+  %constant.38 = s32[] constant(1)
+  ROOT %lt.6 = pred[] compare(%arg_tuple.4#0, %constant.38), direction=LT, metadata={op_name="jit(ekf)/while/body/while/cond/lt" stack_frame_id=55}
+}
+
+%cholesky.2 (Arg_0.3: f32[4,4]) -> f32[4,4] {
+  %iota.9 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="iota"}
+  %iota.10 = s32[4,4]{1,0} broadcast(%iota.9), dimensions={0}, metadata={op_name="iota"}
+  %iota.11 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="iota"}
+  %iota.12 = s32[4,4]{1,0} broadcast(%iota.11), dimensions={1}, metadata={op_name="iota"}
+  %ge.1 = pred[4,4]{1,0} compare(%iota.10, %iota.12), direction=GE, metadata={op_name="ge"}
+  %Arg_0.3 = f32[4,4]{1,0} parameter(0)
+  %transpose.2 = f32[4,4]{0,1} transpose(%Arg_0.3), dimensions={1,0}, metadata={op_name="transpose"}
+  %add.4 = f32[4,4]{1,0} add(%Arg_0.3, %transpose.2), metadata={op_name="add"}
+  %constant.20 = f32[] constant(2)
+  %broadcast.14 = f32[4,4]{1,0} broadcast(%constant.20), dimensions={}
+  %div.1 = f32[4,4]{1,0} divide(%add.4, %broadcast.14), metadata={op_name="div"}
+  %cholesky.1 = f32[4,4]{1,0} cholesky(%div.1), lower=true, metadata={op_name="cholesky"}
+  %constant.19 = f32[] constant(0)
+  %broadcast.13 = f32[4,4]{1,0} broadcast(%constant.19), dimensions={}
+  ROOT %select_n.2 = f32[4,4]{1,0} select(%ge.1, %cholesky.1, %broadcast.13), metadata={op_name="select_n"}
+}
+
+%tril.4 (Arg_0.7: f32[4,4]) -> f32[4,4] {
+  %iota.17 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="iota"}
+  %iota.18 = s32[4,4]{1,0} broadcast(%iota.17), dimensions={0}, metadata={op_name="iota"}
+  %iota.19 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="iota"}
+  %iota.20 = s32[4,4]{1,0} broadcast(%iota.19), dimensions={1}, metadata={op_name="iota"}
+  %ge.3 = pred[4,4]{1,0} compare(%iota.18, %iota.20), direction=GE, metadata={op_name="ge"}
+  %Arg_0.7 = f32[4,4]{1,0} parameter(0)
+  %constant.22 = f32[] constant(0)
+  %broadcast.16 = f32[4,4]{1,0} broadcast(%constant.22), dimensions={}
+  ROOT %select_n.4 = f32[4,4]{1,0} select(%ge.3, %Arg_0.7, %broadcast.16), metadata={op_name="select_n"}
+}
+
+%atleast_1d.3 (Arg_0.5: f32[4]) -> f32[4] {
+  ROOT %Arg_0.5 = f32[4]{0} parameter(0)
+}
+
+%_solve_triangular.5 (Arg_0.9: f32[4,4], Arg_1.3: f32[4,1]) -> f32[4,1] {
+  %Arg_0.9 = f32[4,4]{1,0} parameter(0)
+  %Arg_1.3 = f32[4,1]{1,0} parameter(1)
+  ROOT %triangular_solve.1 = f32[4,1]{1,0} triangular-solve(%Arg_0.9, %Arg_1.3), left_side=true, lower=true, transpose_a=NO_TRANSPOSE, metadata={op_name="triangular_solve"}
+}
+
+%region_1.6 (reduce_sum.3: f32[], reduce_sum.4: f32[]) -> f32[] {
+  %reduce_sum.3 = f32[] parameter(0), metadata={op_name="reduce_sum"}
+  %reduce_sum.4 = f32[] parameter(1), metadata={op_name="reduce_sum"}
+  ROOT %reduce_sum.5 = f32[] add(%reduce_sum.3, %reduce_sum.4), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/SampleNormal/log_prob/reduce_sum" stack_frame_id=28}
+}
+
+%diagonal.7 (Arg_0.11: f32[4,4]) -> f32[4] {
+  %Arg_0.11 = f32[4,4]{1,0} parameter(0)
+  %iota.23 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="platform/iota"}
+  %constant.26 = s32[] constant(0)
+  %broadcast.20 = s32[4]{0} broadcast(%constant.26), dimensions={}
+  %lt.3 = pred[4]{0} compare(%iota.23, %broadcast.20), direction=LT, metadata={op_name="platform/lt"}
+  %constant.25 = s32[] constant(4)
+  %broadcast.19 = s32[4]{0} broadcast(%constant.25), dimensions={}
+  %add.7 = s32[4]{0} add(%iota.23, %broadcast.19), metadata={op_name="platform/add"}
+  %select_n.7 = s32[4]{0} select(%lt.3, %add.7, %iota.23), metadata={op_name="platform/select_n"}
+  %broadcast_in_dim.4 = s32[4,1]{1,0} reshape(%select_n.7), metadata={op_name="platform/broadcast_in_dim"}
+  %iota.24 = s32[4]{0} iota(), iota_dimension=0, metadata={op_name="platform/iota"}
+  %lt.4 = pred[4]{0} compare(%iota.24, %broadcast.20), direction=LT, metadata={op_name="platform/lt"}
+  %add.8 = s32[4]{0} add(%iota.24, %broadcast.19), metadata={op_name="platform/add"}
+  %select_n.8 = s32[4]{0} select(%lt.4, %add.8, %iota.24), metadata={op_name="platform/select_n"}
+  %broadcast_in_dim.5 = s32[4,1]{1,0} reshape(%select_n.8), metadata={op_name="platform/broadcast_in_dim"}
+  %concatenate.1 = s32[4,2]{1,0} concatenate(%broadcast_in_dim.4, %broadcast_in_dim.5), dimensions={1}, metadata={op_name="platform/concatenate"}
+  ROOT %gather.1 = f32[4]{0} gather(%Arg_0.11, %concatenate.1), offset_dims={}, collapsed_slice_dims={0,1}, start_index_map={0,1}, index_vector_dim=1, slice_sizes={1,1}, metadata={op_name="platform/gather"}
+}
+
+%region_2.8 (reduce_sum.10: f32[], reduce_sum.11: f32[]) -> f32[] {
+  %reduce_sum.10 = f32[] parameter(0), metadata={op_name="reduce_sum"}
+  %reduce_sum.11 = f32[] parameter(1), metadata={op_name="reduce_sum"}
+  ROOT %reduce_sum.12 = f32[] add(%reduce_sum.10, %reduce_sum.11), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/scale_matvec_linear_operator/forward_log_det_jacobian/LinearOperatorLowerTriangular/log_abs_det/reduce_sum" stack_frame_id=44}
+}
+
+%region_3.9 (reduce_sum.17: f32[], reduce_sum.18: f32[]) -> f32[] {
+  %reduce_sum.17 = f32[] parameter(0), metadata={op_name="reduce_sum"}
+  %reduce_sum.18 = f32[] parameter(1), metadata={op_name="reduce_sum"}
+  ROOT %reduce_sum.19 = f32[] add(%reduce_sum.17, %reduce_sum.18), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/shift/forward_log_det_jacobian/reduce_sum" stack_frame_id=49}
+}
+
+%dynamic_update_index_in_dim.14 (Arg_0.17: f32[2048,8,8], Arg_1.7: f32[8,8], Arg_2.1: s32[]) -> f32[2048,8,8] {
+  %Arg_0.17 = f32[2048,8,8]{2,1,0} parameter(0)
+  %Arg_1.7 = f32[8,8]{1,0} parameter(1)
+  %broadcast_in_dim.10 = f32[1,8,8]{2,1,0} reshape(%Arg_1.7), metadata={op_name="broadcast_in_dim" stack_frame_id=2}
+  %Arg_2.1 = s32[] parameter(2)
+  %constant.40 = s32[] constant(0)
+  ROOT %dynamic_update_slice.1 = f32[2048,8,8]{2,1,0} dynamic-update-slice(%Arg_0.17, %broadcast_in_dim.10, %Arg_2.1, %constant.40, %constant.40), metadata={op_name="dynamic_update_slice" stack_frame_id=2}
+}
+
+%dynamic_update_index_in_dim_0.15 (Arg_0.19: f32[2048,8], Arg_1.9: f32[8], Arg_2.3: s32[]) -> f32[2048,8] {
+  %Arg_0.19 = f32[2048,8]{1,0} parameter(0)
+  %Arg_1.9 = f32[8]{0} parameter(1)
+  %broadcast_in_dim.12 = f32[1,8]{1,0} reshape(%Arg_1.9), metadata={op_name="broadcast_in_dim" stack_frame_id=2}
+  %Arg_2.3 = s32[] parameter(2)
+  %constant.42 = s32[] constant(0)
+  ROOT %dynamic_update_slice.3 = f32[2048,8]{1,0} dynamic-update-slice(%Arg_0.19, %broadcast_in_dim.12, %Arg_2.3, %constant.42), metadata={op_name="dynamic_update_slice" stack_frame_id=2}
+}
+
+%region_0.16 (arg_tuple.5: (s32[], f32[], f32[8], f32[8,8], f32[2048,8,8], /*index=5*/f32[2048,8], f32[2048,8,8], f32[2048,8], s32[2048], f32[2048,4], /*index=10*/f32[4,4], f32[8,8])) -> (s32[], f32[], f32[8], f32[8,8], f32[2048,8,8], /*index=5*/f32[2048,8], f32[2048,8,8], f32[2048,8], s32[2048], f32[2048,4], /*index=10*/f32[4,4], f32[8,8]) {
+  %constant.55 = s32[] constant(0)
+  %arg_tuple.5 = (s32[], f32[], f32[8]{0}, f32[8,8]{1,0}, f32[2048,8,8]{2,1,0}, /*index=5*/f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}, f32[2048,8]{1,0}, s32[2048]{0}, f32[2048,4]{1,0}, /*index=10*/f32[4,4]{1,0}, f32[8,8]{1,0}) parameter(0)
+  %jit_dynamic_index_in_dim_.1 = s32[] call(%arg_tuple.5#8, %arg_tuple.5#0), to_apply=%dynamic_index_in_dim.1, metadata={op_name="jit(ekf)/while/body/jit(dynamic_index_in_dim)" stack_frame_id=14}
+  %lt.7 = pred[] compare(%jit_dynamic_index_in_dim_.1, %constant.55), direction=LT, metadata={op_name="jit(ekf)/while/body/lt" stack_frame_id=84}
+  %constant.54 = s32[] constant(2048)
+  %add.28 = s32[] add(%jit_dynamic_index_in_dim_.1, %constant.54), metadata={op_name="jit(ekf)/while/body/add" stack_frame_id=84}
+  %select_n.11 = s32[] select(%lt.7, %add.28, %jit_dynamic_index_in_dim_.1), metadata={op_name="jit(ekf)/while/body/select_n" stack_frame_id=84}
+  %dynamic_slice.3 = f32[1,4]{1,0} dynamic-slice(%arg_tuple.5#9, %select_n.11, %constant.55), dynamic_slice_sizes={1,4}, metadata={op_name="jit(ekf)/while/body/dynamic_slice" stack_frame_id=84}
+  %squeeze.4 = f32[4]{0} reshape(%dynamic_slice.3), metadata={op_name="jit(ekf)/while/body/squeeze" stack_frame_id=84}
+  %while.5 = (s32[], f32[8]{0}, f32[8,8]{1,0}, f32[4,4]{1,0}, f32[4]{0}) tuple(%constant.55, %arg_tuple.5#2, %arg_tuple.5#3, %arg_tuple.5#10, %squeeze.4), metadata={op_name="jit(ekf)/while/body/while" stack_frame_id=53}
+  %while.6 = (s32[], f32[8]{0}, f32[8,8]{1,0}, f32[4,4]{1,0}, f32[4]{0}) while(%while.5), condition=%region_5.13, body=%region_4.12, metadata={op_name="jit(ekf)/while/body/while" stack_frame_id=53}
+  %constant.43 = s32[] constant(1)
+  %add.37 = s32[] add(%arg_tuple.5#0, %constant.43), metadata={op_name="jit(ekf)/while/body/add" stack_frame_id=14}
+  %iota.53 = s32[8]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=86}
+  %iota.54 = s32[8,8]{1,0} broadcast(%iota.53), dimensions={0}, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=86}
+  %iota.55 = s32[8]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=86}
+  %iota.56 = s32[8,8]{1,0} broadcast(%iota.55), dimensions={1}, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=86}
+  %eq.6 = pred[8,8]{1,0} compare(%iota.54, %iota.56), direction=EQ, metadata={op_name="jit(ekf)/while/body/eq" stack_frame_id=86}
+  %convert_element_type.6 = f32[8,8]{1,0} convert(%eq.6), metadata={op_name="jit(ekf)/while/body/convert_element_type" stack_frame_id=86}
+  %slice.10 = f32[8,4]{1,0} slice(%convert_element_type.6), slice={[0:8], [0:4]}, metadata={op_name="jit(ekf)/while/body/vmap(jvp())/slice" stack_frame_id=87}
+  %slice.9 = f32[4]{0} slice(%arg_tuple.5#2), slice={[0:4]}, metadata={op_name="jit(ekf)/while/body/vmap(jvp())/slice" stack_frame_id=87}
+  %tanh.6 = f32[4]{0} tanh(%slice.9), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/tanh" stack_frame_id=88}
+  %constant.53 = f32[] constant(1)
+  %broadcast.37 = f32[4]{0} broadcast(%constant.53), dimensions={}
+  %add.29 = f32[4]{0} add(%tanh.6, %broadcast.37), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/add" stack_frame_id=91}
+  %sub.10 = f32[4]{0} subtract(%broadcast.37, %tanh.6), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/sub" stack_frame_id=91}
+  %mul.29 = f32[4]{0} multiply(%add.29, %sub.10), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=91}
+  %broadcast_in_dim.13 = f32[1,4]{1,0} reshape(%mul.29), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/broadcast_in_dim" stack_frame_id=88}
+  %mul.30 = f32[1,4]{1,0} broadcast(%broadcast_in_dim.13), dimensions={0,1}, metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=88}
+  %mul.31 = f32[4]{0} reshape(%mul.30), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=88}
+  %mul.32 = f32[8,4]{1,0} broadcast(%mul.31), dimensions={1}, metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=88}
+  %mul.33 = f32[8,4]{1,0} multiply(%slice.10, %mul.32), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=88}
+  %transpose.11 = f32[4,8]{0,1} transpose(%mul.33), dimensions={1,0}, metadata={op_name="jit(ekf)/while/body/vmap()/transpose" stack_frame_id=86}
+  %dot_general.16 = f32[4,8]{1,0} dot(%transpose.11, %arg_tuple.5#3), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/dot_general" stack_frame_id=92}
+  %dot_general.17 = f32[4,4]{1,0} dot(%dot_general.16, %mul.33), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/dot_general" stack_frame_id=92}
+  %add.30 = f32[4,4]{1,0} add(%dot_general.17, %arg_tuple.5#10), metadata={op_name="jit(ekf)/while/body/add" stack_frame_id=92}
+  %jit_cholesky_.1 = f32[4,4]{1,0} call(%add.30), to_apply=%cholesky.2, metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/init/jit(cholesky)" stack_frame_id=96}
+  %jit_tril_.1 = f32[4,4]{1,0} call(%jit_cholesky_.1), to_apply=%tril.4, metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/inverse/scale_matvec_linear_operator/inverse/LinearOperatorLowerTriangular/solve/LinearOperatorLowerTriangular/solve/jit(tril)" stack_frame_id=118}
+  %jit_atleast_1d_.1 = f32[4]{0} call(%squeeze.4), to_apply=%atleast_1d.3, metadata={op_name="jit(ekf)/while/body/jit(atleast_1d)" stack_frame_id=119}
+  %slice.11 = f32[4]{0} slice(%arg_tuple.5#2), slice={[0:4]}, metadata={op_name="jit(ekf)/while/body/slice" stack_frame_id=122}
+  %tanh.7 = f32[4]{0} tanh(%slice.11), metadata={op_name="jit(ekf)/while/body/tanh" stack_frame_id=123}
+  %sub.11 = f32[4]{0} subtract(%jit_atleast_1d_.1, %tanh.7), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/inverse/shift/inverse/sub" stack_frame_id=124}
+  %broadcast_in_dim.14 = f32[4,1]{1,0} reshape(%sub.11), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/inverse/scale_matvec_linear_operator/inverse/LinearOperatorLowerTriangular/solve/broadcast_in_dim" stack_frame_id=126}
+  %jit__solve_triangular_.1 = f32[4,1]{1,0} call(%jit_tril_.1, %broadcast_in_dim.14), to_apply=%_solve_triangular.5, metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/inverse/scale_matvec_linear_operator/inverse/LinearOperatorLowerTriangular/solve/LinearOperatorLowerTriangular/solve/jit(_solve_triangular)" stack_frame_id=128}
+  %squeeze.5 = f32[4]{0} reshape(%jit__solve_triangular_.1), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/inverse/scale_matvec_linear_operator/inverse/LinearOperatorLowerTriangular/solve/squeeze" stack_frame_id=130}
+  %div.3 = f32[4]{0} divide(%squeeze.5, %broadcast.37), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/SampleNormal/log_prob/Normal/log_prob/div" stack_frame_id=134}
+  %square.1 = f32[4]{0} multiply(%div.3, %div.3), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/SampleNormal/log_prob/Normal/log_prob/square" stack_frame_id=136}
+  %constant.52 = f32[] constant(-0.5)
+  %broadcast.36 = f32[4]{0} broadcast(%constant.52), dimensions={}
+  %mul.34 = f32[4]{0} multiply(%square.1, %broadcast.36), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/SampleNormal/log_prob/Normal/log_prob/mul" stack_frame_id=137}
+  %constant.51 = f32[] constant(0.918938518)
+  %broadcast.35 = f32[4]{0} broadcast(%constant.51), dimensions={}
+  %sub.12 = f32[4]{0} subtract(%mul.34, %broadcast.35), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/SampleNormal/log_prob/Normal/log_prob/sub" stack_frame_id=138}
+  %constant.50 = f32[] constant(0)
+  %reduce_sum.21 = f32[] reduce(%sub.12, %constant.50), dimensions={0}, to_apply=%region_1.6, metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/SampleNormal/log_prob/reduce_sum" stack_frame_id=28}
+  %jit_diagonal_.1 = f32[4]{0} call(%jit_cholesky_.1), to_apply=%diagonal.7, metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/scale_matvec_linear_operator/forward_log_det_jacobian/LinearOperatorLowerTriangular/log_abs_det/jit(diagonal)" stack_frame_id=141}
+  %abs.1 = f32[4]{0} abs(%jit_diagonal_.1), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/scale_matvec_linear_operator/forward_log_det_jacobian/LinearOperatorLowerTriangular/log_abs_det/abs" stack_frame_id=143}
+  %log.1 = f32[4]{0} log(%abs.1), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/scale_matvec_linear_operator/forward_log_det_jacobian/LinearOperatorLowerTriangular/log_abs_det/log" stack_frame_id=145}
+  %reduce_sum.22 = f32[] reduce(%log.1, %constant.50), dimensions={0}, to_apply=%region_2.8, metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/scale_matvec_linear_operator/forward_log_det_jacobian/LinearOperatorLowerTriangular/log_abs_det/reduce_sum" stack_frame_id=44}
+  %neg.2 = f32[] negate(%reduce_sum.22), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/scale_matvec_linear_operator/forward_log_det_jacobian/neg" stack_frame_id=146}
+  %neg.3 = f32[] negate(%neg.2), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/scale_matvec_linear_operator/forward_log_det_jacobian/neg" stack_frame_id=147}
+  %constant.49 = f32[] constant(0)
+  %broadcast.34 = f32[4]{0} broadcast(%constant.49), dimensions={}
+  %reduce_sum.23 = f32[] reduce(%broadcast.34, %constant.50), dimensions={0}, to_apply=%region_3.9, metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/shift/forward_log_det_jacobian/reduce_sum" stack_frame_id=49}
+  %add.31 = f32[] add(%neg.3, %reduce_sum.23), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/chain_of_shift_of_scale_matvec_linear_operator/forward_log_det_jacobian/add" stack_frame_id=149}
+  %sub.13 = f32[] subtract(%reduce_sum.21, %add.31), metadata={op_name="jit(ekf)/while/body/MultivariateNormalFullCovariance/log_prob/sub" stack_frame_id=150}
+  %add.32 = f32[] add(%arg_tuple.5#1, %sub.13), metadata={op_name="jit(ekf)/while/body/add" stack_frame_id=151}
+  %constant.45 = f32[] constant(0.9)
+  %broadcast.30 = f32[8]{0} broadcast(%constant.45), dimensions={}
+  %mul.42 = f32[8]{0} multiply(%while.6#1, %broadcast.30), metadata={op_name="jit(ekf)/while/body/mul" stack_frame_id=155}
+  %sin.1 = f32[8]{0} sine(%while.6#1), metadata={op_name="jit(ekf)/while/body/sin" stack_frame_id=156}
+  %constant.44 = f32[] constant(0.1)
+  %broadcast.29 = f32[8]{0} broadcast(%constant.44), dimensions={}
+  %mul.43 = f32[8]{0} multiply(%sin.1, %broadcast.29), metadata={op_name="jit(ekf)/while/body/mul" stack_frame_id=157}
+  %add.35 = f32[8]{0} add(%mul.42, %mul.43), metadata={op_name="jit(ekf)/while/body/add" stack_frame_id=155}
+  %iota.57 = s32[8]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=159}
+  %iota.58 = s32[8,8]{1,0} broadcast(%iota.57), dimensions={0}, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=159}
+  %iota.59 = s32[8]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=159}
+  %iota.60 = s32[8,8]{1,0} broadcast(%iota.59), dimensions={1}, metadata={op_name="jit(ekf)/while/body/iota" stack_frame_id=159}
+  %eq.7 = pred[8,8]{1,0} compare(%iota.58, %iota.60), direction=EQ, metadata={op_name="jit(ekf)/while/body/eq" stack_frame_id=159}
+  %convert_element_type.7 = f32[8,8]{1,0} convert(%eq.7), metadata={op_name="jit(ekf)/while/body/convert_element_type" stack_frame_id=159}
+  %constant.47 = f32[] constant(0.9)
+  %broadcast.32 = f32[8,8]{1,0} broadcast(%constant.47), dimensions={}
+  %mul.36 = f32[8,8]{1,0} multiply(%convert_element_type.7, %broadcast.32), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=160}
+  %cos.1 = f32[8]{0} cosine(%while.6#1), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/cos" stack_frame_id=161}
+  %broadcast_in_dim.15 = f32[1,8]{1,0} reshape(%cos.1), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/broadcast_in_dim" stack_frame_id=161}
+  %mul.37 = f32[1,8]{1,0} broadcast(%broadcast_in_dim.15), dimensions={0,1}, metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=161}
+  %mul.38 = f32[8]{0} reshape(%mul.37), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=161}
+  %mul.39 = f32[8,8]{1,0} broadcast(%mul.38), dimensions={1}, metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=161}
+  %mul.40 = f32[8,8]{1,0} multiply(%convert_element_type.7, %mul.39), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=161}
+  %constant.46 = f32[] constant(0.1)
+  %broadcast.31 = f32[8,8]{1,0} broadcast(%constant.46), dimensions={}
+  %mul.41 = f32[8,8]{1,0} multiply(%mul.40, %broadcast.31), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/mul" stack_frame_id=162}
+  %add.34 = f32[8,8]{1,0} add(%mul.36, %mul.41), metadata={op_name="jit(ekf)/while/body/vmap(jvp())/add" stack_frame_id=160}
+  %transpose.13 = f32[8,8]{0,1} transpose(%add.34), dimensions={1,0}, metadata={op_name="jit(ekf)/while/body/vmap()/transpose" stack_frame_id=159}
+  %transpose.12 = f32[8,8]{0,1} transpose(%while.6#2), dimensions={1,0}, metadata={op_name="jit(ekf)/while/body/transpose" stack_frame_id=164}
+  %add.33 = f32[8,8]{1,0} add(%while.6#2, %transpose.12), metadata={op_name="jit(ekf)/while/body/add" stack_frame_id=165}
+  %constant.48 = f32[] constant(0.5)
+  %broadcast.33 = f32[8,8]{1,0} broadcast(%constant.48), dimensions={}
+  %mul.35 = f32[8,8]{1,0} multiply(%add.33, %broadcast.33), metadata={op_name="jit(ekf)/while/body/mul" stack_frame_id=166}
+  %dot_general.18 = f32[8,8]{1,0} dot(%transpose.13, %mul.35), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/dot_general" stack_frame_id=167}
+  %dot_general.19 = f32[8,8]{1,0} dot(%dot_general.18, %add.34), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}, metadata={op_name="jit(ekf)/while/body/dot_general" stack_frame_id=167}
+  %add.36 = f32[8,8]{1,0} add(%dot_general.19, %arg_tuple.5#11), metadata={op_name="jit(ekf)/while/body/add" stack_frame_id=167}
+  %jit_dynamic_update_index_in_dim_.4 = f32[2048,8,8]{2,1,0} call(%arg_tuple.5#4, %mul.35, %arg_tuple.5#0), to_apply=%dynamic_update_index_in_dim.14, metadata={op_name="jit(ekf)/while/body/jit(dynamic_update_index_in_dim)" stack_frame_id=14}
+  %jit_dynamic_update_index_in_dim_.5 = f32[2048,8]{1,0} call(%arg_tuple.5#5, %while.6#1, %arg_tuple.5#0), to_apply=%dynamic_update_index_in_dim_0.15, metadata={op_name="jit(ekf)/while/body/jit(dynamic_update_index_in_dim)" stack_frame_id=14}
+  %jit_dynamic_update_index_in_dim_.6 = f32[2048,8,8]{2,1,0} call(%arg_tuple.5#6, %add.36, %arg_tuple.5#0), to_apply=%dynamic_update_index_in_dim.14, metadata={op_name="jit(ekf)/while/body/jit(dynamic_update_index_in_dim)" stack_frame_id=14}
+  %jit_dynamic_update_index_in_dim_.7 = f32[2048,8]{1,0} call(%arg_tuple.5#7, %add.35, %arg_tuple.5#0), to_apply=%dynamic_update_index_in_dim_0.15, metadata={op_name="jit(ekf)/while/body/jit(dynamic_update_index_in_dim)" stack_frame_id=14}
+  ROOT %tuple.3 = (s32[], f32[], f32[8]{0}, f32[8,8]{1,0}, f32[2048,8,8]{2,1,0}, /*index=5*/f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}, f32[2048,8]{1,0}, s32[2048]{0}, f32[2048,4]{1,0}, /*index=10*/f32[4,4]{1,0}, f32[8,8]{1,0}) tuple(%add.37, %add.32, %add.35, %add.36, %jit_dynamic_update_index_in_dim_.4, /*index=5*/%jit_dynamic_update_index_in_dim_.5, %jit_dynamic_update_index_in_dim_.6, %jit_dynamic_update_index_in_dim_.7, %arg_tuple.5#8, %arg_tuple.5#9, /*index=10*/%arg_tuple.5#10, %arg_tuple.5#11)
+}
+
+%region_6.17 (arg_tuple.7: (s32[], f32[], f32[8], f32[8,8], f32[2048,8,8], /*index=5*/f32[2048,8], f32[2048,8,8], f32[2048,8], s32[2048], f32[2048,4], /*index=10*/f32[4,4], f32[8,8])) -> pred[] {
+  %arg_tuple.7 = (s32[], f32[], f32[8]{0}, f32[8,8]{1,0}, f32[2048,8,8]{2,1,0}, /*index=5*/f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}, f32[2048,8]{1,0}, s32[2048]{0}, f32[2048,4]{1,0}, /*index=10*/f32[4,4]{1,0}, f32[8,8]{1,0}) parameter(0)
+  %constant.57 = s32[] constant(2048)
+  ROOT %lt.9 = pred[] compare(%arg_tuple.7#0, %constant.57), direction=LT, metadata={op_name="jit(ekf)/while/cond/lt" stack_frame_id=14}
+}
+
+ENTRY %main.18 (initial_mean.1: f32[8], initial_cov.1: f32[8,8], dynamics_cov.1: f32[8,8], emission_cov.1: f32[4,4], emissions.1: f32[2048,4]) -> (f32[], f32[2048,8], f32[2048,8,8], f32[2048,8], f32[2048,8,8]) {
+  %constant.60 = s32[] constant(0)
+  %constant.61 = f32[] constant(0)
+  %initial_mean.1 = f32[8]{0} parameter(0), metadata={op_name="initial_mean"}
+  %initial_cov.1 = f32[8,8]{1,0} parameter(1), metadata={op_name="initial_cov"}
+  %constant.59 = f32[] constant(0)
+  %broadcast.39 = f32[2048,8,8]{2,1,0} broadcast(%constant.59), dimensions={}
+  %constant.58 = f32[] constant(0)
+  %broadcast.38 = f32[2048,8]{1,0} broadcast(%constant.58), dimensions={}
+  %iota.61 = s32[2048]{0} iota(), iota_dimension=0, metadata={op_name="jit(ekf)/iota" stack_frame_id=168}
+  %emissions.1 = f32[2048,4]{1,0} parameter(4), metadata={op_name="emissions"}
+  %emission_cov.1 = f32[4,4]{1,0} parameter(3), metadata={op_name="emission_cov"}
+  %dynamics_cov.1 = f32[8,8]{1,0} parameter(2), metadata={op_name="dynamics_cov"}
+  %while.20 = (s32[], f32[], f32[8]{0}, f32[8,8]{1,0}, f32[2048,8,8]{2,1,0}, /*index=5*/f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}, f32[2048,8]{1,0}, s32[2048]{0}, f32[2048,4]{1,0}, /*index=10*/f32[4,4]{1,0}, f32[8,8]{1,0}) tuple(%constant.60, %constant.61, %initial_mean.1, %initial_cov.1, %broadcast.39, /*index=5*/%broadcast.38, %broadcast.39, %broadcast.38, %iota.61, %emissions.1, /*index=10*/%emission_cov.1, %dynamics_cov.1), metadata={op_name="jit(ekf)/while" stack_frame_id=12}
+  %while.21 = (s32[], f32[], f32[8]{0}, f32[8,8]{1,0}, f32[2048,8,8]{2,1,0}, /*index=5*/f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}, f32[2048,8]{1,0}, s32[2048]{0}, f32[2048,4]{1,0}, /*index=10*/f32[4,4]{1,0}, f32[8,8]{1,0}) while(%while.20), condition=%region_6.17, body=%region_0.16, metadata={op_name="jit(ekf)/while" stack_frame_id=12}
+  ROOT %tuple.5 = (f32[], f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}, f32[2048,8]{1,0}, f32[2048,8,8]{2,1,0}) tuple(%while.21#1, %while.21#5, %while.21#4, %while.21#7, %while.21#6)
+}
+

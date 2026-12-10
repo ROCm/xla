@@ -1,0 +1,5 @@
+num_partitions=1
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_12385.jit_hmm_viterbi.before_optimizations.txt
+source_sha256=ce833548294a4612b27c86046aeb5584e0ef321c3d8868ee8bf7d945316c8e72

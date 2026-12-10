@@ -1,0 +1,5 @@
+num_partitions=1
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_19462.jit_cmgf_ghkf.before_optimizations.txt
+source_sha256=f9f4943f3e4513316b9a906b97a2e13f1b8b7d8402d8c947a2d7d21f1e06f112
