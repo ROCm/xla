@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "xla/service/gpu/gpu_aot_compilation_result.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,6 +24,7 @@ limitations under the License.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
@@ -32,8 +34,6 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
 #include "xla/backends/gpu/runtime/custom_kernel_thunk.h"
-#include "xla/backends/gpu/runtime/internable_kernel_loader_spec.pb.h"
-#include "xla/backends/gpu/runtime/kernel_spec_table.pb.h"
 #include "xla/backends/gpu/runtime/kernel_thunk.h"
 #include "xla/backends/gpu/runtime/thunk.h"
 #include "xla/backends/gpu/runtime/thunk.pb.h"
@@ -56,6 +56,7 @@ limitations under the License.
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/tma_metadata.h"
+#include "xla/stream_executor/kernel_spec.h"
 #include "xla/stream_executor/kernel_symbol_registry.h"
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/stream_executor/mock_platform.h"
@@ -81,8 +82,12 @@ using ::stream_executor::GpuComputeCapability;
 using ::stream_executor::MockPlatform;
 using ::stream_executor::MockStreamExecutor;
 using ::testing::AnyOf;
+using ::testing::Each;
+using ::testing::Eq;
+using ::testing::Key;
 using ::testing::Return;
 using ::testing::ReturnRef;
+using ::testing::UnorderedElementsAre;
 using ::tsl::proto_testing::EqualsProto;
 
 PLATFORM_DEFINE_ID(kDummyPlatformId, dummy_platform);
@@ -112,9 +117,14 @@ class GpuAotCompilationResultTest : public ::testing::Test {
   // Creates a dummy GpuExecutableProto, the actual values don't matter much.
   //
   // `num_custom_kernels` custom kernel thunks are emitted, all of them running
-  // the same kernel, which is what deduplication is meant to collapse.
+  // the same kernel.
+  //
+  // If `custom_kernel_specs` is not empty, it is used instead: one custom
+  // kernel thunk is emitted per spec, in order, and `num_custom_kernels` is
+  // ignored.
   absl::StatusOr<GpuExecutableProto> CreateGpuExecutableProto(
-      int num_custom_kernels = 1) {
+      int num_custom_kernels = 1,
+      std::vector<stream_executor::KernelLoaderSpec> custom_kernel_specs = {}) {
     Thunk::ThunkInfo thunk_info;
     thunk_info.thunk_id = 123;
 
@@ -130,17 +140,23 @@ class GpuAotCompilationResultTest : public ::testing::Test {
         /*cluster_dim=*/std::nullopt,
         /*shmem_bytes=*/0, ::stream_executor::gpu::TmaMetadata(),
         gpu_topology.num_devices_per_host());
-    CustomKernel custom_kernel{
-        "custom_kernel_name",
-        stream_executor::KernelLoaderSpec::
-            CreateSerializableInProcessSymbolSpec(
-                "persistent_kernel_name", kCudaSymbol, "test_custom_kernel",
-                /*arity=*/42),
-        stream_executor::BlockDim(), stream_executor::ThreadDim(),
-        /*shared_memory_bytes=*/23};
-    for (int i = 0; i < num_custom_kernels; ++i) {
+    if (custom_kernel_specs.empty()) {
+      custom_kernel_specs.assign(
+          num_custom_kernels,
+          stream_executor::KernelLoaderSpec::
+              CreateSerializableInProcessSymbolSpec(
+                  "persistent_kernel_name", kCudaSymbol, "test_custom_kernel",
+                  /*arity=*/42));
+    }
+    for (const stream_executor::KernelLoaderSpec& kernel_loader_spec :
+         custom_kernel_specs) {
       thunk_sequence.Emplace<CustomKernelThunk>(
-          thunk_info, custom_kernel, emitters::KernelArguments({}),
+          thunk_info,
+          CustomKernel{"custom_kernel_name", kernel_loader_spec,
+                       stream_executor::BlockDim(),
+                       stream_executor::ThreadDim(),
+                       /*shared_memory_bytes=*/23},
+          emitters::KernelArguments({}),
           gpu_topology.num_devices_per_process());
     }
 
@@ -305,163 +321,71 @@ TEST_F(GpuAotCompilationResultTest, GetCompiledMemoryStats) {
             reference_executable.buffer_assignment().SerializeAsString());
 }
 
-// Rewrites every top-level custom kernel in `proto` to carry its kernel loader
-// spec inline and drops the table. This is the representation that was written
-// before deduplication existed, so it serves as the baseline for size and
-// round-trip comparisons. The test module only has top-level custom kernel
-// thunks, so nested thunk sequences are not visited.
-void InlineKernelSpecs(GpuExecutableProto& proto) {
-  const KernelSpecTableProto table = proto.kernel_spec_table();
-  for (ThunkProto& thunk : *proto.mutable_thunks()) {
-    if (!thunk.has_custom_kernel_thunk()) {
-      continue;
-    }
-    CustomKernelProto* custom_kernel =
-        thunk.mutable_custom_kernel_thunk()->mutable_custom_kernel();
-    if (!custom_kernel->has_internable_kernel_spec()) {
-      continue;
-    }
-    const int32_t index =
-        custom_kernel->internable_kernel_spec().kernel_spec_index();
-    // Assigning the `kernel_spec` oneof member clears `internable_kernel_spec`.
-    *custom_kernel->mutable_kernel_spec() = table.kernel_specs(index);
+// Kernels that are launched from many thunks must not end up with one cubin
+// buffer per thunk after deserialization: the stream executor identifies a
+// loaded module by the address of its cubin buffer, so every thunk with its own
+// copy of the same cubin would load its own module on the device.
+TEST_F(GpuAotCompilationResultTest, LoadedExecutableSharesIdenticalCubins) {
+  const std::vector<uint8_t> cubin_a = {'c', 'u', 'b', 'i', 'n', '_', 'a'};
+  const std::vector<uint8_t> cubin_b = {'c', 'u', 'b', 'i', 'n', '_', 'b', 'b'};
+  constexpr int kNumThunksA = 3;
+  constexpr int kNumThunksB = 2;
+
+  std::vector<stream_executor::KernelLoaderSpec> specs;
+  for (int i = 0; i < kNumThunksA; ++i) {
+    specs.push_back(
+        stream_executor::KernelLoaderSpec::CreateOwningCudaCubinInMemorySpec(
+            cubin_a, "kernel_a", /*arity=*/1));
   }
-  proto.clear_kernel_spec_table();
-}
-
-TEST_F(GpuAotCompilationResultTest, DeduplicatesRepeatedCustomKernels) {
-  constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto executable,
-                       CreateGpuExecutableProto(kNumCustomKernels));
-
-  EXPECT_EQ(executable.kernel_spec_table().kernel_specs_size(), 1);
-  int num_custom_kernel_thunks = 0;
-  for (const ThunkProto& thunk : executable.thunks()) {
-    if (!thunk.has_custom_kernel_thunk()) {
-      continue;
-    }
-    ++num_custom_kernel_thunks;
-    const CustomKernelProto& custom_kernel =
-        thunk.custom_kernel_thunk().custom_kernel();
-    EXPECT_TRUE(custom_kernel.has_internable_kernel_spec());
-    EXPECT_TRUE(custom_kernel.internable_kernel_spec().has_kernel_spec_index());
-    EXPECT_EQ(custom_kernel.internable_kernel_spec().kernel_spec_index(), 0);
+  for (int i = 0; i < kNumThunksB; ++i) {
+    specs.push_back(
+        stream_executor::KernelLoaderSpec::CreateOwningCudaCubinInMemorySpec(
+            cubin_b, "kernel_b", /*arity=*/1));
   }
-  EXPECT_EQ(num_custom_kernel_thunks, kNumCustomKernels);
-}
 
-TEST_F(GpuAotCompilationResultTest, DeduplicationShrinksTheExecutable) {
-  constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
-                       CreateGpuExecutableProto(kNumCustomKernels));
-  GpuExecutableProto inlined = deduplicated;
-  InlineKernelSpecs(inlined);
-
-  EXPECT_LT(deduplicated.ByteSizeLong(), inlined.ByteSizeLong());
-}
-
-TEST_F(GpuAotCompilationResultTest, DeduplicationIsDeterministic) {
-  constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto first,
-                       CreateGpuExecutableProto(kNumCustomKernels));
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto second,
-                       CreateGpuExecutableProto(kNumCustomKernels));
-
-  // Module IDs come from a global counter, so they differ between the two
-  // compilations for reasons unrelated to deduplication.
-  first.mutable_hlo_module_with_config()->mutable_hlo_module()->clear_id();
-  second.mutable_hlo_module_with_config()->mutable_hlo_module()->clear_id();
-
-  std::string first_bytes;
-  std::string second_bytes;
-  ASSERT_TRUE(tsl::SerializeToStringDeterministic(first, &first_bytes));
-  ASSERT_TRUE(tsl::SerializeToStringDeterministic(second, &second_bytes));
-  EXPECT_EQ(first_bytes, second_bytes);
-}
-
-// Loading an executable with a deduplicated table and re-serializing it must
-// reproduce the same proto.
-TEST_F(GpuAotCompilationResultTest, LoadsDeduplicatedExecutable) {
-  constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
-                       CreateGpuExecutableProto(kNumCustomKernels));
-
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<GpuAotCompilationResult> result,
-                       GpuAotCompilationResult::FromProto(deduplicated));
-  EnsureCudaSymbolIsRegistered();
   ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<Executable> executable,
-      std::move(*result).LoadExecutable(platform_.id(), GetDeviceDescription(),
-                                        DebugOptions()));
-  auto* gpu_executable = dynamic_cast<GpuExecutable*>(executable.get());
-  ASSERT_NE(gpu_executable, nullptr) << "Executable is not a GpuExecutable.";
-
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reserialized,
-                       gpu_executable->ToProto());
-  EXPECT_EQ(reserialized.kernel_spec_table().kernel_specs_size(), 1);
-
-  // HLO module IDs are re-created during deserialization.
-  reserialized.mutable_hlo_module_with_config()
-      ->mutable_hlo_module()
-      ->clear_id();
-  deduplicated.mutable_hlo_module_with_config()
-      ->mutable_hlo_module()
-      ->clear_id();
-  EXPECT_THAT(reserialized, EqualsProto(deduplicated));
-}
-
-// An executable that has inline kernel specs, as written before deduplication
-// existed, must still load. Re-serializing it must produce the deduplicated
-// representation.
-TEST_F(GpuAotCompilationResultTest, LoadsExecutableWithInlineKernelSpecs) {
-  constexpr int kNumCustomKernels = 4;
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto deduplicated,
-                       CreateGpuExecutableProto(kNumCustomKernels));
-  GpuExecutableProto inlined = deduplicated;
-  InlineKernelSpecs(inlined);
-
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<GpuAotCompilationResult> result,
-                       GpuAotCompilationResult::FromProto(inlined));
-  EnsureCudaSymbolIsRegistered();
-  ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<Executable> executable,
-      std::move(*result).LoadExecutable(platform_.id(), GetDeviceDescription(),
-                                        DebugOptions()));
-  auto* gpu_executable = dynamic_cast<GpuExecutable*>(executable.get());
-  ASSERT_NE(gpu_executable, nullptr) << "Executable is not a GpuExecutable.";
-
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reserialized,
-                       gpu_executable->ToProto());
-  reserialized.mutable_hlo_module_with_config()
-      ->mutable_hlo_module()
-      ->clear_id();
-  deduplicated.mutable_hlo_module_with_config()
-      ->mutable_hlo_module()
-      ->clear_id();
-  EXPECT_THAT(reserialized, EqualsProto(deduplicated));
-}
-
-TEST_F(GpuAotCompilationResultTest, SerializesDeduplicatedExecutable) {
-  ASSERT_OK_AND_ASSIGN(GpuExecutableProto reference_executable,
-                       CreateGpuExecutableProto(/*num_custom_kernels=*/4));
+      GpuExecutableProto reference_executable,
+      CreateGpuExecutableProto(/*num_custom_kernels=*/0, std::move(specs)));
   ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<GpuAotCompilationResult> result,
       GpuAotCompilationResult::FromProto(reference_executable));
-  ASSERT_OK_AND_ASSIGN(std::string serialized_result,
-                       result->SerializeAsString());
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Executable> executable,
+      std::move(*result).LoadExecutable(platform_.id(), GetDeviceDescription(),
+                                        DebugOptions()));
+  auto* gpu_executable = dynamic_cast<GpuExecutable*>(executable.get());
+  ASSERT_NE(gpu_executable, nullptr) << "Executable is not a GpuExecutable.";
 
-  GpuExecutableProto deserialized_executable;
-  ASSERT_OK(ReadSplitProto(
-      std::make_unique<riegeli::StringReader<>>(serialized_result),
-      deserialized_executable));
+  // The cubin buffer address of every custom kernel thunk, by kernel name.
+  absl::flat_hash_map<std::string, std::vector<const uint8_t*>> buffers;
+  for (const std::unique_ptr<Thunk>& thunk :
+       gpu_executable->thunk_executor().thunks()) {
+    thunk->Walk([&](const Thunk* nested) {
+      const auto* custom_kernel_thunk =
+          dynamic_cast<const CustomKernelThunk*>(nested);
+      if (custom_kernel_thunk == nullptr) {
+        return;
+      }
+      const stream_executor::KernelLoaderSpec& spec =
+          custom_kernel_thunk->custom_kernel().kernel_spec();
+      ASSERT_TRUE(spec.has_cuda_cubin_in_memory())
+          << "Kernel " << spec.kernel_name() << " lost its cubin payload.";
+      buffers[spec.kernel_name()].push_back(
+          spec.cuda_cubin_in_memory()->cubin_bytes.data());
+    });
+  }
 
-  deserialized_executable.mutable_hlo_module_with_config()
-      ->mutable_hlo_module()
-      ->clear_id();
-  reference_executable.mutable_hlo_module_with_config()
-      ->mutable_hlo_module()
-      ->clear_id();
-  EXPECT_THAT(deserialized_executable, EqualsProto(reference_executable));
+  ASSERT_THAT(buffers, UnorderedElementsAre(Key("kernel_a"), Key("kernel_b")));
+  const std::vector<const uint8_t*>& buffers_a = buffers.at("kernel_a");
+  const std::vector<const uint8_t*>& buffers_b = buffers.at("kernel_b");
+  ASSERT_EQ(buffers_a.size(), kNumThunksA);
+  ASSERT_EQ(buffers_b.size(), kNumThunksB);
+
+  // Thunks running the same kernel share one cubin buffer...
+  EXPECT_THAT(buffers_a, Each(Eq(buffers_a.front())));
+  EXPECT_THAT(buffers_b, Each(Eq(buffers_b.front())));
+  // ...and different cubins are not merged.
+  EXPECT_NE(buffers_a.front(), buffers_b.front());
 }
 
 }  // namespace

@@ -37,7 +37,6 @@ tf_proto_library(
     srcs = ["custom_kernel.proto"],
     visibility = [":friends"],
     deps = [
-        "//xla/backends/gpu/runtime:internable_kernel_loader_spec_proto",
         "//xla/stream_executor:kernel_spec_proto",
         "//xla/stream_executor:launch_dim_proto",
     ],
@@ -53,8 +52,6 @@ cc_library(
     ],
     deps = [
         ":custom_kernel_proto_cc",
-        "//xla/backends/gpu/runtime:internable_kernel_loader_spec",
-        "//xla/backends/gpu/runtime:internable_kernel_loader_spec_proto_cc",
         "//xla/backends/gpu/runtime:kernel_spec_table",
         "//xla/stream_executor:kernel_spec",
         "//xla/stream_executor:launch_dim",
@@ -72,7 +69,6 @@ xla_cc_test(
     deps = [
         ":custom_kernel",
         ":custom_kernel_proto_cc",
-        "//xla/backends/gpu/runtime:internable_kernel_loader_spec",
         "//xla/backends/gpu/runtime:kernel_spec_table",
         "//xla/stream_executor:kernel_spec",
         "//xla/stream_executor:launch_dim",

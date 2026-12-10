@@ -57,7 +57,7 @@ absl::StatusOr<ThunkSequence> DeserializeThunkSequenceProto(
         symbol_resolver = std::nullopt,
     const std::optional<xla::cpu::TargetMachineOptions>&
         cpu_target_machine_options = std::nullopt,
-    const KernelSpecTable* absl_nullable kernel_spec_table = nullptr);
+    KernelSpecTable* absl_nullable kernel_spec_table = nullptr);
 }  // namespace xla::gpu
 
 #endif  // XLA_BACKENDS_GPU_RUNTIME_THUNK_PROTO_DESERIALIZATION_H_

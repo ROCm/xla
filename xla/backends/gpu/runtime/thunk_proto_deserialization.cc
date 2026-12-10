@@ -117,7 +117,7 @@ absl::StatusOr<std::unique_ptr<Thunk>> DeserializeThunkProtoImpl(
     const std::optional<xla::cpu::TargetMachineOptions>&
         cpu_target_machine_options,
     const std::optional<GpuTopology>& gpu_topology,
-    const KernelSpecTable* absl_nullable kernel_spec_table) {
+    KernelSpecTable* absl_nullable kernel_spec_table) {
   ABSL_ASSIGN_OR_RETURN(Thunk::ThunkInfo thunk_info,
                         Thunk::ThunkInfo::FromProto(thunk_proto.thunk_info()));
   auto deserializer = [&](const ThunkProto& thunk_proto) {
@@ -380,7 +380,7 @@ absl::StatusOr<ThunkSequence> DeserializeThunkSequenceProto(
         symbol_resolver,
     const std::optional<xla::cpu::TargetMachineOptions>&
         cpu_target_machine_options,
-    const KernelSpecTable* absl_nullable kernel_spec_table) {
+    KernelSpecTable* absl_nullable kernel_spec_table) {
   HostExecuteAsyncEventsMap host_executable_async_events_map;
   HostSendRecvAsyncEventsMap host_send_recv_async_events_map;
   AsyncExecutionMap async_execution_map;

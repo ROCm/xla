@@ -127,8 +127,5 @@ message GpuExecutableProto {
   // The GPU topology the executable was compiled for. Not set for executables
   // serialized before this field was introduced (cl/989587532).
   optional xla.GpuTopologyProto gpu_topology = 17;
-
-  KernelSpecTableProto kernel_spec_table = 999;
-
   reserved 7;
 }
