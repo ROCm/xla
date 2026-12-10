@@ -49,12 +49,20 @@
 #
 # Usage:
 #   compute_nightly_matrix.py VERSION [--channel released|prerelease|nightly]
+#   compute_nightly_matrix.py --matrix FILE
 #
 # VERSION may name a release line ("7.14", "10.3") or an exact version
 # ("7.14.1"); the newest usable build wins. Without --channel the channels are
 # tried most-stable-first. Writes version/distro_url/distro_hash to
 # $GITHUB_OUTPUT if set, always prints them, and exits non-zero if nothing
 # matches.
+#
+# --matrix reads a JSON list of rows from FILE ("-" for stdin), each with a
+# `name`, a `version` string and an optional `channel`; any other keys are
+# copied onto the row unchanged. Every row goes through resolved_row(), rows
+# with nothing published are dropped, and the result is written as one-line
+# JSON under `modes`, the same way as above. The workflows keep their matrix
+# as plain YAML and convert it to JSON with yq before piping it in.
 
 import argparse
 import datetime
@@ -285,6 +293,28 @@ def resolved_row(name, version, channel=None, **fields):
     return row
 
 
+def resolved_matrix(rows):
+    """Runs every row of a static matrix through resolved_row() and drops the
+    ones with nothing published."""
+    if not isinstance(rows, list):
+        raise ValueError(f"the matrix must be a list of rows, got {type(rows).__name__}")
+    modes = []
+    for row in rows:
+        if not isinstance(row, dict) or "name" not in row or "version" not in row:
+            raise ValueError(f"matrix row {row!r} needs at least a name and a version")
+        fields = dict(row)
+        name = fields.pop("name")
+        version = fields.pop("version")
+        channel = fields.pop("channel", None)
+        # An unquoted 10.10 in YAML is the float 10.1, so insist on a string.
+        if not isinstance(version, str):
+            raise ValueError(f"{name}: version {version!r} must be a quoted string")
+        resolved = resolved_row(name, version, channel, **fields)
+        if resolved is not None:
+            modes.append(resolved)
+    return modes
+
+
 def output(key, val):
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:
@@ -295,13 +325,35 @@ def output(key, val):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Resolve a ROCm version to its TheRock tarball.")
-    parser.add_argument("version", help='a release line ("7.14") or exact version ("7.14.1")')
+    parser.add_argument("version", nargs="?",
+                        help='a release line ("7.14") or exact version ("7.14.1")')
     parser.add_argument(
         "--channel",
         choices=CHANNELS,
         help="restrict the lookup to one channel (default: most stable first)",
     )
+    parser.add_argument(
+        "--matrix",
+        metavar="FILE",
+        help='resolve a JSON list of matrix rows from FILE ("-" for stdin) instead of one version',
+    )
     args = parser.parse_args(argv)
+
+    if args.matrix is not None:
+        if args.version is not None or args.channel is not None:
+            parser.error("--matrix takes neither VERSION nor --channel")
+        if args.matrix == "-":
+            rows = json.load(sys.stdin)
+        else:
+            with open(args.matrix) as f:
+                rows = json.load(f)
+        # One line: a GITHUB_OUTPUT value cannot span lines without a heredoc
+        # delimiter, and the workflows read this back with fromJSON().
+        output("modes", json.dumps(resolved_matrix(rows), separators=(",", ":")))
+        return 0
+
+    if args.version is None:
+        parser.error("VERSION is required unless --matrix is given")
 
     resolved = resolve_tarball(args.version, args.channel)
     if resolved is None:

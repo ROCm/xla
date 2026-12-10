@@ -116,18 +116,7 @@ jobs:
       - name: Build the benchmark matrix
         id: matrix
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, sys
-
-          sys.path.append("build_tools/rocm")
-          import compute_nightly_matrix as cnm
-
-          # One pool for every mode: the stacks are only comparable when the
-          # same hardware measured them.
-          RUNNER = "amd-do-linux-xla-gpu-gfx950-dpx-4"
-
+        env:
           # Every line this dashboard tracks, so the whole matrix is whatever
           # is newest on each: a 7.14.2, a second 10.3 RC or that morning's
           # 10.4 nightly is picked up with no edit here. The two shipped lines
@@ -139,21 +128,34 @@ jobs:
           # Rows are named after the line rather than the build, so that a
           # line's published history stays one series across those bumps;
           # `release` records which version actually got measured. A line with
-          # nothing published yet simply drops out.
-          LINES = [
-              ("therock_lts_release_{line}", "7.14"),
-              ("therock_release_{line}", "10.1"),
-              ("therock_release_{line}", "10.2"),
-              ("therock_release_{line}", "10.3"),
-              ("therock_release_{line}", "10.4"),
-          ]
-          modes = [row for row in (cnm.resolved_row(name, line, runner=RUNNER)
-                                   for name, line in LINES)
-                   if row is not None]
-          # One line: a GITHUB_OUTPUT value cannot span lines without a
-          # heredoc delimiter, and this is read back with fromJSON().
-          print("modes=" + json.dumps(modes, separators=(",", ":")))
-          PY
+          # nothing published yet simply drops out. Versions must be quoted, or
+          # YAML reads them as numbers.
+          #
+          # One runner pool for every mode: the stacks are only comparable when
+          # the same hardware measured them. Any key besides name, version and
+          # channel is copied onto the row as-is.
+          MATRIX: |
+            - name: therock_lts_release_{line}
+              version: "7.14"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
+            - name: therock_release_{line}
+              version: "10.1"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
+            - name: therock_release_{line}
+              version: "10.2"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
+            - name: therock_release_{line}
+              version: "10.3"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
+            - name: therock_release_{line}
+              version: "10.4"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
+        run: |
+          set -euo pipefail
+          # yq ships on the GitHub-hosted Ubuntu images; the script itself
+          # stays stdlib-only and takes JSON.
+          printenv MATRIX | yq -o=json '.' - \
+            | python3 -I build_tools/rocm/compute_nightly_matrix.py --matrix -
 
   execute-xla-perf-nightly:
     needs: rocm-config
