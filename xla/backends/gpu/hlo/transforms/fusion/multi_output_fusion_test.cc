@@ -1196,7 +1196,8 @@ TEST_F(MultiOutputFusionTest,
 
 TEST_F(MultiOutputFusionTest,
        ProducerConsumerFusionDoNotFuseDynamicUpdateSliceIntoColumnReduction) {
-  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+  ASSERT_OK_AND_ASSIGN(
+      auto module, ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
     fused_masked_select {
       p0.1 = f32[8,1984,4]{2,1,0} parameter(0)
       p1.1 = s32[1984]{0} parameter(1)
@@ -1225,14 +1226,15 @@ TEST_F(MultiOutputFusionTest,
         calls=fused_masked_select
       reduce = f32[8,4]{1,0} fusion(select), kind=kInput, calls=fused_reduce
       ROOT root = (f32[8,4]{1,0}, f32[8,1984,4]{2,1,0}) tuple(reduce, select)
-    })"))
-                    .value();
-  ASSERT_FALSE(mof_.Run(module.get()).value());
+    })")));
+  ASSERT_OK_AND_ASSIGN(bool changed, mof_.Run(module.get()));
+  ASSERT_FALSE(changed);
 }
 
 TEST_F(MultiOutputFusionTest,
        ProducerConsumerFusionDynamicUpdateSliceIntoRowReductionFusion) {
-  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+  ASSERT_OK_AND_ASSIGN(
+      auto module, ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
     fused_masked_select {
       p0.1 = f32[1024,1984]{1,0} parameter(0)
       p1.1 = s32[1984]{0} parameter(1)
@@ -1261,9 +1263,9 @@ TEST_F(MultiOutputFusionTest,
         calls=fused_masked_select
       reduce = f32[1024]{0} fusion(select), kind=kInput, calls=fused_reduce
       ROOT root = (f32[1024]{0}, f32[1024,1984]{1,0}) tuple(reduce, select)
-    })"))
-                    .value();
-  ASSERT_TRUE(mof_.Run(module.get()).value());
+    })")));
+  ASSERT_OK_AND_ASSIGN(bool changed, mof_.Run(module.get()));
+  ASSERT_TRUE(changed);
   SCOPED_TRACE(module->ToString());
   const HloInstruction* root = module->entry_computation()->root_instruction();
   const HloInstruction* fusion = nullptr;
@@ -1276,7 +1278,8 @@ TEST_F(MultiOutputFusionTest,
 
 TEST_F(MultiOutputFusionTest,
        ProducerConsumerFusionMaskedSelectWithoutDynamicUpdateSlice) {
-  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+  ASSERT_OK_AND_ASSIGN(
+      auto module, ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
     fused_masked_select {
       p0.1 = f32[8,1984,4]{2,1,0} parameter(0)
       p1.1 = pred[1984]{0} parameter(1)
@@ -1298,9 +1301,9 @@ TEST_F(MultiOutputFusionTest,
         calls=fused_masked_select
       reduce = f32[8,4]{1,0} fusion(select), kind=kInput, calls=fused_reduce
       ROOT root = (f32[8,4]{1,0}, f32[8,1984,4]{2,1,0}) tuple(reduce, select)
-    })"))
-                    .value();
-  ASSERT_TRUE(mof_.Run(module.get()).value());
+    })")));
+  ASSERT_OK_AND_ASSIGN(bool changed, mof_.Run(module.get()));
+  ASSERT_TRUE(changed);
   SCOPED_TRACE(module->ToString());
   const HloInstruction* root = module->entry_computation()->root_instruction();
   const HloInstruction* fusion = nullptr;
@@ -1313,7 +1316,8 @@ TEST_F(MultiOutputFusionTest,
 
 TEST_F(MultiOutputFusionTest,
        ProducerConsumerFusionDynamicUpdateSliceIntoLoopFusion) {
-  auto module = ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
+  ASSERT_OK_AND_ASSIGN(
+      auto module, ParseAndReturnVerifiedModule(absl::StrCat(kModulePrefix, R"(
     fused_masked_select {
       p0.1 = f32[8,1984,4]{2,1,0} parameter(0)
       p1.1 = s32[1984]{0} parameter(1)
@@ -1340,9 +1344,9 @@ TEST_F(MultiOutputFusionTest,
         calls=fused_masked_select
       exp = f32[8,1984,4]{2,1,0} fusion(select), kind=kLoop, calls=fused_exp
       ROOT root = (f32[8,1984,4]{2,1,0}, f32[8,1984,4]{2,1,0}) tuple(exp, select)
-    })"))
-                    .value();
-  ASSERT_TRUE(mof_.Run(module.get()).value());
+    })")));
+  ASSERT_OK_AND_ASSIGN(bool changed, mof_.Run(module.get()));
+  ASSERT_TRUE(changed);
   SCOPED_TRACE(module->ToString());
   const HloInstruction* root = module->entry_computation()->root_instruction();
   const HloInstruction* fusion = nullptr;
