@@ -285,7 +285,11 @@ CHECK: tt.dot {{.*}} : tensor<16x32xf32> * tensor<32x64xf32> -> tensor<16x64xf32
 TEST_F(TritonTest, CodegenDynamicSliceUsedByAllConcatenateOperands) {
   // The dynamic slice is emitted in both branches of the concatenate, but its
   // offset must be computed where it dominates both of them.
-  constexpr absl::string_view kHloText = R"(
+  // DEFAULT f32 dots use XF32 (TF32 inputs) on gfx942, beyond the tolerance.
+  const std::string precision = GpuComputeCapability().IsRocm()
+                                    ? ", operand_precision={highest,highest}"
+                                    : "";
+  const std::string hlo_text = absl::Substitute(R"(
 HloModule t
 
 triton_gemm {
@@ -297,7 +301,7 @@ triton_gemm {
     dynamic_slice_sizes={32,64}
   rhs = f32[32,128] concatenate(ds, ds), dimensions={1}
   ROOT dot = f32[16,128] dot(lhs, rhs),
-    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}$0
 }
 
 ENTRY e {
@@ -310,9 +314,10 @@ ENTRY e {
     triton_gemm_config: {"block_m":16,"block_n":64,"block_k":32,
                          "num_stages":1,"num_warps":2,
                          "num_ctas":1}}}
-})";
+})",
+                                                  precision);
   ASSERT_OK_AND_ASSIGN(ModuleAndNestedFusionMetadata module_and_metadata,
-                       GetModuleAndNestedFusionMetadata(kHloText));
+                       GetModuleAndNestedFusionMetadata(hlo_text));
   EXPECT_TRUE(
       RunAndCompareNoHloPasses(module_and_metadata.module->ToString(),
                                ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
@@ -1156,7 +1161,11 @@ TEST_F(TritonGemmTest, DynamicSliceOfNonMajormostDimIsFusedAndCorrect) {
   // The select is used to prevent the dynamic-slice from being simplified to
   // a slice. Both the majormost and a non-majormost dimension use a dynamic
   // offset.
-  constexpr absl::string_view kHloText = R"(
+  // DEFAULT f32 dots use XF32 (TF32 inputs) on gfx942, beyond the tolerance.
+  const std::string precision = GpuComputeCapability().IsRocm()
+                                    ? ", operand_precision={highest,highest}"
+                                    : "";
+  const std::string hlo_text = absl::Substitute(R"(
 HloModule m
 
 ENTRY e {
@@ -1172,17 +1181,18 @@ ENTRY e {
                   dynamic_slice_sizes={1,32,64}
   reshape = f32[32,64] reshape(dynamic_slice)
   ROOT dot = f32[32,32] dot(dot_lhs, reshape),
-             lhs_contracting_dims={1}, rhs_contracting_dims={1}
-})";
+             lhs_contracting_dims={1}, rhs_contracting_dims={1}$0
+})",
+                                                  precision);
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       GetOptimizedModule(kHloText));
+                       GetOptimizedModule(hlo_text));
   // The dynamic slice is fused: its full input is an operand of the fusion.
   EXPECT_THAT(
       module->entry_computation()->root_instruction(),
       GmockMatch(
           m::Fusion(m::Parameter(), m::Parameter(), m::Fusion(), m::Parameter())
               .WithFusionKind(HloInstruction::FusionKind::kCustom)));
-  EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
+  EXPECT_TRUE(RunAndCompare(hlo_text, ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
 }
 
 // TODO(b/393299275): this should just be a fusion test and does not need to be
