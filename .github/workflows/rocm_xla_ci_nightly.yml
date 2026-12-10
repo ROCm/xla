@@ -71,7 +71,7 @@ jobs:
 
       - name: Fetch nightly matrix script from ROCm/xla
         run: |
-          wget -O build_tools/rocm/compute_nightly_matrix.py "https://raw.githubusercontent.com/ROCm/xla/refs/heads/hhs/use_dynamic_matrix_for_perf_runner/build_tools/rocm/compute_nightly_matrix.py"
+          wget -O build_tools/rocm/compute_nightly_matrix.py "https://raw.githubusercontent.com/ROCm/xla/refs/heads/rocm-dev-infra/build_tools/rocm/compute_nightly_matrix.py"
 
       # The stacks this pipeline tests. They are spelled out here, and only the
       # version-to-tarball lookup is delegated to the script fetched above, so
