@@ -73,12 +73,63 @@ jobs:
         run: |
           wget -O build_tools/rocm/compute_nightly_matrix.py "https://raw.githubusercontent.com/ROCm/xla/refs/heads/rocm-dev-infra/build_tools/rocm/compute_nightly_matrix.py"
 
+      # The stacks this pipeline tests. They are spelled out here, and only the
+      # version-to-tarball lookup is delegated to the script fetched above, so
+      # that adding a stack or moving one to a new ROCm release is an edit to
+      # this file rather than to a module two pipelines share.
+      #
+      # GitHub Actions doesn't reliably support a static matrix.mode list
+      # combined with a dynamic `exclude:` sibling (it silently produces zero
+      # jobs instead of applying the exclusion), so the whole list - including
+      # the legs that never change - is assembled here and consumed with a
+      # single ${{ fromJSON(...) }} below.
       - name: Compute execute-xla-ut-nightly matrix
         id: matrix
-        # Resolves the latest nightly/RC TheRock build straight from Quartz;
-        # see the script for details. A stream with no published build yet
-        # just omits its leg rather than failing this step.
-        run: python3 build_tools/rocm/compute_nightly_matrix.py
+        shell: bash
+        env:
+          # The legs are named outright rather than after the version they
+          # run, because two of them share one: therock_release_bb is the
+          # therock_release distribution exercised on the BuildBarn RBE pool
+          # instead of the default one. "nightly" and "prerelease" are likewise
+          # the two in-development streams of a single ROCm release, tested as
+          # separate legs because they are separate builds.
+          #
+          # A leg whose version is not published drops out: the in-development
+          # streams routinely have nothing yet. Versions must be quoted, or YAML
+          # reads them as numbers. Any key besides name, version and channel is
+          # copied onto the row as-is.
+          MATRIX: |
+            - name: therock_lts_release_7.14.1
+              version: "7.14.1"
+              channel: released
+              is_single_gpu: true
+              run_on_bb_rbe: false
+            - name: therock_release
+              version: "10.2"
+              channel: released
+              is_single_gpu: false
+              run_on_bb_rbe: false
+            - name: therock_release_bb
+              version: "10.2"
+              channel: released
+              is_single_gpu: true
+              run_on_bb_rbe: true
+            - name: therock_next_rc
+              version: "10.3"
+              channel: prerelease
+              is_single_gpu: true
+              run_on_bb_rbe: false
+            - name: therock_nightly
+              version: "10.4"
+              channel: nightly
+              is_single_gpu: true
+              run_on_bb_rbe: false
+        run: |
+          set -euo pipefail
+          # yq ships on the GitHub-hosted Ubuntu images; the script itself
+          # stays stdlib-only and takes JSON.
+          printenv MATRIX | yq -o=json '.' - \
+            | python3 -I build_tools/rocm/compute_nightly_matrix.py --matrix -
 
   execute-xla-ut-nightly:
     needs: rocm-config
@@ -116,8 +167,8 @@ jobs:
       fail-fast: false
       matrix:
         # Built entirely in rocm-config's "Compute execute-xla-ut-nightly
-        # matrix" step; see the comment on its matrix-modes output for why
-        # this can't be a static list with a separate dynamic `exclude:`.
+        # matrix" step, which is where a stack is added, removed or moved to
+        # another ROCm release.
         mode: ${{ fromJSON(needs.rocm-config.outputs.matrix-modes) }}
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Shared utility functions for XLA HLO campaigns and reports."""
 
 from __future__ import annotations

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Parse JSON, profile CSV, and workload paths for XLA HLO reports."""
 
 from __future__ import annotations
