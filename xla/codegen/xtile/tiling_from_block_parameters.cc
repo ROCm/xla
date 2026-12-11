@@ -51,6 +51,17 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
   TF_RET_CHECK(!block_level_parameters.output_tile_sizes.empty())
       << "output_tile_sizes cannot be empty.";
 
+  // The launch configuration expects one output tile per root.
+  if (tiling_space.RootsShareDimensions() &&
+      block_level_parameters.output_tile_sizes.size() !=
+          tiling_space.tiled_roots().size()) {
+    return InvalidArgument(
+        "Expected one output tile per root: the fusion has %d roots, received "
+        "%d output tiles.",
+        tiling_space.tiled_roots().size(),
+        block_level_parameters.output_tile_sizes.size());
+  }
+
   if (block_level_parameters.output_tile_sizes.size() == 1) {
     return llvm::to_vector(
         llvm::ArrayRef(block_level_parameters.output_tile_sizes[0]));
@@ -71,7 +82,8 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
     return parallel_tile_sizes;
   }
 
-  if (!enable_same_shape_multi_output_fusion) {
+  if (!enable_same_shape_multi_output_fusion &&
+      !tiling_space.RootsShareDimensions()) {
     return Unimplemented(
         "Only single-result fusions are supported for now. Received %d "
         "roots.",
@@ -96,6 +108,18 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
     }
   }
   return parallel_tile_sizes;
+}
+
+// Returns true if `dim` is the last dimension of a TopK output, i.e. the one of
+// size k. A TopK row must be computed in one tile, so the tile size has to
+// cover k. Check it here: code generation pads tile sizes to powers of two,
+// which would hide a smaller tile size, while the launch grid uses the
+// configured one.
+bool IsTopKOutputDimension(const ::xla::gpu::TilingSpace::DimensionInfo& dim) {
+  return dim.hlo->opcode() == HloOpcode::kGetTupleElement &&
+         dim.hlo->operand(0)->opcode() == HloOpcode::kTopK &&
+         dim.dim_position ==
+             static_cast<int64_t>(dim.hlo->shape().dimensions().size()) - 1;
 }
 
 }  // namespace
@@ -134,10 +158,17 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetTilingSpaceConcreteSizes(
   for (const xla::gpu::TilingSpace::DimensionInfo& dim :
        tiling_space.dimensions()) {
     switch (dim.type) {
-      case DimensionSemantics::kParallel:
-        tile_sizes.push_back(parallel_tile_sizes[parallel_dim_count]);
+      case DimensionSemantics::kParallel: {
+        const int64_t tile_size = parallel_tile_sizes[parallel_dim_count];
+        if (IsTopKOutputDimension(dim) && tile_size < dim.dimension_size) {
+          return InvalidArgument(
+              "The tile size %d of the last dimension of %s must cover k = %d.",
+              tile_size, dim.hlo->name(), dim.dimension_size);
+        }
+        tile_sizes.push_back(tile_size);
         parallel_dim_count++;
         break;
+      }
       case DimensionSemantics::kReplica:
         break;
       case DimensionSemantics::kSequential: {
