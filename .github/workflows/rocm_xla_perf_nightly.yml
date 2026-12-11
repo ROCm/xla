@@ -131,25 +131,22 @@ jobs:
           # nothing published yet simply drops out. Versions must be quoted, or
           # YAML reads them as numbers.
           #
-          # One runner pool for every mode: the stacks are only comparable when
-          # the same hardware measured them. Any key besides name, version and
-          # channel is copied onto the row as-is.
+          # The rows say only what to resolve. One runner serves every mode --
+          # the stacks are only comparable when the same hardware measured
+          # them -- so the job below names it once instead of each row
+          # repeating it. Any key besides name, version and channel would be
+          # copied onto the row as-is.
           MATRIX: |
             - name: therock_lts_release_{line}
               version: "7.14"
-              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.1"
-              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.2"
-              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.3"
-              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.4"
-              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
         run: |
           set -euo pipefail
           # yq ships on the GitHub-hosted Ubuntu images; the script itself
@@ -161,11 +158,18 @@ jobs:
     needs: rocm-config
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
-    runs-on: ${{ matrix.mode.runner }}
+    runs-on: amd-do-linux-xla-gpu-gfx950-dpx-1
     env:
+      # Both pools are BuildBarn's four-GPU one, unlike in the CI pipelines,
+      # which keep single-GPU work on linux_x64_gpu. A benchmark is only
+      # comparable with the runs before it when the same kind of worker
+      # measured it, so the single-GPU workloads are pinned to that pool too
+      # rather than taking whichever machine the smaller pool had free.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
+        --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_multigpu_4
+        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4
       ROCM_DISTRO_ARGS: >-
         --repo_env=ROCM_PATH=
         --repo_env=ROCM_DISTRO_URL=${{ matrix.mode.distro_url }}
@@ -184,6 +188,9 @@ jobs:
       STAMP_SHA6: ${{ needs.rocm-config.outputs.xla-sha6 }}
     strategy:
       fail-fast: false
+      # One mode at a time: they share the pool above, and a machine measuring
+      # two of them at once measures neither cleanly.
+      max-parallel: 1
       matrix:
         # The entries are built by rocm-config's "Build the benchmark matrix"
         # step, out of build_tools/rocm/compute_nightly_matrix.py.
