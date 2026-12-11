@@ -15,8 +15,6 @@ limitations under the License.
 
 #include "xla/service/gpu/model/hlo_op_profiler.h"
 
-#include <unordered_set>
-
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "absl/container/flat_hash_set.h"
@@ -103,22 +101,12 @@ TEST_F(HloOpProfilerTest, AllSupportedCombinationsAreMeasurable) {
       // go/keep-sorted end
   };
 
-  // TODO(esjoblom): These ops fail with too fast to measure on ROCm
-  // but let's just skip them for now.
-  const std::unordered_set<HloOpcode> skip_on_rocm = {
-      HloOpcode::kPopulationCount,
-      HloOpcode::kRoundNearestAfz,
-      HloOpcode::kRoundNearestEven,
-  };
-
   FloatTypes.insert(MeasurebleInFloat.begin(), MeasurebleInFloat.end());
   HloOpProfiler profiler(&test_runner(), &device_description());
 
-  const bool is_rocm = IsRocm();
   for (const HloOpcode op : HloOpProfiler::AllSupportedOps()) {
     if (!HloOpProfiler::TooFastToMeasure().count(op) &&
-        !HloOpProfiler::Unsupported().count(op) &&
-        !(is_rocm && skip_on_rocm.count(op))) {
+        !HloOpProfiler::Unsupported().count(op)) {
       auto Type = FloatTypes.count(op) ? F32 : S32;
       EXPECT_OK(profiler.MeasureClockCyclesPerOp(op, Type));
     }
