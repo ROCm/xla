@@ -3160,6 +3160,103 @@ ENTRY entry_computation {
   RunAndCompareScan(kHloText, ErrorSpec{/*aabs=*/1e-3, /*arel=*/1e-3});
 }
 
+class TopKTritonEmitterTest : public TritonEmitterTest {
+ protected:
+  // Runs a Triton fusion of `topk(p0)` with `[4, k]` output tiles without HLO
+  // passes, and compares values and indices bit for bit with the same TopK
+  // compiled by the GPU pipeline (a stable sort). Inputs are small integers,
+  // so rows have many ties.
+  void RunAndCompareWithSortPath(PrimitiveType type, int64_t rows, int64_t n,
+                                 int64_t k) {
+    const std::string t = primitive_util::LowercasePrimitiveTypeName(type);
+    const std::string topk = absl::Substitute(
+        "topk = ($0[$1,$2], s32[$1,$2]) topk(p0), k=$2, largest=true, "
+        "is_stable=true",
+        t, rows, k);
+    const std::string fusion_hlo = absl::Substitute(
+        R"(
+triton_topk_computation {
+  p0 = $0[$1,$2] parameter(0)
+  $4
+  values = $0[$1,$3] get-tuple-element(topk), index=0
+  indices = s32[$1,$3] get-tuple-element(topk), index=1
+  ROOT t = ($0[$1,$3], s32[$1,$3]) tuple(values, indices),
+    frontend_attributes={disable_tuple_simplifier="true"}
+}
+
+ENTRY e {
+  p0 = $0[$1,$2] parameter(0)
+  ROOT fusion = ($0[$1,$3], s32[$1,$3]) fusion(p0), kind=kCustom,
+    calls=triton_topk_computation,
+    backend_config={"fusion_backend_config":{"kind":"__triton",
+      "block_level_fusion_config":{
+        "output_tiles":[{"sizes":["4","$3"]},{"sizes":["4","$3"]}],
+        "num_warps":"4","num_ctas":"1","num_stages":"1"}}}
+})",
+        t, rows, n, k, topk);
+    const std::string sort_hlo = absl::Substitute(R"(
+ENTRY e {
+  p0 = $0[$1,$2] parameter(0)
+  $3
+  values = $0[$1,$4] get-tuple-element(topk), index=0
+  indices = s32[$1,$4] get-tuple-element(topk), index=1
+  ROOT t = ($0[$1,$4], s32[$1,$4]) tuple(values, indices)
+})",
+                                                  t, rows, n, topk, k);
+
+    Literal input = LiteralUtil::CreateFromDimensions(F32, {rows, n});
+    ASSERT_OK(input.Populate<float>([&](absl::Span<const int64_t> index) {
+      return static_cast<float>((index[0] * 7 + index[1] * 13) % 17) - 8.0f;
+    }));
+    ASSERT_OK_AND_ASSIGN(input, input.Convert(type));
+
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> fusion_module,
+                         ParseAndReturnVerifiedModule(fusion_hlo));
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> sort_module,
+                         ParseAndReturnVerifiedModule(sort_hlo));
+    ASSERT_OK_AND_ASSIGN(Literal triton_result,
+                         Execute(std::move(fusion_module), {&input},
+                                 /*run_hlo_passes=*/false));
+    ASSERT_OK_AND_ASSIGN(Literal sort_result,
+                         Execute(std::move(sort_module), {&input}));
+    EXPECT_EQ(triton_result, sort_result);
+  }
+};
+
+TEST_F(TopKTritonEmitterTest, F32WithPaddedRow) {
+  RunAndCompareWithSortPath(F32, /*rows=*/16, /*n=*/1000, /*k=*/8);
+}
+
+TEST_F(TopKTritonEmitterTest, Bf16WithPaddedK) {
+  RunAndCompareWithSortPath(BF16, /*rows=*/8, /*n=*/256, /*k=*/10);
+}
+
+TEST_F(TopKTritonEmitterTest, RejectsIntegerInput) {
+  constexpr absl::string_view kHloText = R"(
+triton_topk_computation {
+  p0 = s32[4,64] parameter(0)
+  topk = (s32[4,8], s32[4,8]) topk(p0), k=8, largest=true
+  values = s32[4,8] get-tuple-element(topk), index=0
+  indices = s32[4,8] get-tuple-element(topk), index=1
+  ROOT t = (s32[4,8], s32[4,8]) tuple(values, indices),
+    frontend_attributes={disable_tuple_simplifier="true"}
+}
+
+ENTRY e {
+  p0 = s32[4,64] parameter(0)
+  ROOT fusion = (s32[4,8], s32[4,8]) fusion(p0), kind=kCustom,
+    calls=triton_topk_computation,
+    backend_config={"fusion_backend_config":{"kind":"__triton",
+      "block_level_fusion_config":{
+        "output_tiles":[{"sizes":["4","8"]},{"sizes":["4","8"]}],
+        "num_warps":"4","num_ctas":"1","num_stages":"1"}}}
+})";
+  EXPECT_THAT(
+      CreateXTileIrAndFileCheck(kHloText, "triton_topk_computation", ""),
+      StatusIs(absl::StatusCode::kUnimplemented,
+               HasSubstr("TopK of s32 is not supported")));
+}
+
 TEST_F(TritonEmitterTest, PadHandlesLarge64BitInputDimension) {
   constexpr absl::string_view kHloText = R"hlo(
 HloModule m

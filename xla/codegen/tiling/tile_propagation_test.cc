@@ -2641,6 +2641,66 @@ TEST_F(TilePropagationTest, CanPropagateToGetTupleElementOp) {
   )")));
 }
 
+TEST_F(TilePropagationTest, CanPropagateToInputOfTopKOp) {
+  HloInstruction* root = ParseAndGetRoot(R"(
+    HloModule m
+    ENTRY e {
+      p0 = f32[16,1000] parameter(0)
+      topk = (f32[16,8], s32[16,8]) topk(p0), k=8, largest=true
+      ROOT values = f32[16,8] get-tuple-element(topk), index=0
+    }
+  )");
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<TilingSpace> tiling_space,
+      TilingSpace::Create(*HloFusionAdaptor::ForInstruction(root),
+                          &mlir_context_));
+  const HloInstruction* topk = root->operand(0);
+  const Tile& root_tile = tiling_space->tiled_roots()[0];
+  EXPECT_THAT(PropagateTileToInput(*tiling_space, *topk, root_tile, 0),
+              IsOkAndHolds(MatchToString(R"(
+    0) (tid_0, tid_1)
+         -> offsets [tid_0 * ts_0, 0]
+            sizes [ts_0, 1024]
+            strides [1, 1]
+            upper bounds [16, 1000]
+  )")));
+  // The k dimension must be covered by a single tile.
+  EXPECT_TRUE(tiling_space->constraint().IsSatisfiedBy({4, 8}));
+  EXPECT_TRUE(tiling_space->constraint().IsSatisfiedBy({4, 16}));
+  EXPECT_FALSE(tiling_space->constraint().IsSatisfiedBy({4, 4}));
+}
+
+TEST_F(TilePropagationTest, TopKRejectsConcreteKTileSmallerThanK) {
+  HloInstruction* root = ParseAndGetRoot(R"(
+    HloModule m
+    ENTRY e {
+      p0 = f32[16,1000] parameter(0)
+      topk = (f32[16,8], s32[16,8]) topk(p0), k=8, largest=true
+      ROOT values = f32[16,8] get-tuple-element(topk), index=0
+    }
+  )");
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<TilingSpace> tiling_space,
+      TilingSpace::Create(*HloFusionAdaptor::ForInstruction(root),
+                          &mlir_context_));
+  EXPECT_OK(tiling_space->AssignTileSizes({4, 4}));
+  const HloInstruction* topk = root->operand(0);
+  const Tile& root_tile = tiling_space->tiled_roots()[0];
+  auto tile_with_k_size = [&](int64_t k_size) {
+    SmallVector<SymbolicExpr, 2> sizes{
+        CreateSymbolicConstant(4, &mlir_context_),
+        CreateSymbolicConstant(k_size, &mlir_context_)};
+    return Tile{*tiling_space, root_tile.offsets(), sizes, root_tile.strides(),
+                root_tile.upper_bounds()};
+  };
+
+  EXPECT_OK(PropagateTileToInput(*tiling_space, *topk, tile_with_k_size(8), 0));
+  EXPECT_THAT(PropagateTileToInput(*tiling_space, *topk, tile_with_k_size(4), 0)
+                  .status(),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("must cover k = 8")));
+}
+
 TEST_F(TilePropagationTest, FailsToPropagateToConcatenateThroughBitcast) {
   HloInstruction* root = ParseAndGetRoot(R"(
     HloModule m

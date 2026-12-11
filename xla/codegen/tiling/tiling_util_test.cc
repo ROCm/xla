@@ -123,5 +123,57 @@ TEST_F(TilingUtilTest, IsSameShapeMultiOutputFusion_SingleOutput) {
       IsSameShapeMultiOutputFusion(adaptor->GetRoots(), Shape::Equal()));
 }
 
+TEST_F(TilingUtilTest, AreTopKOutputs_ValuesAndIndices) {
+  const char* hlo_string = R"(
+    HloModule m
+
+    f {
+      p0 = f32[16,1000] parameter(0)
+      topk = (f32[16,8], s32[16,8]) topk(p0), k=8, largest=true
+      values = f32[16,8] get-tuple-element(topk), index=0
+      indices = s32[16,8] get-tuple-element(topk), index=1
+      ROOT tuple = (f32[16,8], s32[16,8]) tuple(values, indices)
+    }
+
+    ENTRY entry {
+      p0 = f32[16,1000] parameter(0)
+      ROOT fusion = (f32[16,8], s32[16,8]) fusion(p0), kind=kCustom, calls=f
+    }
+  )";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_string));
+  std::unique_ptr<HloFusionAdaptor> adaptor = HloFusionAdaptor::ForInstruction(
+      module->entry_computation()->root_instruction());
+  EXPECT_TRUE(AreTopKOutputs(adaptor->GetRoots()));
+}
+
+TEST_F(TilingUtilTest, AreTopKOutputs_OutputsOfDifferentTopKs) {
+  const char* hlo_string = R"(
+    HloModule m
+
+    f {
+      p0 = f32[16,1000] parameter(0)
+      p1 = f32[16,1000] parameter(1)
+      topk0 = (f32[16,8], s32[16,8]) topk(p0), k=8, largest=true
+      topk1 = (f32[16,8], s32[16,8]) topk(p1), k=8, largest=true
+      values = f32[16,8] get-tuple-element(topk0), index=0
+      indices = s32[16,8] get-tuple-element(topk1), index=1
+      ROOT tuple = (f32[16,8], s32[16,8]) tuple(values, indices)
+    }
+
+    ENTRY entry {
+      p0 = f32[16,1000] parameter(0)
+      p1 = f32[16,1000] parameter(1)
+      ROOT fusion = (f32[16,8], s32[16,8]) fusion(p0, p1), kind=kCustom,
+        calls=f
+    }
+  )";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(hlo_string));
+  std::unique_ptr<HloFusionAdaptor> adaptor = HloFusionAdaptor::ForInstruction(
+      module->entry_computation()->root_instruction());
+  EXPECT_FALSE(AreTopKOutputs(adaptor->GetRoots()));
+}
+
 }  // namespace
 }  // namespace xla

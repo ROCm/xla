@@ -15,16 +15,19 @@ limitations under the License.
 
 #include "xla/codegen/xtile/tiling_from_block_parameters.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_join.h"
+#include "absl/strings/substitute.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/IR/MLIRContext.h"
 #include "xla/codegen/tiling/tiling_space.h"
@@ -49,6 +52,7 @@ namespace {
 using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 using ::testing::ElementsAre;
+using ::testing::HasSubstr;
 
 class GetTileTilingSpaceConcreteSizesTest
     : public HloHardwareIndependentTestBase {
@@ -323,6 +327,93 @@ ENTRY entry {
           absl::StatusCode::kUnimplemented,
           ::testing::HasSubstr(
               "TilingSpace does not support fusions with multiple roots.")));
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesTest, SucceedsOnTopKOutputsByDefault) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+f {
+  p0 = f32[64,1024] parameter(0)
+  topk = (f32[64,8], s32[64,8]) topk(p0), k=8, largest=true
+  values = f32[64,8] get-tuple-element(topk), index=0
+  indices = s32[64,8] get-tuple-element(topk), index=1
+  ROOT t = (f32[64,8], s32[64,8]) tuple(values, indices)
+}
+
+ENTRY entry {
+  param_0 = f32[64,1024] parameter(0)
+  ROOT fusion = (f32[64,8], s32[64,8]) fusion(param_0),
+    kind=kCustom, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{output_tiles:[
+      {sizes:[2, 8]},
+      {sizes:[2, 8]}
+    ]}}}
+}
+)hlo"));
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
+                       ComputeConcreteTileSizesOfFusion(root));
+  EXPECT_THAT(tile_sizes, ElementsAre(2, 8));
+}
+
+// A values/indices fusion of a TopK with k = 10 on rows of 77 elements, with
+// `num_output_tiles` output tiles of sizes [2, `k_tile_size`].
+std::string TopKFusionWithOutputTiles(int num_output_tiles,
+                                      int64_t k_tile_size) {
+  std::vector<std::string> output_tiles(
+      num_output_tiles, absl::Substitute("{sizes:[2, $0]}", k_tile_size));
+  return absl::Substitute(R"hlo(
+f {
+  p0 = f32[4,77] parameter(0)
+  topk = (f32[4,10], s32[4,10]) topk(p0), k=10, largest=true
+  values = f32[4,10] get-tuple-element(topk), index=0
+  indices = s32[4,10] get-tuple-element(topk), index=1
+  ROOT t = (f32[4,10], s32[4,10]) tuple(values, indices)
+}
+
+ENTRY entry {
+  param_0 = f32[4,77] parameter(0)
+  ROOT fusion = (f32[4,10], s32[4,10]) fusion(param_0),
+    kind=kCustom, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{
+      output_tiles:[$0]}}}
+}
+)hlo",
+                          absl::StrJoin(output_tiles, ", "));
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesTest, TopKKTileMustCoverK) {
+  for (int64_t k_tile_size : {4, 9, 10, 16}) {
+    SCOPED_TRACE(k_tile_size);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                         ParseAndReturnVerifiedModule(TopKFusionWithOutputTiles(
+                             /*num_output_tiles=*/2, k_tile_size)));
+    const HloInstruction* root =
+        module->entry_computation()->root_instruction();
+    if (k_tile_size < 10) {
+      EXPECT_THAT(ComputeConcreteTileSizesOfFusion(root),
+                  StatusIs(absl::StatusCode::kInvalidArgument,
+                           HasSubstr("must cover k = 10")));
+    } else {
+      EXPECT_THAT(ComputeConcreteTileSizesOfFusion(root),
+                  IsOkAndHolds(ElementsAre(2, k_tile_size)));
+    }
+  }
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesTest,
+       TopKOutputsNeedOneOutputTilePerRoot) {
+  for (int num_output_tiles : {1, 3}) {
+    SCOPED_TRACE(num_output_tiles);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                         ParseAndReturnVerifiedModule(TopKFusionWithOutputTiles(
+                             num_output_tiles, /*k_tile_size=*/16)));
+    const HloInstruction* root =
+        module->entry_computation()->root_instruction();
+    EXPECT_THAT(ComputeConcreteTileSizesOfFusion(root),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("Expected one output tile per root")));
+  }
 }
 
 class GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest

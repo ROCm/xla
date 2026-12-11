@@ -17,7 +17,9 @@ limitations under the License.
 
 #include "absl/algorithm/container.h"
 #include "absl/types/span.h"
+#include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/utils/hlo_traversal.h"
 #include "xla/shape.h"
 
@@ -45,6 +47,24 @@ bool IsSameShapeMultiOutputFusion(const HloFusionInstruction& fusion,
   return absl::c_all_of(
       absl::MakeSpan(root_shape.tuple_shapes()).subspan(1),
       [&](const Shape& shape) { return eq(first_subshape, shape); });
+}
+
+bool AreTopKOutputs(absl::Span<const HloInstructionAdaptor> roots) {
+  if (roots.size() <= 1) {
+    return false;
+  }
+  const HloInstruction* topk = nullptr;
+  return absl::c_all_of(roots, [&](const HloInstructionAdaptor& root) {
+    const HloInstruction& hlo = root.instruction();
+    if (hlo.opcode() != HloOpcode::kGetTupleElement ||
+        hlo.operand(0)->opcode() != HloOpcode::kTopK) {
+      return false;
+    }
+    if (topk == nullptr) {
+      topk = hlo.operand(0);
+    }
+    return hlo.operand(0) == topk;
+  });
 }
 
 }  // namespace xla
