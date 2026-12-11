@@ -1,0 +1,52 @@
+{
+  "timestamp": "2026-12-11T02:18:03Z",
+  "commit": "77dd07",
+  "xla_sha": "77dd07869b381f108b070bcad1142536ac518efb",
+  "repository": "openxla/xla",
+  "workflow_run": "48696986098",
+  "therock_version": null,
+  "modes": [
+    "therock_lts_release_7.14",
+    "therock_release_10.1",
+    "therock_release_10.2",
+    "therock_release_10.3",
+    "therock_release_10.4"
+  ],
+  "matrix": [
+    {
+      "name": "therock_lts_release_7.14",
+      "release": "7.14.1",
+      "distro_url": "https://repo.amd.com/rocm/tarball-multi-arch/therock-dist-linux-multiarch-7.14.1.tar.gz",
+      "distro_hash": "no_hash",
+      "runner": "amd-do-linux-xla-gpu-gfx950-dpx-4"
+    },
+    {
+      "name": "therock_release_10.1",
+      "release": "10.1.0",
+      "distro_url": "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.1.0.tar.gz",
+      "distro_hash": "no_hash",
+      "runner": "amd-do-linux-xla-gpu-gfx950-dpx-4"
+    },
+    {
+      "name": "therock_release_10.2",
+      "release": "10.2.0",
+      "distro_url": "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.2.0.tar.gz",
+      "distro_hash": "no_hash",
+      "runner": "amd-do-linux-xla-gpu-gfx950-dpx-4"
+    },
+    {
+      "name": "therock_release_10.3",
+      "release": "10.3.0rc0",
+      "distro_url": "https://rc.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.3.0rc0.tar.gz",
+      "distro_hash": "no_hash",
+      "runner": "amd-do-linux-xla-gpu-gfx950-dpx-4"
+    },
+    {
+      "name": "therock_release_10.4",
+      "release": "10.4.0a20261210",
+      "distro_url": "https://nightly.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.4.0a20261210.tar.gz",
+      "distro_hash": "no_hash",
+      "runner": "amd-do-linux-xla-gpu-gfx950-dpx-4"
+    }
+  ]
+}
