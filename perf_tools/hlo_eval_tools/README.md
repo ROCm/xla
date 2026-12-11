@@ -122,18 +122,11 @@ hlo_eval_tools/
     alphafold3/{training,inference}/
     colabfold/{training,inference}/
   state_space_models/
-    cmgf_ghkf/{inference}/
-    ekf/{inference}/
-    hmm_em_poisson/{training}/
     hmm_filter_parallel/{inference}/
     hmm_smoother_parallel/{inference}/
-    hmm_viterbi/{inference}/
-    lgssm_em/{training}/
     lgssm_filter_parallel/{inference}/
     lgssm_sgd/{training}/
     lgssm_smoother_parallel/{inference}/
-    slds_rbpf/{inference}/
-    ukf/{inference}/
 ```
 
 Each leaf directory holds the `*.hlo` (or `*.txt` / proto) modules dumped from
@@ -146,7 +139,7 @@ CSV headers scoped to a single run and makes cross-run comparison straightforwar
 | `vision_diffusion/` | `resnet50`, `imagenette`, `efficientnet`, `vit`, `mlp_mixer`, `clip`, `detr`, `stable_diffusion_1_5`, `sdxl`, `dit` |
 | `multimodal/` | `paligemma`, `siglip`, `lit`, `cappa` |
 | `science/` | `alphafold3`, `colabfold` |
-| `state_space_models/` | `hmm_filter_parallel`, `hmm_smoother_parallel`, `hmm_viterbi`, `lgssm_filter_parallel`, `lgssm_smoother_parallel`, `ekf`, `ukf`, `cmgf_ghkf`, `slds_rbpf`, `lgssm_sgd`, `lgssm_em`, `hmm_em_poisson` |
+| `state_space_models/` | `hmm_filter_parallel`, `hmm_smoother_parallel`, `lgssm_filter_parallel`, `lgssm_smoother_parallel`, `lgssm_sgd` |
 
 `state_space_models/` is a different kind of category from the other four - each
 directory names a [dynamax](https://github.com/probml/dynamax) *algorithm*, not
@@ -162,14 +155,8 @@ A workaround is to, instead of JAX custom calls, use XLA native ops. Do note tha
 
 | Module | Slowdown (native-op vs. FFI) |
   | --- | ---: |
-  | `cmgf_ghkf` | 0.98x |
-  | `hmm_em_poisson` | 1.01x |
   | `lgssm_sgd` | 1.49x |
-  | `slds_rbpf` | 1.55x |
-  | `ekf` | 1.95x |
   | `lgssm_filter_parallel` | 2.30x |
-  | `ukf` | 2.89x |
-  | `lgssm_em` | 2.91x |
   | `lgssm_smoother_parallel` | 3.21x |
 
 The Vision-language / multimodal models (plus `vit` and `mlp_mixer`) are drawn
@@ -237,22 +224,15 @@ tensor-parallel for the MaxText LLMs and FSDP for everything else (see
 | `colabfold` | — | 1 / 2 / 4 / 8 | inference-only; AlphaFold2 single-sequence |
 | `hmm_filter_parallel` | — | 1 | dynamax; associative-scan HMM forward filter |
 | `hmm_smoother_parallel` | — | 1 | dynamax; associative-scan HMM smoother |
-| `hmm_viterbi` | — | 1 | dynamax; sequential Viterbi / posterior mode |
 | `lgssm_filter_parallel` | — | 1 | dynamax; associative-scan Kalman filter |
 | `lgssm_smoother_parallel` | — | 1 | dynamax; associative-scan RTS smoother |
-| `ekf` | — | 1 | dynamax; extended Kalman filter |
-| `ukf` | — | 1 | dynamax; unscented Kalman filter |
-| `cmgf_ghkf` | — | 1 | dynamax; conditional-moments Gaussian filter (Gauss-Hermite quadrature) |
-| `slds_rbpf` | — | 1 | dynamax; Rao-Blackwellized particle filter; needs `ARG_MODE=use_random_inputs` for a meaningful branch |
 | `lgssm_sgd` | 1 | — | dynamax; one SGD step on the LGSSM marginal log-likelihood |
-| `lgssm_em` | 1 | — | dynamax; one EM iteration, closed-form M-step |
-| `hmm_em_poisson` | 1 | — | dynamax; one EM iteration, gradient M-step |
 
 `—` in Training means the model has no public training path (dumped
-inference-only); in Inference, that the FP8 variants are training-only. or the 12 `state_space_models/` rows, `—` instead means this
+inference-only); in Inference, that the FP8 variants are training-only. or the 5 `state_space_models/` rows, `—` instead means this
 dynamax *algorithm* has no corresponding workload at all - each directory there
 is a single algorithm, not a model with both a training and an inference form. In total
-the tree holds 152 HLO modules across 36 models and the FP8 variants of three of
+the tree holds 145 HLO modules across 29 models and the FP8 variants of three of
 them: 25 training + 119 inference (summed over the 1/2/4/8-GPU inference
 leaves). Each LLM inference leaf holds its `prefill` + `generate` modules
 (mixtral's 1-GPU leaf: 2 prefill buckets + generate); every other inference leaf
