@@ -69,7 +69,7 @@
 <line x1="525" y1="396" x2="529" y2="396" stroke="#5f6878" stroke-width="1.5"/>
 <text x="537" y="370.0" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="400" fill="#1a2030" text-anchor="start" >E3 ×2</text>
 <text x="365" y="418" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="500" fill="#1a2030" text-anchor="start" >group_sizes = [2, 3, 1, 2]</text>
-<text x="365" y="436" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="400" fill="#1a2030" text-anchor="start" >n = sum(group_sizes) = 8</text>
+<text x="365" y="436" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="400" fill="#1a2030" text-anchor="start" >total rows = sum(group_sizes) = 8</text>
 <line x1="640" y1="230" x2="692" y2="230" stroke="#5f6878" stroke-width="1.5" marker-end="url(#arr)"/>
 <text x="666" y="216" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#5f6878" text-anchor="middle" >dispatch to</text>
 <text x="666" y="250" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="11" font-weight="400" fill="#5f6878" text-anchor="middle" >owning rank</text>
@@ -146,7 +146,7 @@
 <text x="1016" y="435" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="500" fill="#0e7c7b" text-anchor="middle" >n = 3</text>
 <rect x="1053" y="420" width="62" height="22" rx="3" fill="#ffffff" stroke="#c9cfd8" stroke-width="1.5" />
 <text x="1084" y="435" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="500" fill="#5f6878" text-anchor="middle" >N = 8</text>
-<text x="745" y="464" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="500" fill="#1a2030" text-anchor="start" >the count travels with the buffer:  Ragged{data, N, n}</text>
+<text x="745" y="464" font-family="IBM Plex Mono, Menlo, Consolas, DejaVu Sans Mono, monospace" font-size="12" font-weight="500" fill="#1a2030" text-anchor="start" >the count travels with the buffer:  xla.valid_prefix(data, n)</text>
 <rect x="715" y="492" width="5" height="16" rx="2" fill="#c9cfd8" stroke="none" stroke-width="1" />
 <text x="729" y="504" font-family="IBM Plex Sans, Helvetica Neue, Arial, DejaVu Sans, sans-serif" font-size="11" font-weight="400" fill="#5f6878" text-anchor="start" >fusions today: launched over N</text>
 <rect x="955" y="492" width="5" height="16" rx="2" fill="#0e7c7b" stroke="none" stroke-width="1" />
