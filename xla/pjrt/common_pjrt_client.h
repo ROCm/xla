@@ -166,9 +166,7 @@ class CommonPjRtClient : public PjRtClient {
       const override;
 
   // A thread pool for dispatching background work.
-  AsyncWorkRunner* async_work_runner() const {
-    return raw_client_->async_work_runner();
-  }
+  AsyncWorkRunner* async_work_runner() const { return async_work_runner_; }
 
   PjRtRawClientInterface* absl_nonnull raw_client() const {
     return raw_client_.get();
@@ -883,8 +881,7 @@ class CommonPjRtClient : public PjRtClient {
                            const LoadOptions& load_options) override;
 
   absl::StatusOr<std::unique_ptr<PjRtLoadedExecutable>> Load(
-      std::shared_ptr<PjRtExecutable> executable,
-      const LoadOptions& load_options) override;
+      PjRtExecutableRef executable, const LoadOptions& load_options) override;
 
   absl::Status ResolveAddressableDevices(
       PjRtExecutable* executable, const CompileOptions& compile_options,
@@ -900,14 +897,12 @@ class CommonPjRtClient : public PjRtClient {
 
  protected:
   absl::StatusOr<std::unique_ptr<PjRtLoadedExecutable>> LoadInternal(
-      std::shared_ptr<PjRtExecutable> executable,
-      CompileOptions&& compile_options,
+      PjRtExecutableRef executable, CompileOptions&& compile_options,
       std::shared_ptr<DeviceAssignment> device_assignment,
       const LoadOptions& load_options, bool dump);
 
   absl::StatusOr<std::unique_ptr<PjRtLoadedExecutable>> LoadInternal(
-      std::shared_ptr<PjRtExecutable> executable,
-      const LoadOptions& load_options, bool dump);
+      PjRtExecutableRef executable, const LoadOptions& load_options, bool dump);
   // Returns the required alignment for device memory addresses when slicing.
   absl::StatusOr<size_t> GetDeviceAddressAlignment() const {
     return raw_client()->GetDeviceAddressAlignment();
@@ -977,6 +972,9 @@ class CommonPjRtClient : public PjRtClient {
   std::shared_ptr<KeyValueStoreInterface> kv_store_;
 
   PjRtRawClientRef absl_nonnull raw_client_;
+  std::unique_ptr<AsyncWorkRunner> owned_async_work_runner_;
+  AsyncWorkRunner* async_work_runner_ = nullptr;
+  std::unique_ptr<HostMemoryAllocator> host_memory_allocator_;
   std::unique_ptr<LinearizeThrottler> linearize_throttler_;
 
   bool allow_fallback_for_donation_ = false;

@@ -98,13 +98,13 @@ class TiledHloTest : public HloHardwareIndependentTestBase {
     ABSL_ASSIGN_OR_RETURN(std::unique_ptr<TilingSpace> unconstrained_space,
                           TilingSpace::Create(*fusion_adaptor, &mlir_context_));
     ABSL_ASSIGN_OR_RETURN(TilingList all_tilings,
-                          unconstrained_space->GetValidTilings());
+                          unconstrained_space->GetCandidateTilings());
 
     ABSL_ASSIGN_OR_RETURN(TiledHloComputation symbolic_tiled,
                           TiledHloComputation::Tile(
                               *fusion_adaptor, unconstrained_space->Clone()));
     ABSL_ASSIGN_OR_RETURN(TilingList candidates,
-                          symbolic_tiled.tiling_space().GetValidTilings());
+                          symbolic_tiled.tiling_space().GetCandidateTilings());
 
     TilingList accepted;
     for (const llvm::SmallVector<int64_t, 4>& tile_sizes : all_tilings) {
@@ -310,7 +310,15 @@ INSTANTIATE_TEST_SUITE_P(TileAnalysisTestInstantiation, TileAnalysisTest,
                          });
 
 // For tests that assume no multi-output fusion support.
-class SingleOutputFusionTileAnalysisTest : public TileAnalysisTestBase {};
+class SingleOutputFusionTileAnalysisTest : public TileAnalysisTestBase {
+ protected:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options = TileAnalysisTestBase::GetDebugOptionsForTest();
+    debug_options
+        .set_xla_gpu_experimental_enable_same_shape_multi_output_fusion(false);
+    return debug_options;
+  }
+};
 
 // For tests that require enable_triton_multi_output_fusion=true.
 class TritonMultiOutputFusionTileAnalysisTest : public TileAnalysisTestBase {
@@ -595,6 +603,53 @@ TEST_P(TileAnalysisTest, DynamicSliceOffsetsAreHoistedOutOfConcatenateRegions) {
   ASSERT_EQ(branches.size(), 2);
   EXPECT_EQ(FindByName(branches[0], "ds")->operand(1), offset);
   EXPECT_EQ(FindByName(branches[1], "ds")->operand(1), offset);
+}
+
+TEST_P(TileAnalysisTest, DynamicUpdateSliceIsSupported) {
+  ASSERT_OK_AND_ASSIGN(const TiledHloComputation tiled_computation,
+                       ParseAndTile(R"hlo(
+    fusion {
+      p0 = s32[64] parameter(0)
+      p1 = s32[10] parameter(1)
+      c13 = s32[] constant(13)
+      c7 = s32[] constant(7)
+      add = s32[] add(c7, c13)
+      ROOT r = s32[64] dynamic-update-slice(p0, p1, add)
+    }
+
+    ENTRY main {
+      p0 = s32[64] parameter(0)
+      p1 = s32[10] parameter(1)
+      ROOT fusion = s32[64] fusion(p0, p1), kind=kCustom, calls=fusion
+    })hlo",
+                                    {16}));
+
+  // Runtime variable `add` must be sorted before `p1`, whose tile offset
+  // depends on `rt_0`.
+  EXPECT_THAT(tiled_computation, MatchString(R"(
+Dimensions:
+0 type: parallel size: 64 tile size: 16 dim ID:0 hlo: %r = s32[64]{0} dynamic-update-slice(%p0, %p1, %add)
+Runtime variables:
+0 bounds: [0, 54] hlo: %add = s32[] add(%c7, %c13)
+Root tiles:
+0 root tile:  offsets [tid_0 * 16] sizes [16] strides [1] upper bounds [64]
+
+Tiled HLO:
+  c7.tile_0 = constant()  offsets [] sizes [] strides [] upper bounds []
+  c13.tile_0 = constant()  offsets [] sizes [] strides [] upper bounds []
+  add.tile_0 = add(c7.tile_0, c13.tile_0)  offsets [] sizes [] strides [] upper bounds []
+  p0.1.tile_0 = parameter(0)  offsets [tid_0 * 16] sizes [16] strides [1] upper bounds [64]
+  p1.1.tile_0 = parameter(1)  offsets [tid_0 * 16 - rt_0] sizes [16] strides [1] upper bounds [10]
+  r.tile_0 = dynamic-update-slice(p0.1.tile_0, p1.1.tile_0, add.tile_0)  offsets [tid_0 * 16] sizes [16] strides [1] upper bounds [64]
+  )"));
+  EXPECT_THAT(
+      tiled_computation.rt_symbol_to_tiled_hlo(),
+      UnorderedElementsAre(
+          Pair(testing::_,
+               Pair(Pointee(Property(&TiledHloInstruction::hlo,
+                                     Pointee(Property(&HloInstruction::opcode,
+                                                      Eq(HloOpcode::kAdd))))),
+                    testing::_))));
 }
 
 TEST_P(TileAnalysisTest, ConcatenateIsSupported) {
@@ -1690,8 +1745,8 @@ TEST_F(IndexWiseVariadicTileAnalysisTest,
 
 TEST_F(SameShapeMultiOutputFusionTileAnalysisTest,
        VariadicReduceIsTiledAsOneNode) {
-  // A variadic reduce is not index-wise: every output depends on every input.
-  // Its GTE roots share one tile and must resolve to a single tiled node.
+  // A variadic reduce is not index-wise: its outputs are computed together.
+  // Its GTE roots must resolve to a single tiled node.
   ASSERT_OK_AND_ASSIGN(const TiledHloComputation tiled_computation,
                        ParseAndTile(R"hlo(
     add_pair {
@@ -1731,8 +1786,236 @@ TEST_F(SameShapeMultiOutputFusionTileAnalysisTest,
     }
   }
   ASSERT_EQ(reduces.size(), 1);
-  EXPECT_EQ(reduces[0]->tiles().size(), 1);
+  // One tile per output. The outputs are computed together, so the tiles are
+  // equal.
+  ASSERT_EQ(reduces[0]->tiles().size(), 2);
+  EXPECT_EQ(reduces[0]->tile(0), reduces[0]->tile(1));
   EXPECT_EQ(reduces[0]->operands().size(), 4);
+}
+
+TEST_P(TileAnalysisTest, VariadicReduceRootGetsOneTilePerOutput) {
+  ASSERT_OK_AND_ASSIGN(const TiledHloComputation tiled_computation,
+                       ParseAndTile(R"hlo(
+    add_pair {
+      a = f32[] parameter(0)
+      b = s32[] parameter(1)
+      c = f32[] parameter(2)
+      d = s32[] parameter(3)
+      add_f = f32[] add(a, c)
+      add_s = s32[] add(b, d)
+      ROOT t = (f32[], s32[]) tuple(add_f, add_s)
+    }
+
+    f {
+      p0 = f32[4,8] parameter(0)
+      p1 = s32[4,8] parameter(1)
+      c0 = f32[] constant(0)
+      c1 = s32[] constant(0)
+      ROOT reduce = (f32[4], s32[4]) reduce(p0, p1, c0, c1), dimensions={1},
+        to_apply=add_pair
+    }
+
+    ENTRY e {
+      arg0 = f32[4,8] parameter(0)
+      arg1 = s32[4,8] parameter(1)
+      ROOT fusion = (f32[4], s32[4]) fusion(arg0, arg1), kind=kLoop, calls=f
+    })hlo",
+                                    {2, 8}));
+
+  ASSERT_EQ(tiled_computation.roots().size(), 1);
+  const TiledHloInstruction* reduce = tiled_computation.roots()[0];
+  ASSERT_EQ(reduce->tiles().size(), 2);
+  EXPECT_EQ(reduce->tile(0), reduce->tile(1));
+  EXPECT_EQ(reduce->operands().size(), 4);
+}
+
+TEST_P(TileAnalysisTest, UnreadOutputOfVariadicReduceTakesTileOfReadOutput) {
+  ASSERT_OK_AND_ASSIGN(const TiledHloComputation tiled_computation,
+                       ParseAndTile(R"hlo(
+    add_pair {
+      a = f32[] parameter(0)
+      b = s32[] parameter(1)
+      c = f32[] parameter(2)
+      d = s32[] parameter(3)
+      add_f = f32[] add(a, c)
+      add_s = s32[] add(b, d)
+      ROOT t = (f32[], s32[]) tuple(add_f, add_s)
+    }
+
+    f {
+      p0 = f32[4,8] parameter(0)
+      p1 = s32[4,8] parameter(1)
+      c0 = f32[] constant(0)
+      c1 = s32[] constant(0)
+      reduce = (f32[4], s32[4]) reduce(p0, p1, c0, c1), dimensions={1},
+        to_apply=add_pair
+      ROOT gte1 = s32[4] get-tuple-element(reduce), index=1
+    }
+
+    ENTRY e {
+      arg0 = f32[4,8] parameter(0)
+      arg1 = s32[4,8] parameter(1)
+      ROOT fusion = s32[4] fusion(arg0, arg1), kind=kLoop, calls=f
+    })hlo",
+                                    {2, 8}));
+
+  const TiledHloInstruction* gte = tiled_computation.roots()[0];
+  const TiledHloInstruction* reduce = gte->operand(0);
+  ASSERT_EQ(reduce->tiles().size(), 2);
+  EXPECT_EQ(reduce->tile(1), gte->tile());
+  EXPECT_EQ(reduce->tile(0), gte->tile());
+}
+
+// Output 0 of the reduce is used directly and output 1 through a reverse.
+constexpr absl::string_view kVariadicReduceWithReversedOutput = R"hlo(
+    add_pair {
+      a = f32[] parameter(0)
+      b = f32[] parameter(1)
+      c = f32[] parameter(2)
+      d = f32[] parameter(3)
+      add_0 = f32[] add(a, c)
+      add_1 = f32[] add(b, d)
+      ROOT t = (f32[], f32[]) tuple(add_0, add_1)
+    }
+
+    f {
+      p0 = f32[8,16] parameter(0)
+      p1 = f32[8,16] parameter(1)
+      c0 = f32[] constant(0)
+      reduce = (f32[8], f32[8]) reduce(p0, p1, c0, c0), dimensions={1},
+        to_apply=add_pair
+      gte0 = f32[8] get-tuple-element(reduce), index=0
+      gte1 = f32[8] get-tuple-element(reduce), index=1
+      reversed = f32[8] reverse(gte1), dimensions={0}
+      ROOT sum = f32[8] add(gte0, reversed)
+    }
+
+    ENTRY e {
+      arg0 = f32[8,16] parameter(0)
+      arg1 = f32[8,16] parameter(1)
+      ROOT fusion = f32[8] fusion(arg0, arg1), kind=kLoop, calls=f
+    })hlo";
+
+TEST_P(TileAnalysisTest, VariadicReduceWithDifferentOutputTilesIsRejected) {
+  // With 2 tiles of 4 rows, the reverse gives output 1 another tile than
+  // output 0.
+  EXPECT_THAT(ParseAndTile(kVariadicReduceWithReversedOutput, {4, 16}),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("are tiled with different tiles")));
+}
+
+TEST_P(TileAnalysisTest, VariadicReduceWithEqualOutputTilesIsAccepted) {
+  // With 1 tile of 8 rows, the reverse gives output 1 the same tile as
+  // output 0.
+  ASSERT_OK_AND_ASSIGN(
+      const TiledHloComputation tiled_computation,
+      ParseAndTile(kVariadicReduceWithReversedOutput, {8, 16}));
+  const TiledHloInstruction* reduce =
+      FindByName(tiled_computation.tiled_root_region(), "reduce");
+  ASSERT_EQ(reduce->tiles().size(), 2);
+  EXPECT_EQ(reduce->tile(0), reduce->tile(1));
+}
+
+TEST_P(TileAnalysisTest,
+       VariadicReduceOutputTilesAreNotComparedInSymbolicMode) {
+  // The symbolic tiles of the two outputs differ, but they are equal for some
+  // tile sizes.
+  HloInstruction* root = ParseAndGetRoot(kVariadicReduceWithReversedOutput);
+  auto fusion_adaptor = HloFusionAdaptor::ForInstruction(root);
+  ASSERT_OK_AND_ASSIGN(auto tiling_space,
+                       TilingSpace::Create(*fusion_adaptor, &mlir_context_));
+  ASSERT_OK_AND_ASSIGN(
+      const TiledHloComputation tiled_computation,
+      TiledHloComputation::Tile(*fusion_adaptor, std::move(tiling_space)));
+  // Both outputs keep the tile of the first user.
+  const TiledHloInstruction* reduce =
+      FindByName(tiled_computation.tiled_root_region(), "reduce");
+  ASSERT_EQ(reduce->tiles().size(), 2);
+  EXPECT_EQ(reduce->tile(0), reduce->tile(1));
+}
+
+TEST_P(TileAnalysisTest,
+       VariadicReduceOutputTilesAreComparedAfterSimplification) {
+  // The pad and the slice cancel out: output 1 gets the same tile as output 0,
+  // but through a different expression.
+  ASSERT_OK_AND_ASSIGN(const TiledHloComputation tiled_computation,
+                       ParseAndTile(R"hlo(
+    add_pair {
+      a = f32[] parameter(0)
+      b = f32[] parameter(1)
+      c = f32[] parameter(2)
+      d = f32[] parameter(3)
+      add_0 = f32[] add(a, c)
+      add_1 = f32[] add(b, d)
+      ROOT t = (f32[], f32[]) tuple(add_0, add_1)
+    }
+
+    f {
+      p0 = f32[8,16] parameter(0)
+      p1 = f32[8,16] parameter(1)
+      c0 = f32[] constant(0)
+      reduce = (f32[8], f32[8]) reduce(p0, p1, c0, c0), dimensions={1},
+        to_apply=add_pair
+      gte0 = f32[8] get-tuple-element(reduce), index=0
+      gte1 = f32[8] get-tuple-element(reduce), index=1
+      padded = f32[10] pad(gte1, c0), padding=2_0
+      sliced = f32[8] slice(padded), slice={[2:10]}
+      ROOT sum = f32[8] add(gte0, sliced)
+    }
+
+    ENTRY e {
+      arg0 = f32[8,16] parameter(0)
+      arg1 = f32[8,16] parameter(1)
+      ROOT fusion = f32[8] fusion(arg0, arg1), kind=kLoop, calls=f
+    })hlo",
+                                    {4, 16}));
+
+  const TiledHloInstruction* reduce =
+      FindByName(tiled_computation.tiled_root_region(), "reduce");
+  ASSERT_EQ(reduce->tiles().size(), 2);
+  EXPECT_EQ(reduce->tile(0), reduce->tile(1));
+}
+
+TEST_P(TileAnalysisTest, VariadicReduceIsTiledOncePerConcatenateRegion) {
+  // Each operand of the concatenate is its own region, so each region tiles
+  // the reduce for the output that it reads.
+  ASSERT_OK_AND_ASSIGN(const TiledHloComputation tiled_computation,
+                       ParseAndTile(R"hlo(
+    add_pair {
+      a = f32[] parameter(0)
+      b = f32[] parameter(1)
+      c = f32[] parameter(2)
+      d = f32[] parameter(3)
+      add_0 = f32[] add(a, c)
+      add_1 = f32[] add(b, d)
+      ROOT t = (f32[], f32[]) tuple(add_0, add_1)
+    }
+
+    f {
+      p0 = f32[8,16] parameter(0)
+      p1 = f32[8,16] parameter(1)
+      c0 = f32[] constant(0)
+      reduce = (f32[8], f32[8]) reduce(p0, p1, c0, c0), dimensions={1},
+        to_apply=add_pair
+      gte0 = f32[8] get-tuple-element(reduce), index=0
+      gte1 = f32[8] get-tuple-element(reduce), index=1
+      ROOT cat = f32[16] concatenate(gte0, gte1), dimensions={0}
+    }
+
+    ENTRY e {
+      arg0 = f32[8,16] parameter(0)
+      arg1 = f32[8,16] parameter(1)
+      ROOT fusion = f32[16] fusion(arg0, arg1), kind=kLoop, calls=f
+    })hlo",
+                                    {8, 16}));
+
+  const TiledHloInstruction* cat = tiled_computation.roots()[0];
+  ASSERT_EQ(cat->hlo_regions().size(), 2);
+  for (const TiledHloRegion& region : cat->hlo_regions()) {
+    const TiledHloInstruction* reduce = FindByName(region, "reduce");
+    ASSERT_EQ(reduce->tiles().size(), 2);
+    EXPECT_EQ(reduce->tile(0), reduce->tile(1));
+  }
 }
 
 TEST_P(TileAnalysisTest, ReduceWindowKeepsProducersInRootRegion) {

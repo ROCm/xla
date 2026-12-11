@@ -78,6 +78,7 @@ cc_library(
         "//xla/pjrt/c:pjrt_c_api_raw_client_hdrs",
         "//xla/pjrt/c:pjrt_c_api_status_utils",
         "//xla/pjrt/distributed/coordination:coordination_service_proto_cc",
+        "//xla/pjrt/proto:pjrt_abi_version_proto_cc",
         "//xla/runtime:device_id",
         "//xla/tsl/concurrency:async_value",
         "//xla/tsl/concurrency:ref_count",
@@ -504,7 +505,7 @@ cc_library(
         "//xla/pjrt/c:pjrt_c_api_hdrs",
         "//xla/pjrt/c:pjrt_c_api_status_utils",
         "//xla/tsl/platform:errors",
-        "@com_google_absl//absl/base:core_headers",
+        "//xla/tsl/util:no_cfi_call",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/status",
@@ -573,6 +574,7 @@ cc_library(
         "//xla/tsl/lib/gtl:int_type",
         "//xla/tsl/platform:errors",
         "//xla/tsl/platform:statusor",
+        "//xla/tsl/util:no_cfi_call",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -1322,6 +1324,7 @@ cc_library(
     name = "transpose_kernels",
     srcs = [
         "transpose_kernels.cc",
+        "transpose_kernels_ef57.cc",
         "transpose_kernels_interleave.cc",
     ],
     hdrs = [
@@ -1330,6 +1333,7 @@ cc_library(
     ],
     deps = [
         "//xla:compiler_macros",
+        "//xla:ef57",
         "@com_google_absl//absl/base:core_headers",
         "@highway//:hwy",
     ],
@@ -1340,6 +1344,7 @@ xla_cc_test(
     srcs = ["transpose_kernels_test.cc"],
     deps = [
         ":transpose_kernels",
+        "//xla:ef57",
         "//xla/hlo/testlib:test",
         "//xla/tsl/platform:test_main",
         "@com_google_absl//absl/cleanup",
@@ -1356,10 +1361,8 @@ cc_library(
     visibility = ["//visibility:private"],
     deps = [
         ":transpose_kernels",
-        "//xla:ef57",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/log",
-        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -1444,7 +1447,6 @@ cc_library(
         "//xla:types",
         "//xla:util",
         "//xla:xla_data_proto_cc",
-        "//xla/tpu:noncopyable_buffer",
         "//xla/tsl/util:safe_reinterpret_cast",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base:core_headers",
@@ -1467,6 +1469,32 @@ cc_library(
 )
 
 xla_cc_test(
+    name = "tiled_linearizer_test",
+    srcs = ["tiled_linearizer_test.cc"],
+    deps = [
+        ":tiled_linearizer",
+        ":transpose",
+        "//xla:comparison_util",
+        "//xla:ef57",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:shape_util",
+        "//xla:types",
+        "//xla:util",
+        "//xla:xla_data_proto_cc",
+        "//xla/hlo/parser:hlo_parser",
+        "//xla/tsl/platform:test_benchmark",
+        "//xla/tsl/platform:test_main",
+        "@com_google_absl//absl/base",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest",
+    ],
+)
+
+xla_cc_test(
     name = "transpose_test",
     srcs = ["transpose_test.cc"],
     shard_count = 10,
@@ -1478,6 +1506,7 @@ xla_cc_test(
         "//xla:array",
         "//xla:ef57",
         "//xla:permutation_util",
+        "//xla:shape_util",
         "//xla:types",
         "//xla:util",
         "//xla/hlo/testlib:test",
@@ -1711,6 +1740,7 @@ cc_library(
         "//xla/tsl/concurrency:async_value",
         "//xla/tsl/concurrency:executor",
         "//xla/tsl/concurrency:ref_count",
+        "//xla/tsl/util:no_cfi_call",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/log",
@@ -1797,7 +1827,7 @@ cc_library(
         "//xla/pjrt/c:pjrt_c_api_status_utils",
         "//xla/tsl/concurrency:async_value",
         "//xla/tsl/concurrency:ref_count",
-        "@com_google_absl//absl/base:core_headers",
+        "//xla/tsl/util:no_cfi_call",
         "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
