@@ -633,8 +633,8 @@ class LowerTopK : public mlir::OpRewritePattern<::xla::xtile::TopKOp> {
         reduced_shape.empty()
             ? element_type
             : mlir::RankedTensorType::get(reduced_shape, element_type);
-    auto reduce_op =
-        ttir::ReduceOp::create(rewriter, loc, reduced_type, keys, axis);
+    auto reduce_op = ttir::ReduceOp::create(
+        rewriter, loc, reduced_type, keys, axis, ttir::InThreadReductionAttr{});
     {
       mlir::OpBuilder::InsertionGuard guard(rewriter);
       mlir::Block* block = rewriter.createBlock(
