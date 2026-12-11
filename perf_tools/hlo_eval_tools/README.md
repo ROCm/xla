@@ -121,6 +121,12 @@ hlo_eval_tools/
   science/
     alphafold3/{training,inference}/
     colabfold/{training,inference}/
+  state_space_models/
+    hmm_filter_parallel/{inference}/
+    hmm_smoother_parallel/{inference}/
+    lgssm_filter_parallel/{inference}/
+    lgssm_sgd/{training}/
+    lgssm_smoother_parallel/{inference}/
 ```
 
 Each leaf directory holds the `*.hlo` (or `*.txt` / proto) modules dumped from
@@ -133,6 +139,25 @@ CSV headers scoped to a single run and makes cross-run comparison straightforwar
 | `vision_diffusion/` | `resnet50`, `imagenette`, `efficientnet`, `vit`, `mlp_mixer`, `clip`, `detr`, `stable_diffusion_1_5`, `sdxl`, `dit` |
 | `multimodal/` | `paligemma`, `siglip`, `lit`, `cappa` |
 | `science/` | `alphafold3`, `colabfold` |
+| `state_space_models/` | `hmm_filter_parallel`, `hmm_smoother_parallel`, `lgssm_filter_parallel`, `lgssm_smoother_parallel`, `lgssm_sgd` |
+
+`state_space_models/` is a different kind of category from the other four - each
+directory names a [dynamax](https://github.com/probml/dynamax) *algorithm*, not
+a model. In this context 'inference' is state estimation and 'training' is parameter estimation.
+Note that for some of these models JAX normally lowers `cholesky`, `lu`, `lu_pivots_to_permutation` and `lgamma` ops
+to FFI custom calls whose handlers live in JAX's own plugin. `multihost_hlo_runner` running without JAX in the
+process cannot resolve those handlers and fails outright:
+
+```
+NOT_FOUND: No FFI handler registered for hipsolver_potrf_ffi on a platform ROCM
+```
+A workaround is to, instead of JAX custom calls, use XLA native ops. Do note that this means we are effectively not testing the original workload, and that execution time is in most cases worse when using native ops. The problematic models and slowdowns are shown in table below:
+
+| Module | Slowdown (native-op vs. FFI) |
+  | --- | ---: |
+  | `lgssm_sgd` | 1.49x |
+  | `lgssm_filter_parallel` | 2.30x |
+  | `lgssm_smoother_parallel` | 3.21x |
 
 The Vision-language / multimodal models (plus `vit` and `mlp_mixer`) are drawn
 from Google Research's [`big_vision`](https://github.com/google-research/big_vision)
@@ -197,10 +222,17 @@ tensor-parallel for the MaxText LLMs and FSDP for everything else (see
 | `cappa` | 1 | 1 / 2 / 4 / 8 | big_vision CapPa (ViT encoder + AR decoder) |
 | `alphafold3` | — | 1 / 2 / 4 / 8 | inference-only (no public training path) |
 | `colabfold` | — | 1 / 2 / 4 / 8 | inference-only; AlphaFold2 single-sequence |
+| `hmm_filter_parallel` | — | 1 | dynamax; associative-scan HMM forward filter |
+| `hmm_smoother_parallel` | — | 1 | dynamax; associative-scan HMM smoother |
+| `lgssm_filter_parallel` | — | 1 | dynamax; associative-scan Kalman filter |
+| `lgssm_smoother_parallel` | — | 1 | dynamax; associative-scan RTS smoother |
+| `lgssm_sgd` | 1 | — | dynamax; one SGD step on the LGSSM marginal log-likelihood |
 
 `—` in Training means the model has no public training path (dumped
-inference-only); in Inference, that the FP8 variants are training-only. In total
-the tree holds 144 HLO modules across 24 models and the FP8 variants of three of
+inference-only); in Inference, that the FP8 variants are training-only. or the 5 `state_space_models/` rows, `—` instead means this
+dynamax *algorithm* has no corresponding workload at all - each directory there
+is a single algorithm, not a model with both a training and an inference form. In total
+the tree holds 145 HLO modules across 29 models and the FP8 variants of three of
 them: 25 training + 119 inference (summed over the 1/2/4/8-GPU inference
 leaves). Each LLM inference leaf holds its `prefill` + `generate` modules
 (mixtral's 1-GPU leaf: 2 prefill buckets + generate); every other inference leaf
