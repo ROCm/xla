@@ -15,6 +15,7 @@
 
 load(
     "//third_party/gpus/rocm:rocm_redist.bzl",
+    "DEFAULT_ROCM_DISTRO_VERSION",
     "create_rocm_distro",
     "rocm_redist",
 )
@@ -49,9 +50,6 @@ _ROCM_DISTRO_URL = "ROCM_DISTRO_URL"
 _ROCM_DISTRO_HASH = "ROCM_DISTRO_HASH"
 _ROCM_DISTRO_LINKS = "ROCM_DISTRO_LINKS"
 _TMPDIR = "TMPDIR"
-
-# Default hermetic ROCm redistributable version
-_DEFAULT_ROCM_DISTRO_VERSION = "rocm_latest_multiarch"
 
 _TF_ROCM_RBE_DOCKER_IMAGE = "TF_ROCM_RBE_DOCKER_IMAGE"
 _TF_ROCM_RBE_POOL = "TF_ROCM_RBE_POOL"
@@ -90,7 +88,6 @@ def _download_package(repository_ctx, pkg):
         url = pkg["url"],
         output = _DISTRIBUTION_PATH,
         sha256 = pkg["sha256"],
-        type = "zip" if pkg["url"].endswith(".whl") else "",
     )
 
     if pkg.get("sub_package", None):
@@ -379,6 +376,24 @@ def _setup_rocm_distro_dir(repository_ctx):
     """Sets up the rocm hermetic installation directory to be used in hermetic build"""
     bash_bin = get_bash_bin(repository_ctx)
 
+    # Set by the module extension for ROCM_PATH or a single hashed archive.
+    # Unlike local_config_rocm, a rocm_hermetic_download repository with an
+    # archive can be shared across workspaces through --repo_contents_cache.
+    rocm_distribution = getattr(repository_ctx.attr, "rocm_distribution", None)
+    if rocm_distribution:
+        repository_ctx.report_progress("Using ROCm from {}".format(rocm_distribution.repo_name))
+        repository_ctx.file("rocm/.index")
+        repository_ctx.symlink(
+            repository_ctx.path(rocm_distribution).dirname.get_child("rocm_dist"),
+            _DISTRIBUTION_PATH,
+        )
+        return _get_rocm_config(
+            repository_ctx,
+            bash_bin,
+            _DISTRIBUTION_PATH,
+            repository_ctx.os.environ.get("ROCM_PATH", ""),
+        )
+
     # Check if ROCM_PATH is set (highest priority) - symlink instead of download
     rocm_path = repository_ctx.os.environ.get("ROCM_PATH")
     if rocm_path:
@@ -438,7 +453,7 @@ def _setup_rocm_distro_dir(repository_ctx):
         return _setup_rocm_distro_dir_impl(repository_ctx, rocm_distro)
 
     # Check for hermetic redistributable or use default (lowest priority)
-    rocm_distro_version = repository_ctx.os.environ.get(_ROCM_DISTRO_VERSION, _DEFAULT_ROCM_DISTRO_VERSION)
+    rocm_distro_version = repository_ctx.os.environ.get(_ROCM_DISTRO_VERSION, DEFAULT_ROCM_DISTRO_VERSION)
 
     if rocm_distro_version not in rocm_redist:
         fail("Unknown ROCM_DISTRO_VERSION: {}. Available versions: {}".format(
@@ -644,6 +659,9 @@ rocm_configure = repository_rule(
     implementation = _rocm_autoconf_impl,
     environ = _ENVIRONS + [_TF_ROCM_CONFIG_REPO],
     attrs = {
+        # A file at the root of a rocm_hermetic_download repository. When set,
+        # ROCm comes from its rocm_dist/ instead of being set up here.
+        "rocm_distribution": attr.label(),
         "_find_rocm_config": attr.label(
             default = Label("//third_party/gpus:find_rocm_config.py"),
         ),
