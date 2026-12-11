@@ -76,6 +76,7 @@ deviceless_tests = [
     "reduce/reduce_to_scalar_extra_out.hlo",
     "slice/slice_extra_out_padding.hlo",
     "slice/slice_padding.hlo",
+    "topk/topk_padded_row.hlo",
 ]
 
 lit_test_suite(
