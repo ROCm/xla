@@ -101,6 +101,33 @@ cc_library(
     ],
 )
 
+# From an XTile module to the Fly IR module that `fly_ir_compiler` compiles.
+cc_library(
+    name = "xtile_to_fly",
+    srcs = ["xtile_to_fly.cc"],
+    hdrs = ["xtile_to_fly.h"],
+    tags = ["rocm-only"],
+    deps = [
+        "//xla/backends/gpu/codegen/flydsl/transforms:passes",
+        "//xla/codegen/emitters/ir:xla",
+        "//xla/codegen/emitters/transforms:passes",
+        "//xla/codegen/xtile/ir:xtile",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "//xla/tsl/framework/mlir:status_scoped_diagnostic_handler",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:GPUDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Pass",
+        "@llvm-project//mlir:SCFDialect",
+        "@llvm-project//mlir:TensorDialect",
+        "@stablehlo//:stablehlo_ops",
+    ],
+)
+
 # What the device tests below share: the device, the Fly IR context, and
 # loading a compiled kernel.
 cc_library(
@@ -197,5 +224,38 @@ xla_test(
         "@llvm-project//mlir:GPUDialect",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:SCFDialect",
+    ],
+)
+
+# XTile modules for a matrix product, lowered to Fly IR and run on the GPU.
+xla_test(
+    name = "xtile_to_fly_test",
+    size = "small",
+    srcs = ["xtile_to_fly_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    deps = [
+        ":fly_ir_compiler",
+        ":fly_ir_test_base",
+        ":xtile_to_fly",
+        "//xla/codegen/xtile/ir:xtile",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:kernel",
+        "//xla/stream_executor:kernel_args",
+        "//xla/stream_executor:launch_dim",
+        "//xla/stream_executor:stream",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest_main",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:GPUDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
     ],
 )
