@@ -1,0 +1,7 @@
+# HLO evaluation results (pre-optimization modules profiled with multihost_hlo_runner)
+# XLA build : rocm-jaxlib-v0.12.1  (ROCm/xla @ e0de07337534ccd22dfaa9bda5415f37982f4839)
+# GPU       : MI350X (gfx950), 1 GPU
+# Container : Ubuntu 24.04, hermetic ROCm 10.2.0, JAX/jaxlib 0.12.1
+# Runner    : --hlo_argument_mode=uninitialized --num_repeats=20 --profile_csv_statistic=median, HIP command buffers disabled (--xla_gpu_enable_command_buffer=)
+Datetime,module_155616.jit_slds_rbpf.before_optimizations.txt
+2026-12-11 09:43:43, 315.8ms
