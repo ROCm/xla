@@ -450,6 +450,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_operand_bytes_threshold_for_windowed_einsum(-1);
 
   opts.set_xla_gpu_default_to_alg_dot_bf16_bf16_f32(false);
+  opts.set_xla_gpu_rocm_round_default_tf32_dots(false);
   opts.set_xla_gpu_enable_libnvptxcompiler(
       stream_executor::IsLibNvPtxCompilerSupported());
   opts.set_xla_gpu_libnvjitlink_mode(DebugOptions::LIB_NV_JIT_LINK_MODE_AUTO);
@@ -2168,6 +2169,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_default_to_alg_dot_bf16_bf16_f32(),
         "Use the dot precision algorithm `ALG_DOT_BF16_BF16_F32 by default for "
         "f32 dots."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_rocm_round_default_tf32_dots",
+        bool_setter_for(
+            &DebugOptions::set_xla_gpu_rocm_round_default_tf32_dots),
+        debug_options->xla_gpu_rocm_round_default_tf32_dots(),
+        "On ROCm GPUs whose tf32 matrix instructions truncate their inputs "
+        "(MI300), round the operands of DEFAULT-precision f32 dots to tf32, as "
+        "for HIGH precision. Slower but more accurate."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_deterministic_ops",
                   bool_setter_for(&DebugOptions::set_xla_gpu_deterministic_ops),

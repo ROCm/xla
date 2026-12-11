@@ -1666,6 +1666,32 @@ cc_library(
     ] + if_static(["@tsl//tsl/platform:tensor_float_32_utils"]),
 )
 
+cc_library(
+    name = "promote_default_f32_dots",
+    srcs = ["promote_default_f32_dots.cc"],
+    hdrs = ["promote_default_f32_dots.h"],
+    deps = [
+        "//xla:xla_data_proto_cc",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/pass:hlo_pass",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)
+
+xla_cc_test(
+    name = "promote_default_f32_dots_test",
+    srcs = ["promote_default_f32_dots_test.cc"],
+    deps = [
+        ":promote_default_f32_dots",
+        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
 xla_test(
     name = "dot_operand_converter_test",
     srcs = ["dot_operand_converter_test.cc"],
@@ -2332,7 +2358,8 @@ xla_test(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
-    ],
+        "@tsl//tsl/platform:tensor_float_32_hdr_lib",
+    ] + if_static(["@tsl//tsl/platform:tensor_float_32_utils"]),
 )
 
 xla_test(

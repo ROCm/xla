@@ -733,6 +733,8 @@ absl::Status LowerXTileToTriton(
     mlir::triton::xla::StableHLOLowerToTritonPassOptions stablehlo_options;
     stablehlo_options.warp_specialization_allowed_ =
         block_level_parameters.is_warp_specialization_allowed;
+    stablehlo_options.mark_tf32_truncation_allowed_ =
+        device_info.gpu_compute_capability().IsRocm();
     pm.addPass(
         mlir::triton::xla::createStableHLOLowerToTritonPass(stablehlo_options));
     pm.addPass(xtile::createLegalizeI1StoragePass());

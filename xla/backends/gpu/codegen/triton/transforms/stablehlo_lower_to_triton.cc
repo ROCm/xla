@@ -923,7 +923,8 @@ LogicalResult RewriteDotGeneralToTritonDot(mlir::PatternRewriter& rewriter,
                                            stablehlo::DotGeneralOp op,
                                            mlir::Operation* add_op,
                                            Value accumulator,
-                                           bool warp_specialization_allowed) {
+                                           bool warp_specialization_allowed,
+                                           bool mark_tf32_truncation_allowed) {
   const Location op_loc = op->getLoc();
   if (!IsDotCanonical(op)) {
     return rewriter.notifyMatchFailure(op_loc, "Dot must be canonicalized.");
@@ -983,6 +984,16 @@ LogicalResult RewriteDotGeneralToTritonDot(mlir::PatternRewriter& rewriter,
                              triton_dot_op.status().message()));
   }
 
+  if (mark_tf32_truncation_allowed &&
+      ttir_input_precision == ttir::InputPrecision::TF32 &&
+      precision_spec.algorithm == ::xla::PrecisionConfig::ALG_UNSET &&
+      lhs_precision == stablehlo::Precision::DEFAULT &&
+      rhs_precision == stablehlo::Precision::DEFAULT) {
+    if (auto dot = triton_dot_op->getDefiningOp<ttir::DotOp>()) {
+      dot->setAttr(kTf32TruncationAllowedAttr, builder.getUnitAttr());
+    }
+  }
+
   if (warp_specialization_allowed) {
     if (auto for_op = op->getParentOfType<scf::ForOp>()) {
       for_op->setAttr("tt.warp_specialize", builder.getBoolAttr(true));
@@ -1021,9 +1032,11 @@ class CanonicalizeDotGeneral
 
 class LowerDotGeneral : public mlir::OpRewritePattern<stablehlo::DotGeneralOp> {
  public:
-  LowerDotGeneral(mlir::MLIRContext* context, bool warp_specialization_allowed)
+  LowerDotGeneral(mlir::MLIRContext* context, bool warp_specialization_allowed,
+                  bool mark_tf32_truncation_allowed)
       : OpRewritePattern(context),
-        warp_specialization_allowed_(warp_specialization_allowed) {}
+        warp_specialization_allowed_(warp_specialization_allowed),
+        mark_tf32_truncation_allowed_(mark_tf32_truncation_allowed) {}
 
  private:
   mlir::LogicalResult matchAndRewrite(
@@ -1036,13 +1049,15 @@ class LowerDotGeneral : public mlir::OpRewritePattern<stablehlo::DotGeneralOp> {
     }
 
     if (mlir::failed(RewriteDotGeneralToTritonDot(
-            rewriter, op, add_op, accumulator, warp_specialization_allowed_))) {
+            rewriter, op, add_op, accumulator, warp_specialization_allowed_,
+            mark_tf32_truncation_allowed_))) {
       return mlir::failure();
     }
     return mlir::success();
   }
 
   bool warp_specialization_allowed_;
+  bool mark_tf32_truncation_allowed_;
 };
 
 // Reverses `value` along dimension `dim` using a butterfly network
@@ -1232,7 +1247,8 @@ class StableHLOLowerToTritonPass
                    LowerAllToAll, LowerAllReduce, LowerReduceScatter>(
           mlir_context);
       patterns.add<CanonicalizeDotGeneral>(mlir_context);
-      patterns.add<LowerDotGeneral>(mlir_context, warp_specialization_allowed_);
+      patterns.add<LowerDotGeneral>(mlir_context, warp_specialization_allowed_,
+                                    mark_tf32_truncation_allowed_);
       if (mlir::failed(mlir::applyPatternsGreedily(getOperation(),
                                                    std::move(patterns)))) {
         return signalPassFailure();

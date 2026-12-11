@@ -116,6 +116,17 @@ class TritonTest : public HloInterpreterReferenceMixin<GpuPjRtCodegenTest> {
     return device_description().gpu_compute_capability();
   }
 
+  // Dot attributes for tests whose f32 results must match the reference
+  // closely. gfx942 runs DEFAULT-precision f32 dots on XF32 instructions,
+  // which truncate their inputs.
+  std::vector<std::string> F32DotPrecisions() {
+    if (!GpuComputeCapability().IsRocm()) {
+      return {""};
+    }
+    return {", operand_precision={highest,highest}",
+            ", operand_precision={high,high}"};
+  }
+
   // Returns the module, its fusion computation and associated block level
   // parameters from an HLO module text whose entry computation contains a
   // single GEMM fusion.
@@ -285,7 +296,9 @@ CHECK: tt.dot {{.*}} : tensor<16x32xf32> * tensor<32x64xf32> -> tensor<16x64xf32
 TEST_F(TritonTest, CodegenDynamicSliceUsedByAllConcatenateOperands) {
   // The dynamic slice is emitted in both branches of the concatenate, but its
   // offset must be computed where it dominates both of them.
-  constexpr absl::string_view kHloText = R"(
+  for (const std::string& precision : F32DotPrecisions()) {
+    SCOPED_TRACE(precision);
+    const std::string hlo_text = absl::Substitute(R"(
 HloModule t
 
 triton_gemm {
@@ -297,7 +310,7 @@ triton_gemm {
     dynamic_slice_sizes={32,64}
   rhs = f32[32,128] concatenate(ds, ds), dimensions={1}
   ROOT dot = f32[16,128] dot(lhs, rhs),
-    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}$0
 }
 
 ENTRY e {
@@ -310,12 +323,14 @@ ENTRY e {
     triton_gemm_config: {"block_m":16,"block_n":64,"block_k":32,
                          "num_stages":1,"num_warps":2,
                          "num_ctas":1}}}
-})";
-  ASSERT_OK_AND_ASSIGN(ModuleAndNestedFusionMetadata module_and_metadata,
-                       GetModuleAndNestedFusionMetadata(kHloText));
-  EXPECT_TRUE(
-      RunAndCompareNoHloPasses(module_and_metadata.module->ToString(),
-                               ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
+})",
+                                                  precision);
+    ASSERT_OK_AND_ASSIGN(ModuleAndNestedFusionMetadata module_and_metadata,
+                         GetModuleAndNestedFusionMetadata(hlo_text));
+    EXPECT_TRUE(
+        RunAndCompareNoHloPasses(module_and_metadata.module->ToString(),
+                                 ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
+  }
 }
 
 TEST_F(TritonGemmTest, DoNotUseTensorCoresWithHighestPrecision) {
@@ -1156,11 +1171,12 @@ ENTRY e {
                                ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
 }
 
-TEST_F(TritonGemmTest, DynamicSliceOfNonMajormostDimIsFusedAndCorrect) {
+// `precision` is appended to the dot's attributes.
+std::string DynamicSliceOfNonMajormostDimHlo(absl::string_view precision) {
   // The select is used to prevent the dynamic-slice from being simplified to
   // a slice. Both the majormost and a non-majormost dimension use a dynamic
   // offset.
-  constexpr absl::string_view kHloText = R"(
+  return absl::Substitute(R"(
 HloModule m
 
 ENTRY e {
@@ -1176,17 +1192,43 @@ ENTRY e {
                   dynamic_slice_sizes={1,32,64}
   reshape = f32[32,64] reshape(dynamic_slice)
   ROOT dot = f32[32,32] dot(dot_lhs, reshape),
-             lhs_contracting_dims={1}, rhs_contracting_dims={1}
-})";
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       GetOptimizedModule(kHloText));
-  // The dynamic slice is fused: its full input is an operand of the fusion.
-  EXPECT_THAT(
-      module->entry_computation()->root_instruction(),
-      GmockMatch(
-          m::Fusion(m::Parameter(), m::Parameter(), m::Fusion(), m::Parameter())
-              .WithFusionKind(HloInstruction::FusionKind::kCustom)));
-  EXPECT_TRUE(RunAndCompare(kHloText, ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
+             lhs_contracting_dims={1}, rhs_contracting_dims={1}$0
+})",
+                          precision);
+}
+
+TEST_F(TritonGemmTest, DynamicSliceOfNonMajormostDimIsFusedAndCorrect) {
+  for (const std::string& precision : F32DotPrecisions()) {
+    SCOPED_TRACE(precision);
+    const std::string hlo_text = DynamicSliceOfNonMajormostDimHlo(precision);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                         GetOptimizedModule(hlo_text));
+    // The dynamic slice is fused: its full input is an operand of the fusion.
+    EXPECT_THAT(
+        module->entry_computation()->root_instruction(),
+        GmockMatch(m::Fusion(m::Parameter(), m::Parameter(), m::Fusion(),
+                             m::Parameter())
+                       .WithFusionKind(HloInstruction::FusionKind::kCustom)));
+    EXPECT_TRUE(
+        RunAndCompare(hlo_text, ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
+  }
+}
+
+class TritonGemmRoundDefaultTf32Test : public TritonGemmTest {
+ public:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options = TritonGemmTest::GetDebugOptionsForTest();
+    debug_options.set_xla_gpu_rocm_round_default_tf32_dots(true);
+    return debug_options;
+  }
+};
+
+TEST_F(TritonGemmRoundDefaultTf32Test, DefaultPrecisionF32DotIsRounded) {
+  if (!GpuComputeCapability().IsRocm()) {
+    GTEST_SKIP() << "The flag only affects ROCm.";
+  }
+  EXPECT_TRUE(RunAndCompare(DynamicSliceOfNonMajormostDimHlo(""),
+                            ErrorSpec{/*aabs=*/1e-4, /*arel=*/1e-6}));
 }
 
 // TODO(b/393299275): this should just be a fusion test and does not need to be

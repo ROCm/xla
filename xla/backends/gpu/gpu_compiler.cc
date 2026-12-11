@@ -146,6 +146,7 @@ limitations under the License.
 #include "xla/backends/gpu/hlo/transforms/matmul_ptable_stats_collection.h"
 #include "xla/backends/gpu/hlo/transforms/move_copy_to_users.h"
 #include "xla/backends/gpu/hlo/transforms/pdl_launch_annotation.h"
+#include "xla/backends/gpu/hlo/transforms/promote_default_f32_dots.h"
 #include "xla/backends/gpu/hlo/transforms/ragged_all_to_all_canonicalizer.h"
 #include "xla/backends/gpu/hlo/transforms/ragged_all_to_all_decomposer.h"
 #include "xla/backends/gpu/hlo/transforms/ragged_all_to_all_multi_host_decomposer.h"
@@ -837,6 +838,10 @@ absl::Status RunOptimizationPasses(
   pipeline.AddPass<TopkSpecializer>(gpu_target_config.device_description);
   pipeline.AddPass<TopkDecomposer>();
 
+  if (gpu_version.IsRocm() &&
+      debug_options.xla_gpu_rocm_round_default_tf32_dots()) {
+    pipeline.AddPass<PromoteDefaultF32Dots>();
+  }
   pipeline.AddPass<DotOperandConverter>(gpu_version);
 
   HloPredicate upcaster_filter = [&](const HloInstruction* instr) {

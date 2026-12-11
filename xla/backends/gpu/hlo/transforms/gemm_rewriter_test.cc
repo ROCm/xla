@@ -46,6 +46,7 @@ limitations under the License.
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/platform/tensor_float_32_utils.h"
 
 namespace xla {
 namespace gpu {
@@ -54,7 +55,26 @@ namespace {
 
 namespace m = ::xla::match;
 
-using GemmRewriteTest = HloInterpreterReferenceMixin<GemmRewriteTestBase>;
+// gfx942 runs DEFAULT-precision f32 GEMMs on XF32 instructions, which
+// truncate their inputs and miss these tests' tolerances.
+template <typename Base>
+class IeeeF32OnRocm : public Base {
+ protected:
+  IeeeF32OnRocm() : tf32_enabled_(tsl::tensor_float_32_execution_enabled()) {
+    if (this->IsRocm()) {
+      tsl::enable_tensor_float_32_execution(false);
+    }
+  }
+  ~IeeeF32OnRocm() override {
+    tsl::enable_tensor_float_32_execution(tf32_enabled_);
+  }
+
+ private:
+  bool tf32_enabled_;
+};
+
+using GemmRewriteTest =
+    IeeeF32OnRocm<HloInterpreterReferenceMixin<GemmRewriteTestBase>>;
 
 TEST_F(GemmRewriteTest, CheckCustomCallTarget) {
   if (SkipGpuBlasLtTest()) {
@@ -390,12 +410,12 @@ TEST_F(GemmRewriteTest, DotWithoutBias) {
       expected);
 }
 
-using ParameterizedGemmRewriteTest =
-    HloInterpreterReferenceMixin<ParameterizedGemmRewriteTestBase>;
+using ParameterizedGemmRewriteTest = IeeeF32OnRocm<
+    HloInterpreterReferenceMixin<ParameterizedGemmRewriteTestBase>>;
 
 // A test fixture class for tests which are specific to cublasLt
 class CublasLtGemmRewriteTest
-    : public HloInterpreterReferenceMixin<GemmRewriteTestBase> {
+    : public IeeeF32OnRocm<HloInterpreterReferenceMixin<GemmRewriteTestBase>> {
  public:
   DebugOptions GetDebugOptionsForTest() const override {
     DebugOptions debug_options = GemmRewriteTestBase::GetDebugOptionsForTest();

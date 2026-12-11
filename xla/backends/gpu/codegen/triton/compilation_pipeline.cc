@@ -45,6 +45,7 @@ void CreateTritonXlaPipeline(
   mlir::triton::xla::StableHLOLowerToTritonPassOptions stablehlo_raw_options;
   stablehlo_raw_options.warp_specialization_allowed_ =
       warp_specialization_allowed;
+  stablehlo_raw_options.mark_tf32_truncation_allowed_ = gpu_cc.IsRocm();
   pm->addPass(mlir::triton::xla::createStableHLOLowerToTritonPass(
       stablehlo_raw_options));
   pm->addPass(mlir::triton::xla::createTritonXLAFoldReshapeAroundForLoopPass());

@@ -45,6 +45,15 @@ namespace mt = ::mlir::triton;
 // @triton//:third_party/amd/backend/compiler.py
 static void MakeTTIR(mlir::OpPassManager* pm,
                      const stream_executor::RocmComputeCapability& rocm_cc) {
+  // gfx942 lowers tf32 dots to xf32 MFMAs, which truncate their f32 inputs.
+  // Round them unless the dot allows truncation (DEFAULT precision). Other
+  // targets either have no xf32 MFMA or compute tf32 dots in full f32.
+  if (rocm_cc.gfx9_mi300()) {
+    mlir::triton::xla::RoundF32ToTF32ForTf32DotRewritePassOptions options;
+    options.use_inline_ptx_ = false;
+    pm->addPass(
+        mlir::triton::xla::createRoundF32ToTF32ForTf32DotRewritePass(options));
+  }
   pm->addPass(mlir::createInlinerPass());
   if (!rocm_cc.has_tdm_support()) {
     pm->addPass(mt::createTritonRewriteTensorDescriptorToPointer());

@@ -2157,7 +2157,12 @@ message DebugOptions {
   }
   optional TempBufferMode xla_gpu_experimental_temp_buffer_mode = 593;
 
-  // Next id: 595
+  // On ROCm GPUs whose fast f32 matrix instructions truncate their inputs
+  // (MI300), DEFAULT-precision f32 dots use them as they are. When set, such
+  // dots round their operands to tf32 instead, as HIGH-precision dots do.
+  optional bool xla_gpu_rocm_round_default_tf32_dots = 595;
+
+  // Next id: 596
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

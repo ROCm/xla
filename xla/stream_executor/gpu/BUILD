@@ -600,6 +600,9 @@ xla_cc_test(
         ":gpu_blas_lt_proto_cc",
         "//xla:xla_data_proto_cc",
         "//xla/stream_executor:blas",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor/cuda:cuda_compute_capability",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
         "//xla/tsl/lib/core:status_test_util",
         "//xla/tsl/platform:statusor",
         "//xla/tsl/platform:test",
@@ -608,6 +611,7 @@ xla_cc_test(
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest_main",
         "@com_google_protobuf//:protobuf",
+        "@tsl//tsl/platform:tensor_float_32_hdr_lib",
     ],
 )
 

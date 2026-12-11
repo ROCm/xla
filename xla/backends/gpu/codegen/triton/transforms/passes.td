@@ -111,7 +111,16 @@ def RoundF32ToTF32ForTf32DotRewritePass
     This is required because mma instruction does not have explicit rounding and
     by default does truncation. As a result, the dot with tf32 algorithm has too
     small precision. It is even less than for the dot with BF16 arguments.
+    Dots marked with `tf32_truncation_allowed` are left as they are.
   }];
+  let dependentDialects = [
+    "::mlir::arith::ArithDialect",
+    "triton::TritonDialect"
+  ];
+  let options = [
+    Option<"use_inline_ptx_", "use_inline_ptx", "bool", "true",
+           "Round with PTX cvt.rna.tf32.f32, else with portable integer ops.">,
+  ];
 }
 
 def TritonXLALowerGetTidPass
@@ -213,6 +222,9 @@ def StableHLOLowerToTritonPass
     Option<"warp_specialization_allowed_", "warp_specialization_allowed",
            "bool", "",
            "Whether to allow warp specializations.">,
+    Option<"mark_tf32_truncation_allowed_", "mark-tf32-truncation-allowed",
+           "bool", "false",
+           "Mark tf32 dots whose operands may be truncated instead of rounded.">,
   ];
 }
 

@@ -23,10 +23,14 @@ limitations under the License.
 #include "absl/strings/str_cat.h"
 #include "google/protobuf/descriptor.h"
 #include "xla/stream_executor/blas.h"
+#include "xla/stream_executor/cuda/cuda_compute_capability.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/gpu_blas_lt.pb.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/tsl/lib/core/status_test_util.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
+#include "tsl/platform/tensor_float_32_utils.h"
 #include "xla/xla_data.pb.h"
 
 namespace stream_executor::gpu {
@@ -309,5 +313,37 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<xla::RaggedDotModeProto>& info) {
       return ToString(info.param);
     });
+
+TEST(GetBlasComputationTypeTest, Mi300UsesXf32OnlyForDefaultPrecision) {
+  ASSERT_TRUE(tsl::tensor_float_32_execution_enabled());
+  GpuComputeCapability mi300(RocmComputeCapability("gfx942"));
+  auto compute_type = [&](xla::PrecisionConfig::Algorithm algorithm,
+                          int64_t precision) {
+    return GetBlasComputationType(algorithm, xla::F32, xla::F32, precision,
+                                  mi300);
+  };
+  EXPECT_THAT(compute_type(xla::PrecisionConfig::ALG_UNSET,
+                           xla::PrecisionConfig::DEFAULT),
+              absl_testing::IsOkAndHolds(blas::ComputationType::kTF32AsF32));
+  EXPECT_THAT(compute_type(xla::PrecisionConfig::ALG_UNSET,
+                           xla::PrecisionConfig::HIGH),
+              absl_testing::IsOkAndHolds(blas::ComputationType::kF32));
+  EXPECT_THAT(compute_type(xla::PrecisionConfig::ALG_DOT_TF32_TF32_F32,
+                           xla::PrecisionConfig::DEFAULT),
+              absl_testing::IsOkAndHolds(blas::ComputationType::kF32));
+}
+
+TEST(GetBlasComputationTypeTest, CudaUsesTf32UpToHighPrecision) {
+  ASSERT_TRUE(tsl::tensor_float_32_execution_enabled());
+  GpuComputeCapability ampere(CudaComputeCapability::Ampere());
+  EXPECT_THAT(
+      GetBlasComputationType(xla::PrecisionConfig::ALG_UNSET, xla::F32,
+                             xla::F32, xla::PrecisionConfig::HIGH, ampere),
+      absl_testing::IsOkAndHolds(blas::ComputationType::kTF32AsF32));
+  EXPECT_THAT(GetBlasComputationType(xla::PrecisionConfig::ALG_DOT_TF32_TF32_F32,
+                                     xla::F32, xla::F32,
+                                     xla::PrecisionConfig::DEFAULT, ampere),
+              absl_testing::IsOkAndHolds(blas::ComputationType::kTF32AsF32));
+}
 
 }  // namespace stream_executor::gpu

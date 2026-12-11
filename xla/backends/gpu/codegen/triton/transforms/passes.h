@@ -31,6 +31,10 @@ namespace mlir::triton::xla {
 #define GEN_PASS_DECL
 #include "xla/backends/gpu/codegen/triton/transforms/passes.h.inc"
 
+// Unit attribute on a tf32 `tt.dot` whose f32 operands may be truncated to
+// tf32 instead of rounded: DEFAULT precision without an explicit algorithm.
+inline constexpr char kTf32TruncationAllowedAttr[] = "tf32_truncation_allowed";
+
 // Returns true if the `op` contains an operation in it's regions that satisfies
 // the `fn`.
 bool ContainsOp(mlir::Operation* op,
