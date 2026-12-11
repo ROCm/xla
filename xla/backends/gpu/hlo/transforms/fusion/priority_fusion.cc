@@ -1761,6 +1761,7 @@ HloInstruction::FusionKind PriorityFusion::ChooseKind(
     case HloFusionAnalysis::EmitterFusionKind::kSort:
     case HloFusionAnalysis::EmitterFusionKind::kTensorIr:
     case HloFusionAnalysis::EmitterFusionKind::kThreadBlockSpecialized:
+    case HloFusionAnalysis::EmitterFusionKind::kFlyDsl:
       return HloInstruction::FusionKind::kCustom;
     case HloFusionAnalysis::EmitterFusionKind::kConcatenate:
     case HloFusionAnalysis::EmitterFusionKind::kReduction:

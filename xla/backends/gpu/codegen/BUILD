@@ -275,6 +275,7 @@ cc_library(
         "//xla/backends/gpu/codegen/emitters:reduction",
         "//xla/backends/gpu/codegen/emitters:scatter",
         "//xla/backends/gpu/codegen/emitters:transpose",
+        "//xla/backends/gpu/codegen/flydsl:fusion",
         "//xla/backends/gpu/codegen/tensor_ir:fusion",
         "//xla/backends/gpu/codegen/triton:fusion",
         "//xla/backends/gpu/hlo/analysis:hlo_fusion_analysis",

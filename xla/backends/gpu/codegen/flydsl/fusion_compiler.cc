@@ -1,0 +1,199 @@
+/* Copyright 2026 The OpenXLA Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+==============================================================================*/
+
+#include "xla/backends/gpu/codegen/flydsl/fusion_compiler.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "absl/status/status.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/raw_ostream.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "xla/backends/gpu/codegen/flydsl/compilation_pipeline.h"
+#include "xla/backends/gpu/codegen/flydsl/fly_ir_compiler.h"
+#include "xla/backends/gpu/codegen/flydsl/xtile_to_fly.h"
+#include "xla/backends/gpu/core/launch_dimensions.h"
+#include "xla/codegen/emitters/ir/xla_dialect.h"
+#include "xla/codegen/tiling/tiled_hlo.h"
+#include "xla/codegen/tiling/tiling_space.h"
+#include "xla/codegen/xtile/block_level_parameters.h"
+#include "xla/codegen/xtile/codegen/emitter_helpers.h"
+#include "xla/codegen/xtile/codegen/fusion_emitter.h"
+#include "xla/codegen/xtile/ir/xtile_dialect.h"
+#include "xla/codegen/xtile/tiling_from_block_parameters.h"
+#include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/hlo/ir/hlo_module.h"
+#include "xla/hlo/utils/hlo_traversal.h"
+#include "xla/service/dump.h"
+#include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/launch_dim.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
+#include "xla/tools/hlo_decomposer.h"
+#include "xla/xla.pb.h"
+
+namespace xla::gpu {
+namespace {
+
+// Makes `context` able to hold an XTile module and what it is lowered to.
+void LoadDialects(mlir::MLIRContext& context) {
+  // The XTile emitter builds its ops from C++, which needs their dialects
+  // loaded and not only registered. The XTile dialect loads the dialects that
+  // it is written with (arith, scf, stablehlo, tensor, ...) along with itself.
+  context.loadDialect<xtile::XTileDialect, XlaDialect>();
+  // The passes load the dialects of Fly IR themselves, from this registry.
+  mlir::DialectRegistry registry;
+  RegisterFlyDslDialects(registry);
+  RegisterXTileDialects(registry);
+  context.appendDialectRegistry(registry);
+}
+
+// Tiles `fusion` and emits it as an XTile function named `fn_name`. These are
+// the steps that the Triton emitter takes to get its XTile module, without the
+// checks that are about what Triton can compile.
+absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> EmitXTile(
+    absl::string_view fn_name, const HloFusionInstruction& fusion,
+    const stream_executor::DeviceDescription& device_info,
+    const xtile::BlockLevelParameters& block_level_parameters,
+    mlir::MLIRContext& context) {
+  std::unique_ptr<HloFusionAdaptor> fusion_adaptor =
+      HloFusionAdaptor::ForInstruction(&fusion);
+  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<TilingSpace> tiling_space,
+                        TilingSpace::Create(*fusion_adaptor, &context));
+  const bool enable_same_shape_multi_output_fusion =
+      fusion.GetModule()
+          ->config()
+          .debug_options()
+          .xla_gpu_experimental_enable_same_shape_multi_output_fusion();
+  ABSL_ASSIGN_OR_RETURN(llvm::SmallVector<int64_t> tile_sizes,
+                        xtile::GetTilingSpaceConcreteSizes(
+                            *tiling_space, block_level_parameters,
+                            enable_same_shape_multi_output_fusion));
+  // The XTile emitter works with tile sizes that are powers of two.
+  ABSL_RETURN_IF_ERROR(
+      tiling_space->AssignTileSizes(xtile::GetPaddedTileSizes(tile_sizes)));
+  ABSL_ASSIGN_OR_RETURN(
+      TiledHloComputation tiled_computation,
+      TiledHloComputation::Tile(*fusion_adaptor, std::move(tiling_space)));
+  tiled_computation.Simplify();
+  tiled_computation.SortInstructionsPostOrder();
+  return xtile::EmitXTileModule(
+      fn_name, fusion, tiled_computation, context,
+      /*collective_spec=*/xtile::CollectiveEntrySpec(),
+      std::make_optional(device_info.gpu_compute_capability()),
+      block_level_parameters.num_tiles_per_pid);
+}
+
+std::string ToString(mlir::ModuleOp module) {
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  module.print(os);
+  return text;
+}
+
+// Says which fusion a failure is about, and keeps its code: callers tell a
+// fusion that FlyDSL cannot compile (Unimplemented) from a bug.
+absl::Status WithFusion(const absl::Status& status,
+                        const HloFusionInstruction& fusion) {
+  return absl::Status(status.code(),
+                      absl::StrCat("FlyDSL cannot compile the fusion ",
+                                   fusion.name(), ": ", status.message()));
+}
+
+}  // namespace
+
+absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
+    mlir::MLIRContext& context,
+    const stream_executor::DeviceDescription& device_info,
+    const HloFusionInstruction& fusion, absl::string_view kernel_name,
+    const xtile::BlockLevelParameters& block_level_parameters) {
+  const stream_executor::RocmComputeCapability* rocm_cc =
+      device_info.gpu_compute_capability().rocm_compute_capability();
+  if (rocm_cc == nullptr) {
+    return WithFusion(absl::InvalidArgumentError(
+                          "FlyDSL generates kernels for AMD GPUs only"),
+                      fusion);
+  }
+
+  const HloModule& hlo_module = *fusion.GetModule();
+  const bool should_dump =
+      DumpingEnabledForHloModule(hlo_module) &&
+      DumpingEnabledForEmitter("flydsl-fusion",
+                               hlo_module.config().debug_options());
+  auto dump = [&](absl::string_view suffix, absl::string_view contents) {
+    if (should_dump) {
+      DumpToFileInDirOrStdout(
+          hlo_module, "", absl::StrCat(fusion.name(), ".", suffix), contents);
+    }
+  };
+
+  LoadDialects(context);
+  absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> xtile_module = EmitXTile(
+      kernel_name, fusion, device_info, block_level_parameters, context);
+  if (!xtile_module.ok()) {
+    return WithFusion(xtile_module.status(), fusion);
+  }
+  // `OwningOpRef` so that the module is destroyed when we leave this function;
+  // `context` outlives it.
+  mlir::OwningOpRef<mlir::ModuleOp> module = std::move(*xtile_module);
+  if (should_dump) {
+    dump("hlo", ExtractInstructionIntoNewModule(fusion)->ToString());
+    dump("xtile.mlir", ToString(*module));
+  }
+
+  absl::StatusOr<FlyKernelLaunch> launch = LowerXTileToFly(*module, *rocm_cc);
+  if (!launch.ok()) {
+    return WithFusion(launch.status(), fusion);
+  }
+  if (should_dump) {
+    dump("fly.mlir", ToString(*module));
+  }
+
+  absl::StatusOr<FlyDslBinary> binary = CompileFlyIr(*module, *rocm_cc);
+  if (!binary.ok()) {
+    return WithFusion(binary.status(), fusion);
+  }
+  if (binary->kernel_names.size() != 1 ||
+      binary->kernel_names.front() != launch->kernel_name ||
+      launch->kernel_name != kernel_name) {
+    return WithFusion(
+        absl::InternalError(absl::StrCat(
+            "expected the code object to hold the one kernel ", kernel_name,
+            ", but the lowering named its kernel ", launch->kernel_name,
+            " and the code object holds ", binary->kernel_names.size())),
+        fusion);
+  }
+
+  FlyDslKernel kernel;
+  kernel.name = std::move(launch->kernel_name);
+  kernel.launch_dimensions =
+      LaunchDimensions(stream_executor::BlockDim(launch->num_blocks),
+                       stream_executor::ThreadDim(launch->threads_per_block));
+  kernel.num_arguments = launch->num_buffers;
+  kernel.binary = std::move(binary->hsaco);
+  return kernel;
+}
+
+}  // namespace xla::gpu

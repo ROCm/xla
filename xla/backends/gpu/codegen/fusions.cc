@@ -28,6 +28,7 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/emitters/reduction.h"
 #include "xla/backends/gpu/codegen/emitters/scatter.h"
 #include "xla/backends/gpu/codegen/emitters/transpose.h"
+#include "xla/backends/gpu/codegen/flydsl/fusion.h"
 #include "xla/backends/gpu/codegen/fusion_emitter.h"
 #include "xla/backends/gpu/codegen/sort.h"
 #include "xla/backends/gpu/codegen/tensor_ir/fusion.h"
@@ -112,6 +113,8 @@ std::unique_ptr<FusionInterface> GetFusionEmitter(
       return std::make_unique<TensorIrFusion>();
     case HloFusionAnalysis::EmitterFusionKind::kThreadBlockSpecialized:
       return std::make_unique<ThreadBlockSpecializedFusion>(analysis);
+    case HloFusionAnalysis::EmitterFusionKind::kFlyDsl:
+      return std::make_unique<FlyDslFusion>();
   }
 }
 

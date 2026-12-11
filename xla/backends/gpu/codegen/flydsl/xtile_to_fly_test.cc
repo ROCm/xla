@@ -265,6 +265,7 @@ TEST_P(XTileToFlyMatmulTest, MatchesHostMatmulOnDevice) {
   ASSERT_OK_AND_ASSIGN(FlyKernelLaunch launch,
                        LowerXTileToFly(*module, rocm_cc_));
   EXPECT_EQ(launch.kernel_name, "triton_fn");
+  ASSERT_EQ(launch.num_buffers, 3);
   EXPECT_EQ(launch.num_blocks, matmul.blocks);
   EXPECT_EQ(launch.threads_per_block, 256);
 
@@ -272,7 +273,7 @@ TEST_P(XTileToFlyMatmulTest, MatchesHostMatmulOnDevice) {
   EXPECT_THAT(binary.kernel_names, ElementsAre(launch.kernel_name));
   ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<se::Kernel> kernel,
-      LoadKernel(std::move(binary), launch.kernel_name, /*arity=*/3));
+      LoadKernel(std::move(binary), launch.kernel_name, launch.num_buffers));
 
   // Small integers, so that the result is exact in f32. They differ along
   // every dimension, so that a swapped index or a tile in the wrong place

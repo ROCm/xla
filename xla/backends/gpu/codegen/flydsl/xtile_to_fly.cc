@@ -98,6 +98,7 @@ absl::StatusOr<FlyKernelLaunch> LowerXTileToFly(
 
   FlyKernelLaunch launch;
   launch.kernel_name = kernel.getName().str();
+  launch.num_buffers = kernel.getNumArguments();
   launch.threads_per_block = (*block_size)[0];
   launch.num_blocks = (*grid_size)[0];
   return launch;

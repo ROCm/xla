@@ -30,6 +30,9 @@ namespace xla::gpu {
 // How to launch a kernel that LowerXTileToFly() produced.
 struct FlyKernelLaunch {
   std::string kernel_name;
+  // The kernel takes one pointer per buffer of the XTile function, in the same
+  // order.
+  int64_t num_buffers = 0;
   // One block computes one tile of the output.
   int64_t num_blocks = 0;
   int64_t threads_per_block = 0;

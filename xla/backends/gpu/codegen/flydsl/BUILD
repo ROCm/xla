@@ -13,6 +13,7 @@
 # limitations under the License.
 # ==============================================================================
 
+load("@local_config_rocm//rocm:build_defs.bzl", "if_rocm_is_configured")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//xla/tests:build_defs.bzl", "AMD_GPU_DEFAULT_BACKENDS", "xla_test")
 
@@ -30,7 +31,98 @@ package_group(
 )
 
 # FlyDSL generates kernels for AMD GPUs only, so everything here is built for
-# ROCm only.
+# ROCm only, except the fusion emitter and the stub it links without ROCm.
+
+# The emitter of kFlyDslFusionKind fusions. The GPU compiler links it on every
+# platform, so it holds no FlyDSL or ROCm code itself.
+cc_library(
+    name = "fusion",
+    srcs = ["fusion.cc"],
+    hdrs = ["fusion.h"],
+    visibility = [
+        "//xla/backends/gpu/codegen:__subpackages__",
+        "//xla/service/gpu:__subpackages__",
+    ],
+    deps = [
+        "//xla:future",
+        "//xla/backends/gpu/codegen:fusion_emitter",
+        "//xla/backends/gpu/codegen:kernel_compiler",
+        "//xla/backends/gpu/codegen/kernels:custom_kernel",
+        "//xla/backends/gpu/codegen/kernels:ptx_custom_kernel",
+        "//xla/backends/gpu/runtime:custom_kernel_thunk",
+        "//xla/backends/gpu/runtime:gpu_constants",
+        "//xla/backends/gpu/runtime:thunk",
+        "//xla/backends/gpu/thunk_emitter:kernel_reuse_cache",
+        "//xla/backends/gpu/thunk_emitter:thunk_emitter_context",
+        "//xla/codegen/emitters:kernel_arguments",
+        "//xla/codegen/xtile:block_level_parameters",
+        "//xla/hlo/ir:hlo",
+        "//xla/service/gpu:backend_configs_cc",
+        "//xla/service/gpu:ir_emission_utils",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@tsl//tsl/platform:protobuf",
+    ] + if_rocm_is_configured(
+        [":fusion_compiler"],
+        [":fusion_compiler_stub"],
+    ),
+)
+
+# From an HLO fusion to a compiled kernel.
+cc_library(
+    name = "fusion_compiler",
+    srcs = ["fusion_compiler.cc"],
+    hdrs = ["fusion_compiler.h"],
+    tags = ["rocm-only"],
+    deps = [
+        ":compilation_pipeline",
+        ":fly_ir_compiler",
+        ":xtile_to_fly",
+        "//xla:xla_proto_cc",
+        "//xla/backends/gpu/core:launch_dimensions",
+        "//xla/codegen/emitters/ir:xla",
+        "//xla/codegen/tiling:tiled_hlo",
+        "//xla/codegen/tiling:tiling_space",
+        "//xla/codegen/xtile:block_level_parameters",
+        "//xla/codegen/xtile:tiling_from_block_parameters",
+        "//xla/codegen/xtile/codegen:emitter_helpers",
+        "//xla/codegen/xtile/codegen:fusion_emitter",
+        "//xla/codegen/xtile/ir:xtile",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/utils:hlo_traversal",
+        "//xla/service:dump",
+        "//xla/stream_executor:device_description",
+        "//xla/stream_executor:launch_dim",
+        "//xla/stream_executor/rocm:rocm_compute_capability",
+        "//xla/tools:hlo_decomposer_lib",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+    ],
+)
+
+# What `fusion` links instead of `fusion_compiler` in builds without ROCm.
+cc_library(
+    name = "fusion_compiler_stub",
+    srcs = ["fusion_compiler_stub.cc"],
+    hdrs = ["fusion_compiler.h"],
+    deps = [
+        "//xla/backends/gpu/core:launch_dimensions",
+        "//xla/codegen/xtile:block_level_parameters",
+        "//xla/hlo/ir:hlo",
+        "//xla/stream_executor:device_description",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@llvm-project//mlir:IR",
+    ],
+)
 
 cc_library(
     name = "compilation_pipeline",
@@ -224,6 +316,48 @@ xla_test(
         "@llvm-project//mlir:GPUDialect",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:SCFDialect",
+    ],
+)
+
+# HLO fusions of the FlyDSL kind, compiled by the GPU compiler and run on the
+# GPU.
+xla_test(
+    name = "fusion_test",
+    size = "small",
+    srcs = ["fusion_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    deps = [
+        "//xla:array2d",
+        "//xla:error_spec",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:shape_util",
+        "//xla:xla_proto_cc",
+        "//xla/backends/gpu/core:launch_dimensions",
+        "//xla/backends/gpu/runtime:custom_kernel_thunk",
+        "//xla/backends/gpu/runtime:gpu_executable",
+        "//xla/backends/gpu/runtime:thunk",
+        "//xla/backends/gpu/runtime:thunk_proto_cc",
+        "//xla/backends/gpu/tests:gpu_pjrt_codegen_test",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/service:dump",
+        "//xla/service:executable",
+        "//xla/tests:hlo_interpreter_reference_mixin",
+        "//xla/tests:xla_internal_test_main",  # fixdeps: keep
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/base",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest",
+        "@tsl//tsl/platform:path",
     ],
 )
 

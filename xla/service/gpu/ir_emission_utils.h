@@ -194,6 +194,11 @@ inline constexpr absl::string_view kCuDnnFusionKind = "__cudnn$fusion";
 // FusionBackendConfig.kind equal to this string.
 inline constexpr absl::string_view kTensorIrFusionKind = "__tensorir";
 
+// Fusions that FlyDSL generates the kernel for have FusionBackendConfig.kind
+// equal to this string. XLA tiles them and emits them as XTile like a
+// kTritonFusionKind fusion; FlyDSL compiles that. AMD GPUs only.
+inline constexpr absl::string_view kFlyDslFusionKind = "__flydsl";
+
 // Horizontal fusions that are emitted as a single thread-block-specialized
 // kernel have FusionBackendConfig.kind equal to this string.
 inline constexpr absl::string_view kThreadBlockSpecializedFusionKind =

@@ -61,6 +61,7 @@ class HloFusionAnalysis {
     kSort,
     kTensorIr,
     kThreadBlockSpecialized,
+    kFlyDsl,
   };
 
   // Precomputed information about inputs (arguments) and outputs (roots) of the

@@ -191,6 +191,10 @@ HloFusionAnalysis::EmitterFusionKind GetEmitterFusionKind(
     return HloFusionAnalysis::EmitterFusionKind::kTensorIr;
   }
 
+  if (fusion_backend_config.kind() == kFlyDslFusionKind) {
+    return HloFusionAnalysis::EmitterFusionKind::kFlyDsl;
+  }
+
   if (fusion_backend_config.kind() == kThreadBlockSpecializedFusionKind ||
       fusion_backend_config.kind() == kPhasedBlockClusterFusionKind) {
     return HloFusionAnalysis::EmitterFusionKind::kThreadBlockSpecialized;
