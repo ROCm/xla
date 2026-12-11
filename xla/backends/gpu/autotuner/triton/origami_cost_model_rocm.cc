@@ -109,6 +109,13 @@ constexpr absl::Duration kKnobPenalty = absl::Nanoseconds(kKnobPenaltyNs);
 // searching them, so configs are ordered by how far they are from that pin:
 // the pin itself first, then the nearest misses. group_size is excluded --
 // tritonBLAS picks it per problem rather than fixing it.
+//
+// Two alternatives measured worse on llama3 and were reverted: dropping the
+// num_warps term (top20 oracle regret 1.23% -> 1.85%) and predicting both
+// knobs from the tile, num_stages ~ 128/block_k and num_warps from the
+// output-tile area (-> 1.98%). Both matched the population of winning knobs
+// better yet lost per dot, and under mixin the default list already covers
+// the s1/w2 region, so the pin's value there is being complementary to it.
 int KnobDistance(const TritonGemmConfig& c) {
   return (c.num_stages != 2) + (c.num_warps != 8) + (c.waves_per_eu != 0) +
          (c.num_ctas > 1) + c.is_tma_allowed + c.is_warp_specialization_allowed;
@@ -467,6 +474,7 @@ class OrigamiDotCostModel::Impl {
     // the emitter is most sensitive to: on llama3 the measured best differs
     // from the pinned num_stages on 34 of 43 dots. The first pass takes a
     // num_stages the key has not seen, the second fills whatever is left.
+    // (Giving the third slot to a different num_warps instead measured worse.)
     absl::flat_hash_map<OrigamiKey, std::vector<int>> stages_per_key;
     std::vector<RunnableConfig> runnable;
     std::vector<bool> taken(modellable.size(), false);
