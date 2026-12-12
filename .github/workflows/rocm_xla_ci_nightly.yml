@@ -54,7 +54,8 @@ jobs:
       # jobs can read it as "the nightly pipeline is enabled for this event".
       enabled: "true"
       docker-image: ${{ steps.out.outputs.docker-image }}
-      matrix-modes: ${{ steps.matrix.outputs.modes }}
+      # One entry per job, not per leg: see the expansion in the matrix step.
+      matrix-modes: ${{ steps.matrix.outputs.job-modes }}
     steps:
       - id: out
         shell: bash
@@ -88,60 +89,103 @@ jobs:
         shell: bash
         env:
           # The legs are named outright rather than after the version they
-          # run, because two of them share one: therock_release_bb is the
-          # therock_release distribution exercised on the BuildBarn RBE pool
-          # instead of the default one. "nightly" and "prerelease" are likewise
-          # the two in-development streams of a single ROCm release, tested as
-          # separate legs because they are separate builds.
+          # run, because two of them share one: therock_release is the one leg
+          # still on EngFlow, and therock_release_bb is that same distribution
+          # on BuildBarn, where every other leg runs. "nightly" and
+          # "prerelease" are likewise the two in-development streams of a
+          # single ROCm release, tested as separate legs because they are
+          # separate builds.
           #
           # A leg whose version is not published drops out: the in-development
           # streams routinely have nothing yet. Versions must be quoted, or YAML
           # reads them as numbers. Any key besides name, version and channel is
-          # copied onto the row as-is; an optional extra_bazel_args is appended
-          # to every Test XLA step of that leg.
+          # copied onto the row as-is; an optional extra_bazel_args is
+          # appended to every Test XLA step of that leg.
+          #
+          #   sgpu_runner  runner for the single-GPU and deviceless steps.
+          #   mgpu_runner  runner for the multi-GPU step. Equal to sgpu_runner
+          #                unless that leg's multi-GPU tests run on the runner
+          #                itself and so need four local GPUs.
+          #   rbe_config   which RBE backend builds and runs the tests.
+          #   mgpu_pool    the backend's four-GPU pool, where it has one.
+          #   mgpu_args    how the multi-GPU step runs: remote on BuildBarn,
+          #                pinned to the runner and serialized on EngFlow.
+          #
+          # A leg whose two runners differ cannot be one job, because runs-on
+          # is evaluated once per job -- the expansion below turns it into two.
           MATRIX: |
             - name: therock_lts_release_7.14.1
               version: "7.14.1"
               channel: released
-              is_single_gpu: true
-              run_on_bb_rbe: false
+              sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              rbe_config: rocm_rbe_dev
+              mgpu_pool: linux_x64_multigpu_4
+              mgpu_args: --jobs=30
               # 7.14 HIP graph segment scheduling can drop the completion
               # signal of a leaf empty node and hang the stream (fixed later
               # by ROCm/rocm-systems#10752, not backported; ROCm/xla#1670).
               extra_bazel_args: --test_env=DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0
+            # The one leg on EngFlow, which has no four-GPU pool - `default` is
+            # the stand-in commit 53859d6b47 added for the missing one - so its
+            # multi-GPU tests run on a four-GPU runner instead.
             - name: therock_release
               version: "10.2"
               channel: released
-              is_single_gpu: false
-              run_on_bb_rbe: false
+              sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-4
+              rbe_config: rocm_rbe
+              mgpu_pool: default
+              mgpu_args: --test_strategy=exclusive --strategy=TestRunner=local
             - name: therock_release_bb
               version: "10.2"
               channel: released
-              is_single_gpu: true
-              run_on_bb_rbe: true
+              sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              rbe_config: rocm_rbe_dev
+              mgpu_pool: linux_x64_multigpu_4
+              mgpu_args: --jobs=30
             - name: therock_next_rc
               version: "10.3"
               channel: prerelease
-              is_single_gpu: true
-              run_on_bb_rbe: false
+              sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              rbe_config: rocm_rbe_dev
+              mgpu_pool: linux_x64_multigpu_4
+              mgpu_args: --jobs=30
             - name: therock_nightly
               version: "10.4"
               channel: nightly
-              is_single_gpu: true
-              run_on_bb_rbe: false
+              sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              rbe_config: rocm_rbe_dev
+              mgpu_pool: linux_x64_multigpu_4
+              mgpu_args: --jobs=30
         run: |
           set -euo pipefail
           # yq ships on the GitHub-hosted Ubuntu images; the script itself
-          # stays stdlib-only and takes JSON.
-          printenv MATRIX | yq -o=json '.' - \
-            | python3 -I build_tools/rocm/compute_nightly_matrix.py --matrix -
+          # stays stdlib-only and takes JSON. It echoes the same `modes=<json>`
+          # line it writes to GITHUB_OUTPUT, which the expansion reads.
+          modes="$(printenv MATRIX | yq -o=json '.' - \
+            | python3 -I build_tools/rocm/compute_nightly_matrix.py --matrix -)"
+          # Legs -> jobs. A leg whose two runners agree is one job running
+          # every step; one whose runners differ becomes two, each carrying
+          # the runner its half needs. `group` is what the steps read to know
+          # which half they are in, and keeps the two BEP artifacts apart.
+          echo "job-modes=$(jq -c '[ .[] |
+                 if .sgpu_runner == .mgpu_runner
+                 then . + {runner: .sgpu_runner, group: "all"}
+                 else (. + {runner: .sgpu_runner, group: "sgpu"}),
+                      (. + {runner: .mgpu_runner, group: "mgpu"})
+                 end ]' <<<"${modes#modes=}")" >> "$GITHUB_OUTPUT"
 
   execute-xla-ut-nightly:
     needs: rocm-config
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
-    # Single-GPU modes run on the -1 pool; the rest need the 4-GPU -4 pool.
-    runs-on: ${{ matrix.mode.is_single_gpu && 'amd-do-linux-xla-gpu-gfx950-dpx-1' || 'amd-do-linux-xla-gpu-gfx950-dpx-4' }}
+    # Set by the expansion in rocm-config: a leg that needs two runners has
+    # already become two jobs by this point, each with the one it needs.
+    runs-on: ${{ matrix.mode.runner }}
     env:
       # The three --config flags are listed in the order they must be
       # applied: later --config entries win on single-valued flags they
@@ -149,11 +193,11 @@ jobs:
       # last for its dynamic local/remote scheduler to actually take effect.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
-        --config=${{ matrix.mode.run_on_bb_rbe && 'rocm_rbe_dev' || 'rocm_rbe' }}
+        --config=${{ matrix.mode.rbe_config }}
         --config=rocm_rbe_dynamic
         --local_test_jobs=1
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
-        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=default
+        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=${{ matrix.mode.mgpu_pool }}
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
         --repo_env=TF_ROCM_RBE_DOCKER_IMAGE=${{ needs.rocm-config.outputs.docker-image }}
         --bes_keywords=xla
@@ -172,9 +216,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Built entirely in rocm-config's "Compute execute-xla-ut-nightly
-        # matrix" step, which is where a stack is added, removed or moved to
-        # another ROCm release.
+        # One entry per job, expanded from the legs in rocm-config's "Compute
+        # execute-xla-ut-nightly matrix" step, which is where a stack is added,
+        # removed or moved to another ROCm release.
         mode: ${{ fromJSON(needs.rocm-config.outputs.matrix-modes) }}
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
@@ -209,6 +253,7 @@ jobs:
           fi
 
       - name: Test XLA [${{ matrix.mode.name }}] [single_gpu]
+        if: matrix.mode.group != 'mgpu'
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             --config=ci_single_gpu \
@@ -221,24 +266,24 @@ jobs:
             -- \
             //xla/...
 
+      # mgpu_args is where the leg's backend decides how these run: remote on
+      # the four-GPU pool mgpu_pool names, or pinned to the runner's own GPUs.
       - name: Test XLA [${{ matrix.mode.name }}] [multi_gpu]
-        # Multi-GPU needs a 4-GPU runner; skip it on single-GPU modes.
-        if: always() && !cancelled() && !matrix.mode.is_single_gpu
+        if: always() && !cancelled() && matrix.mode.group != 'sgpu'
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             --config=ci_multi_gpu \
             ${COMMON_ARGS} \
             ${ROCM_DISTRO_ARGS} \
             --local_test_jobs=1 \
-            --test_strategy=exclusive \
             --bes_keywords=multi_gpu \
             --build_event_json_file=xla_${{ matrix.mode.name }}_multi_gpu_build_events.json \
-            --strategy=TestRunner=local \
+            ${{ matrix.mode.mgpu_args }} \
             -- \
             //xla/...
 
       - name: Test XLA [${{ matrix.mode.name }}] [rocm_cpu]
-        if: always() && !cancelled()
+        if: always() && !cancelled() && matrix.mode.group != 'mgpu'
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             --config=ci_rocm_cpu \
@@ -256,7 +301,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
-          name: xla-bep-${{ matrix.mode.name }}
+          name: xla-bep-${{ matrix.mode.name }}-${{ matrix.mode.group }}
           path: xla_${{ matrix.mode.name }}_*_build_events.json
           if-no-files-found: warn
 
