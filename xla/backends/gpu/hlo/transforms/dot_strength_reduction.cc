@@ -18,6 +18,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -28,7 +29,6 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
-#include "tsl/platform/tensor_float_32_utils.h"
 #include "xla/backends/gpu/codegen/triton/support.h"
 #include "xla/backends/gpu/hlo/transforms/one_hot_gather_utils.h"
 #include "xla/comparison_util.h"
@@ -36,6 +36,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/hlo/transforms/dot_dimension_normalizer.h"
 #include "xla/literal.h"
 #include "xla/literal_util.h"
 #include "xla/service/gpu/matmul_utils.h"
@@ -46,6 +47,7 @@ limitations under the License.
 #include "xla/stream_executor/device_description.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/platform/tensor_float_32_utils.h"
 
 namespace xla {
 namespace gpu {
@@ -742,6 +744,33 @@ bool DotStrengthReduction::InstructionMatchesPattern(
   // it can be handled by the fusion pipeline.
   if (!EnsureTritonSupportsComputeCapability(compute_capability_).ok()) {
     return true;
+  }
+  // GemmFusion only sees dots after DotDimensionNormalizer has collapsed their
+  // contracting dimensions into one, so judge that form when the collapse is a
+  // reshape. A transpose would copy the operand, which strength reduction
+  // avoids.
+  if (dnums.lhs_contracting_dimensions_size() > 1) {
+    absl::StatusOr<std::optional<std::array<DotOperandDims, 2>>> collapsed =
+        CollapseContractingDimensionsWithoutTranspose(dot);
+    CHECK_OK(collapsed.status());
+    if (!collapsed->has_value()) {
+      return true;
+    }
+    const auto& [lhs_dims, rhs_dims] = **collapsed;
+    absl::StatusOr<DotDimensionNumbers> collapsed_dnums =
+        DotOperandDims::CreateDotDimensionNumbers(lhs_dims, rhs_dims);
+    CHECK_OK(collapsed_dnums.status());
+    absl::StatusOr<Shape> collapsed_shape = DotOperandDims::ComputeOutputShape(
+        dot->shape().element_type(), lhs_dims, rhs_dims);
+    CHECK_OK(collapsed_shape.status());
+    std::unique_ptr<HloInstruction> collapsed_lhs =
+        HloInstruction::CreateParameter(0, lhs_dims.shape(), "lhs");
+    std::unique_ptr<HloInstruction> collapsed_rhs =
+        HloInstruction::CreateParameter(1, rhs_dims.shape(), "rhs");
+    std::unique_ptr<HloInstruction> collapsed_dot = HloInstruction::CreateDot(
+        *collapsed_shape, collapsed_lhs.get(), collapsed_rhs.get(),
+        *collapsed_dnums, dot->precision_config());
+    return !IsTritonSupportedInstruction(*collapsed_dot, compute_capability_);
   }
   return !IsTritonSupportedInstruction(*dot, compute_capability_);
 }

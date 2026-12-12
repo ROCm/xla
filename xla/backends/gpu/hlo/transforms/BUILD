@@ -1740,6 +1740,7 @@ cc_library(
         "//xla:xla_data_proto_cc",
         "//xla/backends/gpu/codegen/triton:support",
         "//xla/hlo/ir:hlo",
+        "//xla/hlo/transforms:dot_dimension_normalizer",
         "//xla/hlo/transforms/expanders:op_expander_pass",
         "//xla/service:matmul_indexing_utils",
         "//xla/service/gpu:matmul_utils",

@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "xla/hlo/transforms/dot_dimension_normalizer.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -41,14 +42,23 @@ namespace xla {
 
 namespace {
 
-absl::Status NormalizeCategory(DotOperandDims* dims, ShapeTracker* tracker,
-                               DotOperandDims::Category category) {
+// Collapses the `category` dimensions of `dims` into one. Returns the
+// permutation the operand needs first to make them consecutive, if any.
+absl::StatusOr<std::optional<std::vector<int64_t>>> PermuteAndCollapse(
+    DotOperandDims* dims, DotOperandDims::Category category) {
   std::optional<std::vector<int64_t>> permutation =
       dims->PermuteToConsecutive(category);
+  ABSL_RETURN_IF_ERROR(dims->CollapseCategory(category, false));
+  return permutation;
+}
+
+absl::Status NormalizeCategory(DotOperandDims* dims, ShapeTracker* tracker,
+                               DotOperandDims::Category category) {
+  ABSL_ASSIGN_OR_RETURN(std::optional<std::vector<int64_t>> permutation,
+                        PermuteAndCollapse(dims, category));
   if (permutation.has_value()) {
     ABSL_RETURN_IF_ERROR(tracker->AppendTranspose(*permutation));
   }
-  ABSL_RETURN_IF_ERROR(dims->CollapseCategory(category, false));
   ABSL_RETURN_IF_ERROR(tracker->AppendReshape(dims->shape().dimensions()));
   return absl::OkStatus();
 }
@@ -172,6 +182,21 @@ class NormalizerVisitor : public DfsHloRewriteVisitor {
 };
 
 }  // namespace
+
+absl::StatusOr<std::optional<std::array<DotOperandDims, 2>>>
+CollapseContractingDimensionsWithoutTranspose(const HloInstruction* dot) {
+  ABSL_ASSIGN_OR_RETURN(auto dims, DotOperandDims::FromDot(dot));
+  SortContractingDimensionPairs(&dims[0], &dims[1]);
+  for (DotOperandDims& operand_dims : dims) {
+    ABSL_ASSIGN_OR_RETURN(
+        std::optional<std::vector<int64_t>> permutation,
+        PermuteAndCollapse(&operand_dims, DotOperandDims::kContracting));
+    if (permutation.has_value()) {
+      return std::nullopt;
+    }
+  }
+  return dims;
+}
 
 absl::StatusOr<bool> DotDimensionNormalizer::RunImpl(
     HloModule* module,
