@@ -241,9 +241,9 @@ jobs:
       # need the rocmless toolchain - start it here as a long-lived sidecar
       # reached via `docker exec ${{ inputs.container_name }} <command>`.
       # The workspace is bind-mounted at the identical path, so files a
-      # skill creates/reads directly on the host (BUILD files, gdb scripts,
-      # bazel-testlogs output) are visible inside the container with no
-      # extra copying.
+      # skill creates/reads directly on the host (BUILD files, scratch
+      # wrapper scripts, bazel-testlogs output) are visible inside the
+      # container with no extra copying.
       - name: Start rocmless container
         if: steps.already_handled.outputs.skip != 'true'
         run: |
