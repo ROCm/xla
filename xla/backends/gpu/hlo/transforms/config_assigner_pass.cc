@@ -535,6 +535,10 @@ std::vector<autotuner::Backend> GetEnabledBackendTypes(
     disabled_autotune_backends.push_back(autotuner::Backend::TENSOR_IR);
   }
 
+  if (!debug_options.xla_gpu_experimental_enable_flydsl()) {
+    disabled_autotune_backends.push_back(autotuner::Backend::FLYDSL);
+  }
+
   if (!EnsureTritonSupportsComputeCapability(gpu_version).ok()) {
     disabled_autotune_backends.push_back(
         autotuner::Backend::BLOCK_LEVEL_EMITTER);

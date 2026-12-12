@@ -345,6 +345,20 @@ message TensorIrFusionConfig {
   int64 reduction_tile_size = 2;
 }
 
+// How a kernel that FlyDSL generates tiles a matrix product C[M,N] = A * B
+// over K. The autotuner picks one of these for a GEMM fusion and turns the
+// fusion into one of kind "__flydsl", which stores the tiling in its
+// block_level_fusion_config: M and N as the output tile, K as the sequential
+// tile size.
+message FlyDslGemmConfig {
+  // One block of threads computes a tile_m x tile_n tile of C.
+  int64 tile_m = 1;
+  int64 tile_n = 2;
+
+  // How much of K the block multiplies per iteration of its loop.
+  int64 tile_k = 3;
+}
+
 // Backed config for norm executed by cuDNN.
 message CudnnNormBackendConfig {
   // Epsilon parameter.

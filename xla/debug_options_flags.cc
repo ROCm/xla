@@ -622,6 +622,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_enable_persistent_symmetric_memory(false);
   opts.set_xla_gpu_experimental_enable_raft_for_stable_topk(true);
   opts.set_xla_gpu_experimental_enable_tensor_ir(false);
+  opts.set_xla_gpu_experimental_enable_flydsl(false);
   opts.set_xla_gpu_experimental_enable_reduction_dimension_tiling(true);
   opts.set_xla_gpu_experimental_multi_phase_fusion(true);
   opts.set_xla_gpu_enable_nontemporal_hints(false);
@@ -4076,6 +4077,12 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "If true, the GPU autotuner may assign fusions to the experimental "
         "TensorIR (CUDA Tile) emitter. Requires sm_90+ and CUDA 13.3+ "
         "(tileiras)."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_enable_flydsl",
+        bool_setter_for(&DebugOptions::set_xla_gpu_experimental_enable_flydsl),
+        debug_options->xla_gpu_experimental_enable_flydsl(),
+        "If true, the GPU autotuner may assign GEMM fusions to kernels that "
+        "the experimental FlyDSL emitter generates. AMD GPUs only."));
     flag_list->push_back(tsl::Flag("xla_gpu_experimental_enable_triton_scan",
                                    noop_flag_setter<bool>, true,
                                    "Deprecated, do not use."));

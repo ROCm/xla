@@ -35,4 +35,13 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
       "The FlyDSL fusion compiler is only available in ROCm builds.");
 }
 
+absl::Status CanLowerFlyDslFusion(
+    mlir::MLIRContext& context,
+    const stream_executor::DeviceDescription& device_info,
+    const HloFusionInstruction& fusion,
+    const xtile::BlockLevelParameters& block_level_parameters) {
+  return absl::UnimplementedError(
+      "The FlyDSL fusion compiler is only available in ROCm builds.");
+}
+
 }  // namespace xla::gpu

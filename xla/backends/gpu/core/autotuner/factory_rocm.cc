@@ -29,6 +29,7 @@ limitations under the License.
 #include "xla/backends/gpu/core/autotuner/block_level_emitter.h"
 #include "xla/backends/gpu/core/autotuner/factory.h"
 #include "xla/backends/gpu/core/autotuner/fission_backend.h"
+#include "xla/backends/gpu/core/autotuner/flydsl.h"
 #include "xla/backends/gpu/core/autotuner/hipblaslt.h"
 #include "xla/backends/gpu/core/autotuner/miopen.h"
 #include "xla/backends/gpu/core/autotuner/native_emitter.h"
@@ -105,6 +106,11 @@ std::vector<std::unique_ptr<CodegenBackend>> GetCodegenBackendsForROCm(
   backends.push_back(std::make_unique<BlockLevelEmitterBackend>(
       debug_options, compiler, shape_size_fn, target_config, thread_pool,
       mlir_context_pool));
+  // Last, because without autotuning a fusion gets the first config that
+  // compiles, in the order of this list. FlyDSL is experimental and must not
+  // take a fusion from Triton unless it was measured to be faster.
+  backends.push_back(std::make_unique<FlyDslBackend>(
+      debug_options, compiler, target_config, mlir_context_pool));
 
   if (!backend_allowlist.empty()) {
     std::erase_if(backends,

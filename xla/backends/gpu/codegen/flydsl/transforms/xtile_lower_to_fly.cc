@@ -101,22 +101,27 @@ struct MmaRule {
 
 // The rule for f32 products, and so far the only one: MFMA 16x16x4, two along
 // M and two along N. Returns nullopt for a chip that the rule was not written
-// for.
+// for. The type of the instruction is not set: it needs a context, see
+// GetF32Mfma().
 std::optional<MmaRule> ChooseF32MmaRule(
-    mlir::MLIRContext* context, const se::RocmComputeCapability& rocm_cc) {
+    const se::RocmComputeCapability& rocm_cc) {
   if (!rocm_cc.gfx9_mi300_series()) {
     return std::nullopt;
   }
-  mlir::Type f32 = mlir::Float32Type::get(context);
   MmaRule rule;
   rule.m = 16;
   rule.n = 16;
   rule.k = 4;
   rule.repeat_m = 2;
   rule.repeat_n = 2;
-  rule.instruction = mlir::fly_rocdl::MmaOpCDNA3_MFMAType::get(
-      context, rule.m, rule.n, rule.k, f32, f32, f32);
   return rule;
+}
+
+// The type of the f32 matrix instruction of `rule`.
+mlir::Type GetF32Mfma(mlir::MLIRContext* context, const MmaRule& rule) {
+  mlir::Type f32 = mlir::Float32Type::get(context);
+  return mlir::fly_rocdl::MmaOpCDNA3_MFMAType::get(context, rule.m, rule.n,
+                                                   rule.k, f32, f32, f32);
 }
 
 // The parts of an XTile function that computes one tile of a matrix product:
@@ -367,7 +372,7 @@ mlir::LogicalResult MatchDot(GemmRecipe& r,
                                 "those of a matrix product";
   }
 
-  std::optional<MmaRule> mma = ChooseF32MmaRule(dot.getContext(), rocm_cc);
+  std::optional<MmaRule> mma = ChooseF32MmaRule(rocm_cc);
   if (!mma.has_value()) {
     return dot.emitOpError()
            << "has no matrix instruction to use: the FlyDSL lowering has no "
@@ -384,6 +389,7 @@ mlir::LogicalResult MatchDot(GemmRecipe& r,
            << mma->tile_n() << " at a time and the tiles must be a multiple "
            << "of that";
   }
+  mma->instruction = GetF32Mfma(dot.getContext(), *mma);
   r.mma = *mma;
   return mlir::success();
 }
@@ -815,5 +821,14 @@ class XTileLowerToFlyPass
 };
 
 }  // namespace
+
+std::optional<FlyGemmTileUnit> GetF32GemmTileUnit(
+    const se::RocmComputeCapability& rocm_cc) {
+  std::optional<MmaRule> rule = ChooseF32MmaRule(rocm_cc);
+  if (!rule.has_value()) {
+    return std::nullopt;
+  }
+  return FlyGemmTileUnit{rule->tile_m(), rule->tile_n(), rule->k};
+}
 
 }  // namespace xla::gpu

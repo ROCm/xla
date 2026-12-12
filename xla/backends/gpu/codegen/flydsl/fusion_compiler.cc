@@ -122,13 +122,23 @@ absl::Status WithFusion(const absl::Status& status,
                                    fusion.name(), ": ", status.message()));
 }
 
-}  // namespace
+// The Fly IR kernel of a fusion and how to launch it.
+struct FlyIr {
+  // `OwningOpRef` so that the module is destroyed with this struct; the
+  // context it lives in has to outlive it.
+  mlir::OwningOpRef<mlir::ModuleOp> module;
+  FlyKernelLaunch launch;
+};
 
-absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
+// The first two steps of CompileFlyDslFusion(): emits `fusion` as XTile and
+// lowers that to Fly IR. With `dump_stages`, writes what each step produced
+// where the HLO module of the fusion dumps to.
+absl::StatusOr<FlyIr> EmitFlyIr(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion, absl::string_view kernel_name,
-    const xtile::BlockLevelParameters& block_level_parameters) {
+    const xtile::BlockLevelParameters& block_level_parameters,
+    bool dump_stages) {
   const stream_executor::RocmComputeCapability* rocm_cc =
       device_info.gpu_compute_capability().rocm_compute_capability();
   if (rocm_cc == nullptr) {
@@ -137,15 +147,11 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
                       fusion);
   }
 
-  const HloModule& hlo_module = *fusion.GetModule();
-  const bool should_dump =
-      DumpingEnabledForHloModule(hlo_module) &&
-      DumpingEnabledForEmitter("flydsl-fusion",
-                               hlo_module.config().debug_options());
   auto dump = [&](absl::string_view suffix, absl::string_view contents) {
-    if (should_dump) {
-      DumpToFileInDirOrStdout(
-          hlo_module, "", absl::StrCat(fusion.name(), ".", suffix), contents);
+    if (dump_stages) {
+      DumpToFileInDirOrStdout(*fusion.GetModule(), "",
+                              absl::StrCat(fusion.name(), ".", suffix),
+                              contents);
     }
   };
 
@@ -155,45 +161,78 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
   if (!xtile_module.ok()) {
     return WithFusion(xtile_module.status(), fusion);
   }
-  // `OwningOpRef` so that the module is destroyed when we leave this function;
-  // `context` outlives it.
-  mlir::OwningOpRef<mlir::ModuleOp> module = std::move(*xtile_module);
-  if (should_dump) {
+  FlyIr fly_ir;
+  fly_ir.module = std::move(*xtile_module);
+  if (dump_stages) {
     dump("hlo", ExtractInstructionIntoNewModule(fusion)->ToString());
-    dump("xtile.mlir", ToString(*module));
+    dump("xtile.mlir", ToString(*fly_ir.module));
   }
 
-  absl::StatusOr<FlyKernelLaunch> launch = LowerXTileToFly(*module, *rocm_cc);
+  absl::StatusOr<FlyKernelLaunch> launch =
+      LowerXTileToFly(*fly_ir.module, *rocm_cc);
   if (!launch.ok()) {
     return WithFusion(launch.status(), fusion);
   }
-  if (should_dump) {
-    dump("fly.mlir", ToString(*module));
+  fly_ir.launch = std::move(*launch);
+  if (dump_stages) {
+    dump("fly.mlir", ToString(*fly_ir.module));
   }
+  return fly_ir;
+}
 
-  absl::StatusOr<FlyDslBinary> binary = CompileFlyIr(*module, *rocm_cc);
+}  // namespace
+
+absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
+    mlir::MLIRContext& context,
+    const stream_executor::DeviceDescription& device_info,
+    const HloFusionInstruction& fusion, absl::string_view kernel_name,
+    const xtile::BlockLevelParameters& block_level_parameters) {
+  const HloModule& hlo_module = *fusion.GetModule();
+  const bool should_dump =
+      DumpingEnabledForHloModule(hlo_module) &&
+      DumpingEnabledForEmitter("flydsl-fusion",
+                               hlo_module.config().debug_options());
+  ABSL_ASSIGN_OR_RETURN(FlyIr fly_ir,
+                        EmitFlyIr(context, device_info, fusion, kernel_name,
+                                  block_level_parameters, should_dump));
+  FlyKernelLaunch& launch = fly_ir.launch;
+
+  // EmitFlyIr() checked that the device is an AMD GPU.
+  absl::StatusOr<FlyDslBinary> binary = CompileFlyIr(
+      *fly_ir.module,
+      *device_info.gpu_compute_capability().rocm_compute_capability());
   if (!binary.ok()) {
     return WithFusion(binary.status(), fusion);
   }
   if (binary->kernel_names.size() != 1 ||
-      binary->kernel_names.front() != launch->kernel_name ||
-      launch->kernel_name != kernel_name) {
+      binary->kernel_names.front() != launch.kernel_name ||
+      launch.kernel_name != kernel_name) {
     return WithFusion(
         absl::InternalError(absl::StrCat(
             "expected the code object to hold the one kernel ", kernel_name,
-            ", but the lowering named its kernel ", launch->kernel_name,
+            ", but the lowering named its kernel ", launch.kernel_name,
             " and the code object holds ", binary->kernel_names.size())),
         fusion);
   }
 
   FlyDslKernel kernel;
-  kernel.name = std::move(launch->kernel_name);
+  kernel.name = std::move(launch.kernel_name);
   kernel.launch_dimensions =
-      LaunchDimensions(stream_executor::BlockDim(launch->num_blocks),
-                       stream_executor::ThreadDim(launch->threads_per_block));
-  kernel.num_arguments = launch->num_buffers;
+      LaunchDimensions(stream_executor::BlockDim(launch.num_blocks),
+                       stream_executor::ThreadDim(launch.threads_per_block));
+  kernel.num_arguments = launch.num_buffers;
   kernel.binary = std::move(binary->hsaco);
   return kernel;
+}
+
+absl::Status CanLowerFlyDslFusion(
+    mlir::MLIRContext& context,
+    const stream_executor::DeviceDescription& device_info,
+    const HloFusionInstruction& fusion,
+    const xtile::BlockLevelParameters& block_level_parameters) {
+  return EmitFlyIr(context, device_info, fusion, /*kernel_name=*/"kernel",
+                   block_level_parameters, /*dump_stages=*/false)
+      .status();
 }
 
 }  // namespace xla::gpu

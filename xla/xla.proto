@@ -2164,7 +2164,12 @@ message DebugOptions {
   // buffers.
   optional bool xla_gpu_experimental_explicit_launch_ordering = 595;
 
-  // Next id: 596
+  // Lets the GPU autotuner consider kernels that FlyDSL generates as a codegen
+  // backend, so GEMM fusions may be assigned to it. AMD GPUs only. Off by
+  // default.
+  optional bool xla_gpu_experimental_enable_flydsl = 596;
+
+  // Next id: 597
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

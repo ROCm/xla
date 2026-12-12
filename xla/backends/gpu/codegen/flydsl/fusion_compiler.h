@@ -20,6 +20,7 @@ limitations under the License.
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "mlir/IR/MLIRContext.h"
@@ -60,6 +61,19 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion, absl::string_view kernel_name,
+    const xtile::BlockLevelParameters& block_level_parameters);
+
+// Tells whether CompileFlyDslFusion() can generate the kernel of `fusion`
+// with this tiling, without generating device code: it takes the steps up to
+// and including the lowering to Fly IR, which is where a fusion that is not
+// supported is refused. Returns the status that CompileFlyDslFusion() would
+// fail with, Unimplemented for a fusion that the lowering does not support.
+//
+// This is how the autotuner finds out which fusions it can offer to FlyDSL.
+absl::Status CanLowerFlyDslFusion(
+    mlir::MLIRContext& context,
+    const stream_executor::DeviceDescription& device_info,
+    const HloFusionInstruction& fusion,
     const xtile::BlockLevelParameters& block_level_parameters);
 
 }  // namespace xla::gpu
