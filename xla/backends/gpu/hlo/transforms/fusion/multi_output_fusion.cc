@@ -21,6 +21,7 @@ limitations under the License.
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -208,12 +209,40 @@ FusionDecision OperandReachableFromProducer(
   return FusionDecision::Allow();
 }
 
+// Returns the number of blocks that run one reduction group of the fusion if
+// its hero is a race-free column reduction, and nullopt otherwise.
+std::optional<int64_t> BlocksPerColumnReductionGroup(
+    const HloFusionAnalysis& analysis,
+    const se::DeviceDescription& device_info) {
+  const HloInstruction* hero = analysis.FindHeroReduction();
+  if (hero == nullptr) {
+    return std::nullopt;
+  }
+  const ReductionDimensions reduction_dimensions =
+      GetReductionKindAndContiguousComponents(*hero);
+  // TreeReductionRewriter has already split reductions that are not race
+  // free. This guard only keeps unsplit input, e.g. in tests, away from the
+  // emitter query.
+  if (reduction_dimensions.is_row_reduction ||
+      !ReductionIsRaceFree(reduction_dimensions, device_info)) {
+    return std::nullopt;
+  }
+  // Reduction groups run side by side in blockIdx.z (GroupDisjointReductions).
+  // A fused producer or sibling joins a single group, so only one z slice of
+  // the grid runs it.
+  const se::BlockDim grid =
+      GpuPerformanceModelBase::EstimateFusionLaunchDimensions(analysis)
+          .block_counts();
+  return grid.x * grid.y;
+}
+
 FusionDecision ProducerCandidateIsFusible(
     const HloInstruction& producer, const HloInstruction& consumer,
     const HloDfsReachability& reachability, FusionInfoCache* fusion_info_cache,
     const se::DeviceDescription& device_info,
     GpuPerformanceModel& gpu_performance_model,
-    GpuHloCostAnalysis* cost_analysis) {
+    GpuHloCostAnalysis* cost_analysis,
+    HloFusionAnalysisCache* fusion_analysis_cache) {
   if (ContainsScan(producer, fusion_info_cache) ||
       ContainsScan(consumer, fusion_info_cache)) {
     return FusionDecision::Forbid(
@@ -239,6 +268,26 @@ FusionDecision ProducerCandidateIsFusible(
     return FusionDecision::Forbid("will generate too large IR");
   }
 
+  // Each element of a dynamic-update-slice is emitted as a branch that loads
+  // from the operand (EmitDynamicUpdateSlice in
+  // xla/codegen/emitters/elemental_hlo_to_mlir.cc). A column reduction thread
+  // evaluates many rows in sequence, so these loads become a chain of dependent
+  // memory round trips that the cost model below does not see, and a grid with
+  // fewer blocks than cores cannot hide them. Row reductions give each thread a
+  // few elements of a contiguous row. The emitter is not queried here, so the
+  // opcode stands in for that lowering.
+  if (producer.opcode() == HloOpcode::kFusion &&
+      absl::c_any_of(producer.fused_instructions(),
+                     HloPredicateIsOp<HloOpcode::kDynamicUpdateSlice>)) {
+    std::optional<int64_t> num_blocks = BlocksPerColumnReductionGroup(
+        fusion_analysis_cache->Get(consumer), device_info);
+    if (num_blocks.has_value() && *num_blocks < device_info.core_count()) {
+      return FusionDecision::Forbid(
+          "dynamic-update-slice producer would serialize loads in a column "
+          "reduction");
+    }
+  }
+
   GpuPerformanceModel::RunTimes t =
       gpu_performance_model.EstimateRunTimesForMultiOutputFusion(
           &producer, &consumer, cost_analysis);
@@ -254,7 +303,8 @@ std::vector<HloInstruction*> GetProducerConsumerMultiOutputFusionCandidates(
     FusionInfoCache* fusion_info_cache,
     const se::DeviceDescription& device_info, const GpuAliasInfo* alias_info,
     GpuPerformanceModel& gpu_performance_model,
-    GpuHloCostAnalysis* cost_analysis) {
+    GpuHloCostAnalysis* cost_analysis,
+    HloFusionAnalysisCache* fusion_analysis_cache) {
   std::vector<HloInstruction*> fusion_candidates;
   const HloComputation* computation = producer->parent();
   const HloModule* module = computation->parent();
@@ -281,7 +331,7 @@ std::vector<HloInstruction*> GetProducerConsumerMultiOutputFusionCandidates(
 
     if (auto decision = ProducerCandidateIsFusible(
             *producer, *consumer, reachability, fusion_info_cache, device_info,
-            gpu_performance_model, cost_analysis)) {
+            gpu_performance_model, cost_analysis, fusion_analysis_cache)) {
       fusion_candidates.push_back(consumer);
     } else if (dump_fusion) {
       RegisterFusionState(
@@ -325,37 +375,22 @@ FusionDecision ColumnReductionDoesNotStarveSibling(
   if (fusion_analysis_cache->Get(*reduction).FindHeroReduction() == nullptr) {
     std::swap(reduction, other);
   }
-  const HloFusionAnalysis& reduction_analysis =
-      fusion_analysis_cache->Get(*reduction);
-  const HloInstruction* hero = reduction_analysis.FindHeroReduction();
-  if (hero == nullptr ||
-      fusion_analysis_cache->Get(*other).FindHeroReduction() != nullptr) {
+  if (fusion_analysis_cache->Get(*other).FindHeroReduction() != nullptr) {
     return FusionDecision::Allow();
   }
-  const ReductionDimensions reduction_dimensions =
-      GetReductionKindAndContiguousComponents(*hero);
-  // TreeReductionRewriter has already split reductions that are not race
-  // free. This guard only keeps unsplit input, e.g. in tests, away from the
-  // emitter query.
-  if (reduction_dimensions.is_row_reduction ||
-      !ReductionIsRaceFree(reduction_dimensions, device_info)) {
+  std::optional<int64_t> num_blocks = BlocksPerColumnReductionGroup(
+      fusion_analysis_cache->Get(*reduction), device_info);
+  if (!num_blocks.has_value()) {
     return FusionDecision::Allow();
   }
-  // The sibling joins a single reduction group, so only one blockIdx.z slice
-  // of the grid runs it.
-  const se::BlockDim reduction_grid =
-      GpuPerformanceModelBase::EstimateFusionLaunchDimensions(
-          reduction_analysis)
-          .block_counts();
-  const int64_t num_blocks = reduction_grid.x * reduction_grid.y;
   const int64_t other_num_blocks =
       GpuPerformanceModelBase::EstimateFusionLaunchDimensions(
           fusion_analysis_cache->Get(*other))
           .num_blocks();
-  if (num_blocks < device_info.core_count() &&
+  if (*num_blocks < device_info.core_count() &&
       other_num_blocks >= device_info.core_count()) {
     return FusionDecision::Forbid(absl::StrCat(
-        "column reduction ", reduction->name(), " runs on ", num_blocks,
+        "column reduction ", reduction->name(), " runs on ", *num_blocks,
         " blocks, too few for sibling ", other->name()));
   }
   return FusionDecision::Allow();
@@ -557,7 +592,7 @@ absl::StatusOr<bool> MultiOutputFusion::DoMultiOutputFusion() {
     // traversal, and hence, not get into the way of subsequent fusion attempts.
     const auto candidates = GetProducerConsumerMultiOutputFusionCandidates(
         producer, *reachability_, &fusion_info_cache, device_info_, alias_info_,
-        gpu_performance_model, &cost_analysis);
+        gpu_performance_model, &cost_analysis, &fusion_analysis_cache);
     auto* consumer_for_fusion = SelectPreferredFusionCandidate(candidates);
     if (consumer_for_fusion == nullptr) {
       continue;
