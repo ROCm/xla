@@ -91,6 +91,28 @@ bool ContainsTransposeWithSmallMostMinorDim(const HloFusionAdaptor& fusion,
   });
 }
 
+// Returns true if `fusion` contains a reduce that reduces the minor-most
+// non-degenerate dimension of its operand. Consecutive output elements of such
+// a reduce read non-contiguous input elements, so unrolling over the output
+// does not vectorize the reduce input loads. It only lowers the thread count.
+bool ContainsMinorDimensionReduce(const HloFusionAdaptor& fusion) {
+  return HloAnyOf(fusion, [](HloInstructionAdaptor node) {
+    if (node.opcode() != HloOpcode::kReduce) {
+      return false;
+    }
+    const Shape& shape = node.GetOperand(0).shape();
+    if (!shape.IsArray() || !shape.has_layout()) {
+      return false;
+    }
+    for (int64_t dim : shape.layout().minor_to_major()) {
+      if (shape.dimensions(dim) != 1) {
+        return absl::c_linear_search(node.instruction().dimensions(), dim);
+      }
+    }
+    return false;
+  });
+}
+
 bool HasAnyTiledTransposeRoot(const HloComputation& computation) {
   return absl::c_any_of(GetFusionRoots(computation),
                         [&](const HloInstruction* instr) {
@@ -1124,8 +1146,11 @@ int ComputeLoopFusionConfig(const HloFusionAnalysis& analysis,
       int64_t min_threads = kMinWarpsPerCore *
                             analysis.device_info().threads_per_warp() *
                             analysis.device_info().core_count();
+      // Unrolling only pays off if it vectorizes the reduce input loads, which
+      // is not possible if the minor-most dimension is reduced.
       if (max_reduce_input_elements >= n_threads_max && min_threads > 0 &&
-          num_elements >= min_threads) {
+          num_elements >= min_threads &&
+          !ContainsMinorDimensionReduce(analysis.fusion())) {
         int64_t max_unroll = std::min<int64_t>(
             MaxUnrollFactor(&analysis),
             absl::bit_floor(static_cast<uint64_t>(num_elements / min_threads)));
