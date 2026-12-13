@@ -452,7 +452,7 @@ ENTRY entry {
 TEST_F(
     DotStrengthReductionTest,
     MatrixVectorDotWithCollapsibleContractingDimsShouldNotBeStrengthReduced) {
-  const std::string& hlo_string = R"(
+  const std::string& hlo_string = R"hlo(
 HloModule m
 
 ENTRY entry {
@@ -460,7 +460,7 @@ ENTRY entry {
   p1 = bf16[32,128,4096] parameter(1)
   ROOT dot = bf16[4096] dot(p0, p1),
     lhs_contracting_dims={0,1}, rhs_contracting_dims={0,1}
-})";
+})hlo";
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
   DotStrengthReduction pass{
       se::GpuComputeCapability(se::RocmComputeCapability("gfx942"))};
@@ -470,7 +470,7 @@ ENTRY entry {
 
 TEST_F(DotStrengthReductionTest,
        SmallMatrixVectorDotWithCollapsibleContractingDimsIsStrengthReduced) {
-  const std::string& hlo_string = R"(
+  const std::string& hlo_string = R"hlo(
 HloModule m
 
 ENTRY entry {
@@ -478,13 +478,13 @@ ENTRY entry {
   p1 = bf16[8,128,4096] parameter(1)
   ROOT dot = bf16[4096] dot(p0, p1),
     lhs_contracting_dims={0,1}, rhs_contracting_dims={0,1}
-})";
+})hlo";
   ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
   DotStrengthReduction pass{
       se::GpuComputeCapability(se::RocmComputeCapability("gfx942"))};
   ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
   EXPECT_TRUE(changed);
-  CHECK_OK(module->Verify());
+  ASSERT_OK(module->Verify());
 
   const char* filecheck_pattern = R"(
 // CHECK: multiply
@@ -507,7 +507,7 @@ TEST_F(DotStrengthReductionTest,
   for (const Rhs& rhs :
        {Rhs{"bf16[32,4096,128]", "{0,2}"}, Rhs{"bf16[128,32,4096]", "{1,0}"}}) {
     const std::string hlo_string =
-        absl::Substitute(R"(
+        absl::Substitute(R"hlo(
 HloModule m
 
 ENTRY entry {
@@ -515,7 +515,7 @@ ENTRY entry {
   p1 = $0 parameter(1)
   ROOT dot = bf16[4096] dot(p0, p1),
     lhs_contracting_dims={0,1}, rhs_contracting_dims=$1
-})",
+})hlo",
                          rhs.shape, rhs.contracting_dims);
     SCOPED_TRACE(hlo_string);
     ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));

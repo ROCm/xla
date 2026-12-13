@@ -185,7 +185,8 @@ class NormalizerVisitor : public DfsHloRewriteVisitor {
 
 absl::StatusOr<std::optional<std::array<DotOperandDims, 2>>>
 CollapseContractingDimensionsWithoutTranspose(const HloInstruction* dot) {
-  ABSL_ASSIGN_OR_RETURN(auto dims, DotOperandDims::FromDot(dot));
+  ABSL_ASSIGN_OR_RETURN((std::array<DotOperandDims, 2> dims),
+                        DotOperandDims::FromDot(dot));
   SortContractingDimensionPairs(&dims[0], &dims[1]);
   for (DotOperandDims& operand_dims : dims) {
     ABSL_ASSIGN_OR_RETURN(
