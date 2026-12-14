@@ -67,11 +67,25 @@ class FakeHipDnn : public se::gpu::HipDnn {
   // If not OK, hipDNN "cannot be loaded": every call returns this.
   absl::Status unavailable;
 
-  // The graphs the passes asked plans for and compiled, in order.
+  // What MeasureCopy() reports for every size, in milliseconds, or why the
+  // device cannot be measured.
+  absl::StatusOr<double> copy_ms = 0.0;
+
+  // The graphs the passes asked plans for and compiled, in order, and the
+  // sizes of the copies they asked the time of.
   std::vector<se::gpu::HipDnnGraphSpec> probed;
   std::vector<se::gpu::HipDnnPlanRequest> probe_requests;
   std::vector<se::gpu::HipDnnGraphSpec> compiled;
   std::vector<se::gpu::HipDnnPlanRequest> compile_requests;
+  std::vector<int64_t> copies_measured;
+  // The measurement cache MeasureCopy() was last called with.
+  se::gpu::HipDnnMeasurementCache copy_cache;
+  // Whether the graphs have been measured before, as far as a request that
+  // only asks for what is remembered is concerned: then the planner answers
+  // it, otherwise nothing is remembered. Such requests are not in `probed`
+  // but here.
+  bool remembers = false;
+  std::vector<se::gpu::HipDnnGraphSpec> remembered_probes;
 
   absl::StatusOr<se::gpu::HipDnnInfo> Info() override {
     if (!unavailable.ok()) {
@@ -86,9 +100,27 @@ class FakeHipDnn : public se::gpu::HipDnn {
     if (!unavailable.ok()) {
       return unavailable;
     }
+    if (request.remembered_only) {
+      remembered_probes.push_back(spec);
+      if (!remembers) {
+        return absl::NotFoundError("The graph has not been measured.");
+      }
+      return planner_(spec, request);
+    }
     probed.push_back(spec);
     probe_requests.push_back(request);
     return planner_(spec, request);
+  }
+
+  absl::StatusOr<double> MeasureCopy(
+      int64_t byte_size, se::DeviceAddressAllocator*,
+      const se::gpu::HipDnnMeasurementCache& cache) override {
+    if (!unavailable.ok()) {
+      return unavailable;
+    }
+    copies_measured.push_back(byte_size);
+    copy_cache = cache;
+    return copy_ms;
   }
 
   absl::StatusOr<std::string> Compile(

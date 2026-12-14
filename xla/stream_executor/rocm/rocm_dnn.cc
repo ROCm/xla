@@ -488,6 +488,13 @@ absl::StatusOr<HipDnn*> MIOpenSupport::GetHipDnn() const {
   return hipdnn_.get();
 }
 
+void MIOpenSupport::NotifyStreamDestroyed(Stream* stream) {
+  absl::MutexLock lock(&hipdnn_mu_);
+  if (hipdnn_ != nullptr) {
+    hipdnn_->NotifyStreamDestroyed(stream);
+  }
+}
+
 absl::StatusOr<std::unique_ptr<dnn::DnnGraph>> MIOpenSupport::DeserializeGraph(
     Stream& stream, absl::string_view serialized_data,
     const std::optional<dnn::DnnGraphTargetDevice>& /*target_device*/) const {

@@ -490,8 +490,12 @@ absl::StatusOr<HipDnnGraphSpec> BackwardFmhaSpec(
 class HipDnnCustomCallVisitor : public DfsHloRewriteVisitor {
  public:
   HipDnnCustomCallVisitor(const absl::StatusOr<se::gpu::HipDnn*>& hipdnn,
-                          BinaryMap& compilation_results)
-      : hipdnn_(hipdnn), compilation_results_(compilation_results) {}
+                          BinaryMap& compilation_results, bool measure,
+                          const se::gpu::HipDnnMeasurementCache& cache)
+      : hipdnn_(hipdnn),
+        compilation_results_(compilation_results),
+        measure_(measure),
+        cache_(cache) {}
 
   absl::Status HandleCustomCall(HloInstruction* hlo) override {
     if (!IsCustomCallTofMHA(*hlo) && !IsCustomCallTofMHAF8(*hlo)) {
@@ -539,6 +543,8 @@ class HipDnnCustomCallVisitor : public DfsHloRewriteVisitor {
     se::gpu::HipDnnPlanRequest request;
     request.require_determinism =
         RequireDeterminism(custom_call.GetModule()->config());
+    request.measure = measure_;
+    request.cache = cache_;
     absl::StatusOr<std::string> serialized = (*hipdnn_)->Compile(spec, request);
     if (!absl::IsUnimplemented(serialized.status())) {
       return serialized;
@@ -550,8 +556,9 @@ class HipDnnCustomCallVisitor : public DfsHloRewriteVisitor {
           &message,
           " The module asks for deterministic operations "
           "(--xla_gpu_deterministic_ops or "
-          "--xla_gpu_exclude_nondeterministic_ops), and hipDNN's attention "
-          "engines do not guarantee bit-reproducible results.");
+          "--xla_gpu_exclude_nondeterministic_ops), and hipDNN has no "
+          "attention engine that guarantees bit-reproducible results for "
+          "this call.");
     }
     if (spec.nodes(0).sdpa().has_max_total_seq_len_q() ||
         spec.tensors(spec.nodes(0).sdpa().q()).has_ragged_offset()) {
@@ -577,6 +584,8 @@ class HipDnnCustomCallVisitor : public DfsHloRewriteVisitor {
   const absl::StatusOr<se::gpu::HipDnn*>& hipdnn_;
   // <fingerprint of the custom call, serialized HipDnnCompiledGraph>.
   BinaryMap& compilation_results_;
+  const bool measure_;
+  const se::gpu::HipDnnMeasurementCache& cache_;
   // Fingerprint of a call before it has a workspace -> the workspace its plan
   // needs.
   absl::flat_hash_map<std::string, int64_t> workspace_sizes_;
@@ -605,7 +614,8 @@ absl::StatusOr<HipDnnGraphSpec> HipDnnFmhaSpec(
 absl::StatusOr<bool> HipDnnCustomCallCompiler::RunImpl(
     HloModule* module,
     const absl::flat_hash_set<absl::string_view>& execution_threads) {
-  return HipDnnCustomCallVisitor(hipdnn_, compilation_results_)
+  return HipDnnCustomCallVisitor(hipdnn_, compilation_results_, measure_,
+                                 cache_)
       .RunOnModule(module, execution_threads);
 }
 

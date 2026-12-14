@@ -24,22 +24,30 @@ limitations under the License.
 #include <gtest/gtest.h>
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
 #include "xla/array4d.h"
 #include "xla/backends/gpu/tests/hipdnn_test_util.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/error_spec.h"
+#include "xla/hlo/ir/hlo_computation.h"
+#include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/testlib/test_helpers.h"
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/layout_util.h"
 #include "xla/literal.h"
 #include "xla/literal_util.h"
+#include "xla/service/gpu/cublas_cudnn.h"
 #include "xla/service/hlo_module_config.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/rocm/rocm_hipdnn.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
+#include "xla/tests/test_utils.h"
 #include "xla/tsl/lib/core/status_test_util.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
@@ -132,6 +140,31 @@ class MultiHeadedAttentionTest
                          ParseAndReturnVerifiedModule(hlo));
     EXPECT_THAT(CreateExecutable(std::move(module), run_hlo_passes),
                 absl_testing::StatusIs(code, ::testing::HasSubstr(reason)));
+  }
+
+  // Whether hipDNN has no attention engine that guarantees bit-reproducible
+  // results for the calls of `hlo`, not even with a larger head dim, when the
+  // module asks for determinism. The first hipDNNs with attention had none;
+  // the compiler then says so, since fused attention has no other
+  // implementation on ROCm.
+  bool HipDnnLacksDeterministicAttention(absl::string_view hlo) {
+    if (!IsRocm()) {
+      return false;
+    }
+    absl::StatusOr<std::unique_ptr<VerifiedHloModule>> module =
+        ParseAndReturnVerifiedModule(hlo);
+    if (!module.ok()) {
+      return false;
+    }
+    const absl::Status status =
+        CreateExecutable(std::move(module).value(), /*run_hlo_passes=*/true)
+            .status();
+    if (absl::IsUnimplemented(status) &&
+        absl::StrContains(status.message(), "deterministic")) {
+      expect_hipdnn_execution_ = false;
+      return true;
+    }
+    return false;
   }
 
   template <typename T>
@@ -1026,13 +1059,10 @@ class FlashAttentionBMMScaleSoftmaxBMM : public MultiHeadedAttentionTest {
         GetModuleFlash_Attention_Training_BMM1_Softmax_BMM2_HloString_BF16();  // NOLINT
     std::string hlo_string_ref =
         GetModuleFlash_Attention_CuDNN_Training_BMM1_Softmax_BMM2_HloString_BF16();  // NOLINT
-    if (IsRocm()) {
-      // This fixture excludes nondeterministic operations, and hipDNN's
-      // attention engines do not promise bit-reproducible results. There is no
-      // other implementation to fall back to, so the compilation says so.
-      ExpectHipDnnRejects(hlo_string_ref, absl::StatusCode::kUnimplemented,
-                          "deterministic");
-      return;
+    // This fixture excludes nondeterministic operations: on ROCm the calls
+    // run with the hipDNN engines that guarantee bit-reproducible results.
+    if (HipDnnLacksDeterministicAttention(hlo_string_ref)) {
+      GTEST_SKIP() << "hipDNN has no deterministic attention engine.";
     }
     EXPECT_TRUE(RunAndCompareTwoModules(hlo_string, hlo_string_ref,
                                         ErrorSpec{1e-2, 1e-2}));
@@ -1040,22 +1070,22 @@ class FlashAttentionBMMScaleSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_Training_BMM1_Softmax_BMM2_Deterministic() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (IsRocm()) {
-      // hipDNN has no deterministic attention engine: see above.
-      ExpectHipDnnRejects(
-          GetModuleFlash_Attention_CuDNN_Training_BMM1_Softmax_BMM2_Deterministic_HloString_BF16(),  // NOLINT
-          absl::StatusCode::kUnimplemented, "deterministic");
-      return;
-    }
-    auto cc = GetCudaComputeCapability();
-    if (device_description().dnn_version() <
-            stream_executor::SemanticVersion(9, 0, 0) ||
-        !cc.IsAtLeastHopper() || cc.minor != 0) {
-      GTEST_SKIP() << "Flash Attention deterministic kernels requires cuDNN >= "
-                      "9.0.0 and Hopper arch.";
-    }
     std::string hlo_string =
         GetModuleFlash_Attention_CuDNN_Training_BMM1_Softmax_BMM2_Deterministic_HloString_BF16();  // NOLINT
+    if (IsRocm()) {
+      if (HipDnnLacksDeterministicAttention(hlo_string)) {
+        GTEST_SKIP() << "hipDNN has no deterministic attention engine.";
+      }
+    } else {
+      auto cc = GetCudaComputeCapability();
+      if (device_description().dnn_version() <
+              stream_executor::SemanticVersion(9, 0, 0) ||
+          !cc.IsAtLeastHopper() || cc.minor != 0) {
+        GTEST_SKIP()
+            << "Flash Attention deterministic kernels requires cuDNN >= "
+               "9.0.0 and Hopper arch.";
+      }
+    }
     EXPECT_TRUE(
         RunAndCompareTwoModules(hlo_string, hlo_string, ErrorSpec{1e-8, 1e-8}));
   }
@@ -2476,6 +2506,94 @@ TEST_F(FlashAttentionBMMScaleCausalMaskSoftmaxBMM,
   EXPECT_THAT(std::string(status.message()),
               ::testing::AllOf(::testing::HasSubstr("hipDNN"),
                                ::testing::HasSubstr("__cudnn$fmhaSoftmax")));
+}
+
+// hipDNN's attention engines that guarantee bit-reproducible results take few
+// head dims (64, 128, 256 and 512 on the devices this was written with). For
+// any other, a module that asks for determinism gets its attention with the
+// head dim of the operands padded to one of those (HipDnnFmhaHeadDimPadding).
+class FlashAttentionHeadDimPadding : public MultiHeadedAttentionTest {
+ protected:
+  // Attention of 64 queries to 64 keys with 4 heads, on tensors laid out as
+  // [batch, heads, sequence, head dim].
+  static std::string ForwardHlo(int64_t head_dim) {
+    return absl::StrReplaceAll(
+        R"(
+    HloModule attention
+
+    ENTRY main {
+      q = bf16[2,4,64,$H] parameter(0)
+      k = bf16[2,4,64,$H] parameter(1)
+      v = bf16[2,4,64,$H] parameter(2)
+      fmha = (bf16[2,4,64,$H], u8[0]) custom-call(q, k, v), custom_call_target="__cudnn$fmhaSoftmax", backend_config={"cudnn_fmha_backend_config":{"fmha_scale":0.25,"bmm1_dot_dimension_numbers":{"lhs_contracting_dimensions":["3"],"rhs_contracting_dimensions":["3"],"lhs_batch_dimensions":["0","1"],"rhs_batch_dimensions":["0","1"]},"bmm2_dot_dimension_numbers":{"lhs_contracting_dimensions":["3"],"rhs_contracting_dimensions":["2"],"lhs_batch_dimensions":["0","1"],"rhs_batch_dimensions":["0","1"]},"intermediate_tensor_shape":{"element_type":"BF16","dimensions":["2","4","64","64"],"layout":{"minor_to_major":["3","2","1","0"]},"is_dynamic_dimension":[false,false,false,false]},"is_flash_attention":true,"mask_type":"NO_MASK"}}
+      ROOT o = bf16[2,4,64,$H] get-tuple-element(fmha), index=0
+    })",
+        {{"$H", absl::StrCat(head_dim)}});
+  }
+
+  // The head dim the fused attention call of `module` runs with.
+  static int64_t CompiledHeadDim(const HloModule& module) {
+    for (const HloComputation* computation : module.computations()) {
+      for (const HloInstruction* hlo : computation->instructions()) {
+        if (IsCustomCallTofMHA(*hlo)) {
+          return hlo->operand(0)->shape().dimensions(3);
+        }
+      }
+    }
+    return 0;
+  }
+};
+
+TEST_F(FlashAttentionHeadDimPadding, Rocm_Deterministic_Attention_BF16) {
+  if (!IsRocm()) {
+    GTEST_SKIP() << "Only ROCm runs fused attention through hipDNN.";
+  }
+  if (skip_reason_) GTEST_SKIP() << *skip_reason_;
+  constexpr int64_t kHeadDim = 48;
+  const std::string hlo = ForwardHlo(kHeadDim);
+  const HloModuleConfig config = GetModuleConfigForTest();
+  HloModuleConfig deterministic_config = config;
+  deterministic_config.mutable_debug_options().set_xla_gpu_deterministic_ops(
+      true);
+
+  // Without the flag one of hipDNN's engines takes the call as it is.
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<HloModule> optimized,
+                       GetOptimizedModule(hlo, config));
+  EXPECT_EQ(CompiledHeadDim(*optimized), kHeadDim);
+
+  absl::StatusOr<std::unique_ptr<HloModule>> deterministic =
+      GetOptimizedModule(hlo, deterministic_config);
+  if (absl::IsUnimplemented(deterministic.status())) {
+    expect_hipdnn_execution_ = false;
+    GTEST_SKIP() << "hipDNN has no deterministic attention engine: "
+                 << deterministic.status();
+  }
+  ASSERT_OK(deterministic);
+  if (CompiledHeadDim(**deterministic) == kHeadDim) {
+    GTEST_SKIP() << "hipDNN has a deterministic attention engine for head dim "
+                 << kHeadDim << ": there is nothing to pad.";
+  }
+  EXPECT_GT(CompiledHeadDim(**deterministic), kHeadDim);
+
+  // The padded call computes what the call computes as it is...
+  EXPECT_TRUE(RunAndCompareTwoModules(hlo, hlo, deterministic_config, config,
+                                      ErrorSpec{2e-2, 2e-2}));
+  // ... with the same bits every time.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(hlo, deterministic_config));
+  ASSERT_OK_AND_ASSIGN(const std::vector<Literal> arguments,
+                       MakeFakeArguments(module.get()));
+  std::vector<const Literal*> argument_pointers;
+  for (const Literal& argument : arguments) {
+    argument_pointers.push_back(&argument);
+  }
+  ASSERT_OK_AND_ASSIGN(const Literal first,
+                       Execute(module->Clone(), argument_pointers));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_OK_AND_ASSIGN(const Literal again,
+                         Execute(module->Clone(), argument_pointers));
+    EXPECT_EQ(first, again);
+  }
 }
 
 }  // namespace

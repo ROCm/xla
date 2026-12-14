@@ -30,16 +30,24 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
+#include "google/protobuf/text_format.h"
+#include "tsl/platform/path.h"
+#include "tsl/platform/protobuf.h"  // IWYU pragma: keep
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/device_address_allocator.h"
 #include "xla/stream_executor/device_address_handle.h"
 #include "xla/stream_executor/dnn.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/platform_manager.h"
 #include "xla/stream_executor/rocm/hipdnn_graph_spec.pb.h"
+#include "xla/stream_executor/rocm/hipdnn_measurement_cache.h"
 #include "xla/stream_executor/rocm/rocm_dnn_hipdnn.h"
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
+#include "xla/stream_executor/stream_executor_address_allocator.h"
+#include "xla/tsl/platform/env.h"
 #include "xla/tsl/protobuf/dnn.pb.h"
+#include "xla/tsl/testing/temporary_directory.h"
 
 namespace stream_executor::gpu {
 namespace {
@@ -48,6 +56,9 @@ using ::absl_testing::StatusIs;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::SizeIs;
+using ::testing::StartsWith;
+using ::testing::UnorderedElementsAre;
 
 std::vector<int64_t> PackedStrides(const std::vector<int64_t>& dims) {
   std::vector<int64_t> strides(dims.size(), 1);
@@ -193,6 +204,34 @@ std::vector<float> ReferenceConv(const ConvShape& shape,
   return y;
 }
 
+// An allocator that has no memory to give.
+class ExhaustedAllocator : public DeviceAddressAllocator {
+ public:
+  explicit ExhaustedAllocator(const Platform* platform)
+      : DeviceAddressAllocator(platform) {}
+
+  using DeviceAddressAllocator::Allocate;
+
+  absl::StatusOr<ScopedDeviceAddress<uint8_t>> Allocate(
+      int device_ordinal, uint64_t size, bool retry_on_failure,
+      int64_t memory_space) override {
+    ++requests;
+    asked_to_retry |= retry_on_failure;
+    return absl::ResourceExhaustedError("Out of memory.");
+  }
+
+  absl::Status Deallocate(int device_ordinal, DeviceAddressBase mem) override {
+    return absl::OkStatus();
+  }
+
+  absl::StatusOr<Stream*> GetStream(int device_ordinal) override {
+    return absl::UnimplementedError("This allocator has no stream.");
+  }
+
+  int requests = 0;
+  bool asked_to_retry = false;
+};
+
 class RocmHipDnnTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -325,6 +364,64 @@ TEST_F(RocmHipDnnTest, ConvolutionMatchesReferenceAndIsCounted) {
   EXPECT_GT(after.plans_built, before.plans_built);
 }
 
+TEST_F(RocmHipDnnTest, TheHandleIsBoundWhenTheStreamChanges) {
+  const ConvShape shape;
+  const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/false);
+  const std::vector<float> x = Iota(Volume(shape.x_dims()), 0.25f);
+  const std::vector<float> w = Iota(Volume(shape.w_dims()), 0.125f);
+  const std::vector<float> expected = ReferenceConv(shape, x, w, nullptr);
+
+  ASSERT_OK_AND_ASSIGN(const std::string serialized,
+                       hipdnn_->Compile(spec, {}));
+  ASSERT_OK_AND_ASSIGN(const HipDnnCompiledGraph compiled,
+                       ParseHipDnnCompiledGraph(serialized));
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<dnn::DnnGraph> graph,
+                       hipdnn_->Load(*stream_, serialized));
+  const DeviceAddressHandle x_memory = Upload(x);
+  const DeviceAddressHandle w_memory = Upload(w);
+  const DeviceAddressHandle workspace =
+      Allocate(std::max<int64_t>(compiled.workspace_size(), sizeof(float)));
+  ASSERT_OK(stream_->BlockHostUntilDone());
+
+  auto run_on = [&](Stream& stream) {
+    const DeviceAddressHandle y_memory =
+        Allocate(Volume(shape.y_dims()) * sizeof(float));
+    std::vector<DeviceAddressBase> operands = {
+        x_memory.address(), w_memory.address(), y_memory.address()};
+    if (compiled.workspace_size() > 0) {
+      operands.push_back(workspace.address());
+    }
+    EXPECT_OK(graph->Execute(stream, absl::MakeSpan(operands),
+                             /*local_device_ordinal=*/0));
+    EXPECT_OK(stream.BlockHostUntilDone());
+    return Download(y_memory.address());
+  };
+
+  ExpectNear(expected, run_on(*stream_), 1e-4f);
+  const int64_t bindings = hipdnn_->stats().stream_bindings;
+  // The same stream again: there is nothing to bind.
+  ExpectNear(expected, run_on(*stream_), 1e-4f);
+  ExpectNear(expected, run_on(*stream_), 1e-4f);
+  EXPECT_EQ(hipdnn_->stats().stream_bindings, bindings);
+
+  // Another stream, and back.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Stream> other,
+                       executor_->CreateStream());
+  ExpectNear(expected, run_on(*other), 1e-4f);
+  EXPECT_EQ(hipdnn_->stats().stream_bindings, bindings + 1);
+  ExpectNear(expected, run_on(*stream_), 1e-4f);
+  EXPECT_EQ(hipdnn_->stats().stream_bindings, bindings + 2);
+
+  // A stream that is created once another one is gone can have the address
+  // of that one. It is not taken for the stream the handle was bound to.
+  ExpectNear(expected, run_on(*other), 1e-4f);
+  EXPECT_EQ(hipdnn_->stats().stream_bindings, bindings + 3);
+  other.reset();
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Stream> next, executor_->CreateStream());
+  ExpectNear(expected, run_on(*next), 1e-4f);
+  EXPECT_EQ(hipdnn_->stats().stream_bindings, bindings + 4);
+}
+
 TEST_F(RocmHipDnnTest, FusedConvolutionBiasReluMatchesReference) {
   const ConvShape shape;
   const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/true);
@@ -368,6 +465,364 @@ TEST_F(RocmHipDnnTest, DeterminismSelectsTheDeterministicEngine) {
       CompileAndRun(spec, request, {x, w}, Volume(shape.y_dims())));
   EXPECT_EQ(0, std::memcmp(first.data(), second.data(),
                            first.size() * sizeof(float)));
+}
+
+TEST_F(RocmHipDnnTest, MeasuredPlanIsTheFastestEngineAndIsRemembered) {
+  // A shape of its own: what other tests measured is remembered as well.
+  ConvShape shape;
+  shape.n = 3;
+  const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/false);
+  HipDnnPlanRequest request;
+  request.measure = true;
+
+  const HipDnnStats before = hipdnn_->stats();
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo plan,
+                       hipdnn_->Probe(spec, request));
+  const HipDnnStats measured = hipdnn_->stats();
+  EXPECT_THAT(plan.engine_name, HasSubstr("MIOPEN_ENGINE"));
+  ASSERT_TRUE(plan.execution_ms.has_value());
+  EXPECT_GT(*plan.execution_ms, 0);
+  EXPECT_EQ(measured.graphs_measured, before.graphs_measured + 1);
+  // Both convolution engines were built and run, on scratch operands: that
+  // does not count as an execution of a graph.
+  EXPECT_GE(measured.plans_built, before.plans_built + 2);
+  EXPECT_EQ(measured.executions, before.executions);
+  EXPECT_EQ(measured.graphs_loaded, before.graphs_loaded);
+
+  // The same question has the same answer, without another measurement.
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo again,
+                       hipdnn_->Probe(spec, request));
+  EXPECT_EQ(again.engine_id, plan.engine_id);
+  EXPECT_EQ(again.workspace_size, plan.workspace_size);
+  EXPECT_EQ(again.execution_ms, plan.execution_ms);
+  EXPECT_EQ(hipdnn_->stats().graphs_measured, measured.graphs_measured);
+  EXPECT_EQ(hipdnn_->stats().plans_built, measured.plans_built);
+
+  // Without `measure` the heuristic answers, and reports no time.
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo heuristic,
+                       hipdnn_->Probe(spec, {}));
+  EXPECT_FALSE(heuristic.execution_ms.has_value());
+  // A named engine is not measured either.
+  request.engine_id = heuristic.engine_id;
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo named,
+                       hipdnn_->Probe(spec, request));
+  EXPECT_EQ(named.engine_id, heuristic.engine_id);
+  EXPECT_FALSE(named.execution_ms.has_value());
+  EXPECT_EQ(hipdnn_->stats().graphs_measured, measured.graphs_measured);
+
+  // The graph the measurement chose computes the convolution.
+  request.engine_id.reset();
+  const std::vector<float> x = Iota(Volume(shape.x_dims()), 0.25f);
+  const std::vector<float> w = Iota(Volume(shape.w_dims()), 0.125f);
+  HipDnnCompiledGraph compiled;
+  ASSERT_OK_AND_ASSIGN(
+      const std::vector<float> y,
+      CompileAndRun(spec, request, {x, w}, Volume(shape.y_dims()), &compiled));
+  ExpectNear(ReferenceConv(shape, x, w, nullptr), y, 1e-4f);
+  EXPECT_EQ(compiled.engine_id(), plan.engine_id);
+  EXPECT_EQ(compiled.workspace_size(), plan.workspace_size);
+}
+
+// The files of the measurement cache in `directory`, without their directory.
+std::vector<std::string> MeasurementCacheFiles(const std::string& directory) {
+  std::vector<std::string> files;
+  tsl::Env::Default()
+      ->GetChildren(tsl::io::JoinPath(directory, "hipdnn"), &files)
+      .IgnoreError();
+  return files;
+}
+
+TEST_F(RocmHipDnnTest, MeasurementsAreKeptForLaterProcesses) {
+  ASSERT_OK_AND_ASSIGN(
+      const tsl::testing::TemporaryDirectory directory,
+      tsl::testing::TemporaryDirectory::CreateForCurrentTestcase());
+  // A shape of its own: what other tests measured is remembered as well.
+  ConvShape shape;
+  shape.n = 5;
+  const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/false);
+  HipDnnPlanRequest request;
+  request.measure = true;
+  request.cache.directory = directory.path();
+  const int64_t copy_bytes = Volume(shape.y_dims()) * sizeof(float);
+  // The same question, for what is remembered only.
+  HipDnnPlanRequest remembered = request;
+  remembered.remembered_only = true;
+
+  const HipDnnStats before = hipdnn_->stats();
+  // Nothing is remembered yet, and asking does not measure.
+  EXPECT_THAT(hipdnn_->Probe(spec, remembered),
+              StatusIs(absl::StatusCode::kNotFound));
+  EXPECT_EQ(hipdnn_->stats().graphs_measured, before.graphs_measured);
+  EXPECT_EQ(hipdnn_->stats().plans_built, before.plans_built);
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo measured,
+                       hipdnn_->Probe(spec, request));
+  ASSERT_TRUE(measured.execution_ms.has_value());
+  // Now it is, by the process that measured.
+  const int64_t plans_built = hipdnn_->stats().plans_built;
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo recalled,
+                       hipdnn_->Probe(spec, remembered));
+  EXPECT_EQ(recalled.engine_id, measured.engine_id);
+  EXPECT_EQ(recalled.workspace_size, measured.workspace_size);
+  EXPECT_EQ(recalled.execution_ms, measured.execution_ms);
+  EXPECT_EQ(hipdnn_->stats().plans_built, plans_built);
+  ASSERT_OK_AND_ASSIGN(
+      const double copy_ms,
+      hipdnn_->MeasureCopy(copy_bytes, /*allocator=*/nullptr, request.cache));
+  // Both were measured, and there is a file for each.
+  EXPECT_EQ(hipdnn_->stats().graphs_measured, before.graphs_measured + 1);
+  EXPECT_EQ(hipdnn_->stats().measurements_reused, before.measurements_reused);
+  EXPECT_THAT(
+      MeasurementCacheFiles(directory.path()),
+      UnorderedElementsAre(StartsWith("conv_fprop_"), StartsWith("copy_")));
+
+  // What a later process has: a HipDnn that has measured nothing yet.
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<HipDnn> later,
+                       CreateHipDnn(executor_));
+  // It remembers through the directory, without building a plan.
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo read,
+                       later->Probe(spec, remembered));
+  EXPECT_EQ(read.engine_id, measured.engine_id);
+  EXPECT_EQ(read.engine_name, measured.engine_name);
+  EXPECT_EQ(read.workspace_size, measured.workspace_size);
+  EXPECT_EQ(read.execution_ms, measured.execution_ms);
+  EXPECT_EQ(later->stats().plans_built, 0);
+  // Not without the directory, and only if it may read it.
+  HipDnnPlanRequest elsewhere = remembered;
+  elsewhere.cache.directory.clear();
+  EXPECT_THAT(later->Probe(spec, elsewhere),
+              StatusIs(absl::StatusCode::kNotFound));
+  elsewhere.cache = request.cache;
+  elsewhere.cache.read = false;
+  EXPECT_THAT(later->Probe(spec, elsewhere),
+              StatusIs(absl::StatusCode::kNotFound));
+  EXPECT_EQ(later->stats().measurements_reused, 0);
+
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo kept, later->Probe(spec, request));
+  EXPECT_EQ(kept.engine_id, measured.engine_id);
+  EXPECT_EQ(kept.engine_name, measured.engine_name);
+  EXPECT_EQ(kept.execution_ms, measured.execution_ms);
+  EXPECT_THAT(
+      later->MeasureCopy(copy_bytes, /*allocator=*/nullptr, request.cache),
+      absl_testing::IsOkAndHolds(copy_ms));
+  // It ran neither: one plan was built, for the engine that was kept.
+  EXPECT_EQ(later->stats().graphs_measured, 0);
+  EXPECT_EQ(later->stats().measurements_reused, 2);
+  EXPECT_EQ(later->stats().plans_built, 1);
+
+  // Without the directory it knows nothing, and measures.
+  request.cache.directory.clear();
+  ConvShape other_shape;
+  other_shape.n = 6;
+  ASSERT_OK_AND_ASSIGN(
+      const HipDnnPlanInfo unkept,
+      later->Probe(ConvFpropSpec(other_shape, /*bias_and_relu=*/false),
+                   request));
+  EXPECT_TRUE(unkept.execution_ms.has_value());
+  EXPECT_EQ(later->stats().graphs_measured, 1);
+  EXPECT_THAT(MeasurementCacheFiles(directory.path()), SizeIs(2));
+
+  // The graph of the engine that was kept computes the convolution.
+  request.cache.directory = directory.path();
+  const std::vector<float> x = Iota(Volume(shape.x_dims()), 0.25f);
+  const std::vector<float> w = Iota(Volume(shape.w_dims()), 0.125f);
+  HipDnn* const first = hipdnn_;
+  hipdnn_ = later.get();
+  HipDnnCompiledGraph compiled;
+  const absl::StatusOr<std::vector<float>> y =
+      CompileAndRun(spec, request, {x, w}, Volume(shape.y_dims()), &compiled);
+  hipdnn_ = first;
+  ASSERT_OK(y);
+  ExpectNear(ReferenceConv(shape, x, w, nullptr), *y, 1e-4f);
+  EXPECT_EQ(compiled.engine_id(), measured.engine_id);
+}
+
+TEST_F(RocmHipDnnTest, TheMeasurementCacheIsReadAndWrittenAsAsked) {
+  ASSERT_OK_AND_ASSIGN(
+      const tsl::testing::TemporaryDirectory directory,
+      tsl::testing::TemporaryDirectory::CreateForCurrentTestcase());
+  ConvShape shape;
+  shape.n = 7;
+  const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/false);
+  HipDnnPlanRequest request;
+  request.measure = true;
+  request.cache.directory = directory.path();
+
+  // What a process that has measured nothing does with the directory.
+  auto probe = [&](bool read, bool write) {
+    request.cache.read = read;
+    request.cache.write = write;
+    absl::StatusOr<std::unique_ptr<HipDnn>> fresh = CreateHipDnn(executor_);
+    EXPECT_OK(fresh);
+    EXPECT_OK((*fresh)->Probe(spec, request));
+    return (*fresh)->stats();
+  };
+
+  // Reading only: there is nothing to read, and what is measured is not kept.
+  HipDnnStats stats = probe(/*read=*/true, /*write=*/false);
+  EXPECT_EQ(stats.graphs_measured, 1);
+  EXPECT_EQ(stats.measurements_reused, 0);
+  EXPECT_THAT(MeasurementCacheFiles(directory.path()), IsEmpty());
+
+  // Writing only: it is kept.
+  stats = probe(/*read=*/false, /*write=*/true);
+  EXPECT_EQ(stats.graphs_measured, 1);
+  EXPECT_THAT(MeasurementCacheFiles(directory.path()), SizeIs(1));
+  // But not looked at.
+  stats = probe(/*read=*/false, /*write=*/true);
+  EXPECT_EQ(stats.graphs_measured, 1);
+  EXPECT_EQ(stats.measurements_reused, 0);
+  EXPECT_THAT(MeasurementCacheFiles(directory.path()), SizeIs(1));
+
+  // Reading only, or both: what is there is used.
+  for (const bool write : {false, true}) {
+    stats = probe(/*read=*/true, write);
+    EXPECT_EQ(stats.graphs_measured, 0);
+    EXPECT_EQ(stats.measurements_reused, 1);
+  }
+  EXPECT_THAT(MeasurementCacheFiles(directory.path()), SizeIs(1));
+
+  // A request that does not measure has nothing to do with the directory.
+  request.measure = false;
+  stats = probe(/*read=*/true, /*write=*/true);
+  EXPECT_EQ(stats.graphs_measured, 0);
+  EXPECT_EQ(stats.measurements_reused, 0);
+}
+
+TEST_F(RocmHipDnnTest, AKeptEngineThatIsGoneIsMeasuredAgain) {
+  ASSERT_OK_AND_ASSIGN(
+      const tsl::testing::TemporaryDirectory directory,
+      tsl::testing::TemporaryDirectory::CreateForCurrentTestcase());
+  ConvShape shape;
+  shape.n = 9;
+  const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/false);
+  HipDnnPlanRequest request;
+  request.measure = true;
+  request.cache.directory = directory.path();
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo measured,
+                       hipdnn_->Probe(spec, request));
+
+  // The entry as another hipDNN build with the same versions could have left
+  // it: with an engine this one does not have.
+  const std::vector<std::string> files =
+      MeasurementCacheFiles(directory.path());
+  ASSERT_THAT(files, SizeIs(1));
+  const std::string path =
+      tsl::io::JoinPath(directory.path(), "hipdnn", files[0]);
+  std::string text;
+  ASSERT_OK(tsl::ReadFileToString(tsl::Env::Default(), path, &text));
+  HipDnnMeasuredGraph entry;
+  ASSERT_TRUE(tsl::protobuf::TextFormat::ParseFromString(text, &entry));
+  EXPECT_EQ(entry.engine_id(), measured.engine_id);
+  EXPECT_THAT(entry.candidates(), HasSubstr(measured.engine_name));
+  entry.set_engine_id(12345);
+  entry.set_engine_name("AN_ENGINE_OF_ANOTHER_BUILD");
+  StoreHipDnnMeasuredGraph(directory.path(), entry);
+  ASSERT_EQ(HipDnnMeasuredGraphPath(directory.path(), entry), path);
+
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<HipDnn> later,
+                       CreateHipDnn(executor_));
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo again,
+                       later->Probe(spec, request));
+  EXPECT_THAT(again.engine_name, HasSubstr("MIOPEN_ENGINE"));
+  EXPECT_TRUE(again.execution_ms.has_value());
+  EXPECT_EQ(later->stats().graphs_measured, 1);
+  EXPECT_EQ(later->stats().measurements_reused, 0);
+  // And the entry is one of this hipDNN again.
+  ASSERT_OK(tsl::ReadFileToString(tsl::Env::Default(), path, &text));
+  ASSERT_TRUE(tsl::protobuf::TextFormat::ParseFromString(text, &entry));
+  EXPECT_EQ(entry.engine_id(), again.engine_id);
+}
+
+TEST_F(RocmHipDnnTest, MeasurementKeepsToTheDeterministicEngines) {
+  ConvShape shape;
+  shape.n = 5;
+  const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/false);
+  HipDnnPlanRequest request;
+  request.measure = true;
+  request.require_determinism = true;
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo plan,
+                       hipdnn_->Probe(spec, request));
+  EXPECT_EQ(plan.engine_name, "MIOPEN_ENGINE_DETERMINISTIC");
+  EXPECT_TRUE(plan.execution_ms.has_value());
+}
+
+TEST_F(RocmHipDnnTest, MeasuredFusionAndItsConvolutionCanBeCompared) {
+  // What the compiler asks before it fuses an epilogue: the times of the
+  // fusion and of the convolution alone, and what the epilogue would cost as
+  // a kernel of its own.
+  ConvShape shape;
+  shape.n = 4;
+  HipDnnPlanRequest request;
+  request.measure = true;
+  ASSERT_OK_AND_ASSIGN(
+      const HipDnnPlanInfo fused,
+      hipdnn_->Probe(ConvFpropSpec(shape, /*bias_and_relu=*/true), request));
+  ASSERT_OK_AND_ASSIGN(
+      const HipDnnPlanInfo conv,
+      hipdnn_->Probe(ConvFpropSpec(shape, /*bias_and_relu=*/false), request));
+  ASSERT_TRUE(fused.execution_ms.has_value());
+  ASSERT_TRUE(conv.execution_ms.has_value());
+  EXPECT_GT(*fused.execution_ms, 0);
+  EXPECT_GT(*conv.execution_ms, 0);
+
+  const int64_t result_bytes = Volume(shape.y_dims()) * sizeof(float);
+  ASSERT_OK_AND_ASSIGN(
+      const double copy_ms,
+      hipdnn_->MeasureCopy(result_bytes, /*allocator=*/nullptr, /*cache=*/{}));
+  EXPECT_GT(copy_ms, 0);
+  // A size is measured once.
+  EXPECT_THAT(hipdnn_->MeasureCopy(result_bytes, /*allocator=*/nullptr,
+                                   /*cache=*/{}),
+              absl_testing::IsOkAndHolds(copy_ms));
+  // Nothing to copy takes no time.
+  EXPECT_THAT(hipdnn_->MeasureCopy(0, /*allocator=*/nullptr, /*cache=*/{}),
+              absl_testing::IsOkAndHolds(0.0));
+}
+
+TEST_F(RocmHipDnnTest, MeasurementIsOptional) {
+  // No engine at all: the measurement has nothing to choose from, and the
+  // error is the one the heuristic reports.
+  ConvShape unsupported;
+  unsupported.pad_lo = 0;
+  unsupported.pad_hi = 1;
+  HipDnnPlanRequest request;
+  request.measure = true;
+  EXPECT_THAT(hipdnn_->Probe(
+                  ConvFpropSpec(unsupported, /*bias_and_relu=*/false), request),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("no engine accepts the graph")));
+
+  // No memory for the scratch operands: the heuristic chooses, and there is
+  // no time to report. The measurement does not wait for memory.
+  ConvShape shape;
+  shape.n = 6;
+  const HipDnnGraphSpec spec = ConvFpropSpec(shape, /*bias_and_relu=*/false);
+  ExhaustedAllocator exhausted(platform_);
+  request.allocator = &exhausted;
+  const HipDnnStats before = hipdnn_->stats();
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo unmeasured,
+                       hipdnn_->Probe(spec, request));
+  EXPECT_FALSE(unmeasured.execution_ms.has_value());
+  EXPECT_GT(exhausted.requests, 0);
+  EXPECT_FALSE(exhausted.asked_to_retry);
+  EXPECT_EQ(hipdnn_->stats().graphs_measured, before.graphs_measured);
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo heuristic,
+                       hipdnn_->Probe(spec, {}));
+  EXPECT_EQ(unmeasured.engine_id, heuristic.engine_id);
+  EXPECT_THAT(hipdnn_->MeasureCopy(/*byte_size=*/12344, &exhausted,
+                                   /*cache=*/{}),
+              StatusIs(absl::StatusCode::kResourceExhausted));
+
+  // With an allocator that has memory the graph is measured after all.
+  StreamExecutorAddressAllocator allocator(executor_);
+  request.allocator = &allocator;
+  ASSERT_OK_AND_ASSIGN(const HipDnnPlanInfo measured,
+                       hipdnn_->Probe(spec, request));
+  EXPECT_TRUE(measured.execution_ms.has_value());
+  EXPECT_EQ(hipdnn_->stats().graphs_measured, before.graphs_measured + 1);
+  EXPECT_THAT(hipdnn_->MeasureCopy(/*byte_size=*/12344, &allocator,
+                                   /*cache=*/{}),
+              absl_testing::IsOk());
 }
 
 TEST_F(RocmHipDnnTest, UnsupportedGraphsAreUnimplemented) {

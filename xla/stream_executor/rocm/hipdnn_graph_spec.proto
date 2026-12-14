@@ -205,3 +205,36 @@ message HipDnnCompiledGraph {
   // The hipDNN stack the graph was compiled with. Diagnostics only.
   string compiled_with = 6;
 }
+
+// What the measurement of a graph found, as HipDnn keeps it in a file of its
+// measurement cache: which engine ran the graph fastest, on which device and
+// with which hipDNN. A later process that is asked to measure the same graph
+// takes the engine from here instead of running the graph.
+message HipDnnMeasuredGraph {
+  // What was measured: these fields identify the entry.
+  HipDnnGraphSpec spec = 1;
+  bool require_determinism = 2;
+  // HipDnnInfo::Identity() of the hipDNN stack that ran the graph.
+  string measured_with = 3;
+  // The device the graph ran on.
+  string device = 4;
+
+  // What was found: the engine that was chosen and what one execution of its
+  // plan took, in milliseconds.
+  int64 engine_id = 5;
+  string engine_name = 6;
+  double execution_ms = 7;
+  // Every engine that ran, with its times. For people who read the file.
+  string candidates = 8;
+  // The workspace the plan of the engine needed when it was measured, in
+  // bytes. A plan that is built later says itself what it needs.
+  int64 workspace_size = 9;
+}
+
+// The same for what it takes a device to copy `byte_size` bytes from one of
+// its buffers to another one.
+message HipDnnMeasuredCopy {
+  string device = 1;
+  int64 byte_size = 2;
+  double copy_ms = 3;
+}

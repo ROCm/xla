@@ -70,8 +70,12 @@ std::optional<HipDnnConvEpilogue> MatchHipDnnConvEpilogue(
 // the fusion. Returns an InvalidArgument error for fusions that are not
 // convolution fusions and an Unimplemented error for convolution fusions
 // hipDNN has no graph for.
+//
+// Without `with_epilogue` the graph is the one of the fusion ConvFusionRewriter
+// builds for the convolution of `fusion` alone: what hipDNN runs if the
+// epilogue is left to XLA.
 absl::StatusOr<stream_executor::gpu::HipDnnGraphSpec> HipDnnConvFusionSpec(
-    const HloFusionInstruction& fusion);
+    const HloFusionInstruction& fusion, bool with_epilogue = true);
 
 }  // namespace gpu
 }  // namespace xla

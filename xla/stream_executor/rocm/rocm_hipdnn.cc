@@ -35,6 +35,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>  // NOLINT: timing of measurements on the device.
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -50,6 +51,7 @@ limitations under the License.
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
@@ -61,8 +63,11 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "xla/stream_executor/activate_context.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/device_address_allocator.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/dnn.h"
 #include "xla/stream_executor/rocm/hipdnn_graph_spec.pb.h"
+#include "xla/stream_executor/rocm/hipdnn_measurement_cache.h"
 #include "xla/stream_executor/stream.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/lib/strings/proto_serialization.h"
@@ -90,6 +95,21 @@ using TensorPtr = std::shared_ptr<fe::graph::TensorAttributes>;
 // The MIOpen provider's knob bounding the workspace its convolution solvers
 // may use. Other engines do not have it.
 constexpr char kWorkspaceLimitKnob[] = "global.workspace_size_limit";
+
+// How a measurement times a plan or a copy: after a first execution that does
+// not count (the MIOpen engines choose their algorithm in it), the fastest of
+// at least kMinTimedRuns executions, and of as many more as fit into
+// kTimedRunsBudgetMs, up to kMaxTimedRuns. The executions of a graph are a
+// small part of what a measurement takes, the first one aside.
+constexpr int kMinTimedRuns = 3;
+constexpr int kMaxTimedRuns = 8;
+constexpr double kTimedRunsBudgetMs = 5.0;
+
+// An engine replaces one that hipDNN's heuristic ranks before it only if it
+// is faster by more than this factor: differences below that are noise, and
+// the heuristic's order then keeps the choice the same from one compilation
+// to the next.
+constexpr double kMinSpeedup = 1.03;
 
 absl::Status ToStatus(const fe::Error& error, absl::string_view context) {
   if (error.is_good()) {
@@ -774,6 +794,135 @@ std::optional<std::pair<int64_t, int64_t>> WorkspaceLimitRange(
   return std::nullopt;
 }
 
+// The size of the buffer behind an operand tensor of a spec, in bytes, or
+// nullopt for types hipDNN graphs do not have.
+std::optional<int64_t> OperandByteSize(const HipDnnTensorSpec& tensor) {
+  int64_t element_size = 0;
+  switch (tensor.data_type()) {
+    case dnn::DataType::kInt8:
+      element_size = 1;
+      break;
+    case dnn::DataType::kHalf:
+    case dnn::DataType::kBF16:
+      element_size = 2;
+      break;
+    case dnn::DataType::kFloat:
+    case dnn::DataType::kInt32:
+      element_size = 4;
+      break;
+    case dnn::DataType::kDouble:
+    case dnn::DataType::kInt64:
+      element_size = 8;
+      break;
+    default:
+      return std::nullopt;
+  }
+  int64_t byte_size = element_size;
+  for (const int64_t dim : tensor.dims()) {
+    if (dim <= 0) {
+      return std::nullopt;
+    }
+    byte_size *= dim;
+  }
+  return byte_size;
+}
+
+double NowMs() {
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// Device memory for the operands of a measurement. It comes from `allocator`
+// if there is one (the memory pool of the client, which may have taken most
+// of the device's memory already) and from the device itself otherwise, and
+// is given back when the object goes away, once everything entrained on
+// `stream`, the stream the memory is used on, is done.
+class ScratchMemory {
+ public:
+  ScratchMemory(StreamExecutor* executor, DeviceAddressAllocator* allocator,
+                Stream* stream)
+      : executor_(executor), allocator_(allocator), stream_(stream) {}
+
+  ~ScratchMemory() {
+    // Also on the way out of a measurement that failed half way.
+    stream_->BlockHostUntilDone().IgnoreError();
+    pooled_.clear();
+    for (DeviceAddressBase& memory : unpooled_) {
+      executor_->Deallocate(&memory);
+    }
+  }
+
+  ScratchMemory(const ScratchMemory&) = delete;
+  ScratchMemory& operator=(const ScratchMemory&) = delete;
+
+  // Returns `byte_size` bytes. A measurement is optional, so this neither
+  // waits nor retries: without memory the result is kResourceExhausted.
+  absl::StatusOr<DeviceAddressBase> Allocate(int64_t byte_size) {
+    if (byte_size <= 0) {
+      return DeviceAddressBase();
+    }
+    if (allocator_ != nullptr) {
+      absl::StatusOr<ScopedDeviceAddress<uint8_t>> memory =
+          allocator_->Allocate(executor_->device_ordinal(), byte_size,
+                               /*retry_on_failure=*/false);
+      if (!memory.ok() || memory->is_null()) {
+        return absl::ResourceExhaustedError(absl::StrCat(
+            "No device memory for ", byte_size, " bytes of scratch space."));
+      }
+      pooled_.push_back(std::move(memory).value());
+      return DeviceAddressBase(pooled_.back().cref());
+    }
+    DeviceAddressBase memory = executor_->Allocate(byte_size);
+    if (memory.is_null()) {
+      return absl::ResourceExhaustedError(absl::StrCat(
+          "No device memory for ", byte_size, " bytes of scratch space."));
+    }
+    unpooled_.push_back(memory);
+    return memory;
+  }
+
+ private:
+  StreamExecutor* executor_;
+  DeviceAddressAllocator* allocator_;
+  Stream* stream_;
+  std::vector<ScopedDeviceAddress<uint8_t>> pooled_;
+  std::vector<DeviceAddressBase> unpooled_;
+};
+
+// What it took to run something on the device, in milliseconds.
+struct RunTimes {
+  // The first run: a plan may choose and load its kernels in it.
+  double first_ms = 0;
+  // The fastest one of the runs after it.
+  double fastest_ms = 0;
+};
+
+// Runs `run`, which entrains work on `stream`, until the fastest run is
+// known: see kMinTimedRuns.
+template <typename Run>
+absl::StatusOr<RunTimes> TimeRuns(Stream& stream, Run&& run) {
+  RunTimes times;
+  double start_ms = NowMs();
+  ABSL_RETURN_IF_ERROR(run());
+  ABSL_RETURN_IF_ERROR(stream.BlockHostUntilDone());
+  times.first_ms = NowMs() - start_ms;
+  double total_ms = 0;
+  for (int i = 0; i < kMaxTimedRuns; ++i) {
+    if (i >= kMinTimedRuns && total_ms >= kTimedRunsBudgetMs) {
+      break;
+    }
+    start_ms = NowMs();
+    ABSL_RETURN_IF_ERROR(run());
+    ABSL_RETURN_IF_ERROR(stream.BlockHostUntilDone());
+    const double elapsed_ms = NowMs() - start_ms;
+    total_ms += elapsed_ms;
+    times.fastest_ms =
+        i == 0 ? elapsed_ms : std::min(times.fastest_ms, elapsed_ms);
+  }
+  return times;
+}
+
 class HipDnnImpl;
 
 // A hipDNN handle that is locked, has the executor's device activated and is
@@ -821,6 +970,22 @@ class HipDnnImpl : public HipDnn {
   absl::StatusOr<HipDnnPlanInfo> Probe(
       const HipDnnGraphSpec& spec, const HipDnnPlanRequest& request) override {
     return NoThrow("building a plan", [&]() -> absl::StatusOr<HipDnnPlanInfo> {
+      if (request.measure && !request.engine_id.has_value()) {
+        if (request.remembered_only) {
+          return RememberedPlan(spec, request);
+        }
+        absl::StatusOr<std::optional<HipDnnPlanInfo>> measured =
+            MeasuredPlan(spec, request);
+        if (measured.ok() && measured->has_value()) {
+          return **measured;
+        }
+        // The measurement is an optimization: without one, the heuristic
+        // chooses, and reports what is wrong with the graph if something is.
+        if (!measured.ok()) {
+          VLOG(1) << "hipDNN could not measure graph " << spec.name() << ": "
+                  << measured.status();
+        }
+      }
       HipDnnPlanInfo plan;
       ABSL_RETURN_IF_ERROR(BuildPlan(spec, request.require_determinism,
                                      request.engine_id,
@@ -829,6 +994,52 @@ class HipDnnImpl : public HipDnn {
                                .status());
       return plan;
     });
+  }
+
+  absl::StatusOr<double> MeasureCopy(
+      int64_t byte_size, DeviceAddressAllocator* allocator,
+      const HipDnnMeasurementCache& cache) override {
+    if (byte_size <= 0) {
+      return 0.0;
+    }
+    absl::MutexLock lock(&measure_mu_);
+    if (auto it = copy_ms_.find(byte_size); it != copy_ms_.end()) {
+      return it->second;
+    }
+    HipDnnMeasuredCopy measured;
+    measured.set_device(DeviceIdentity());
+    measured.set_byte_size(byte_size);
+    if (cache.reads()) {
+      if (const std::optional<HipDnnMeasuredCopy> kept =
+              LoadHipDnnMeasuredCopy(cache.directory, measured)) {
+        measurements_reused_.fetch_add(1, std::memory_order_relaxed);
+        VLOG(2) << "hipDNN copy from the measurement cache: " << byte_size
+                << " bytes in " << kept->copy_ms() << " ms";
+        copy_ms_.emplace(byte_size, kept->copy_ms());
+        return kept->copy_ms();
+      }
+    }
+    ABSL_ASSIGN_OR_RETURN(std::unique_ptr<Stream> stream,
+                          executor_->CreateStream());
+    ScratchMemory scratch(executor_, allocator, stream.get());
+    ABSL_ASSIGN_OR_RETURN(DeviceAddressBase source,
+                          scratch.Allocate(byte_size));
+    ABSL_ASSIGN_OR_RETURN(DeviceAddressBase destination,
+                          scratch.Allocate(byte_size));
+    ABSL_RETURN_IF_ERROR(stream->MemZero(&source, byte_size));
+    ABSL_RETURN_IF_ERROR(stream->MemZero(&destination, byte_size));
+    ABSL_ASSIGN_OR_RETURN(const RunTimes copy, TimeRuns(*stream, [&]() {
+                            return stream->MemcpyD2D(&destination, source,
+                                                     byte_size);
+                          }));
+    VLOG(2) << "hipDNN copy measured: " << byte_size << " bytes in "
+            << copy.fastest_ms << " ms";
+    copy_ms_.emplace(byte_size, copy.fastest_ms);
+    if (cache.writes()) {
+      measured.set_copy_ms(copy.fastest_ms);
+      StoreHipDnnMeasuredCopy(cache.directory, measured);
+    }
+    return copy.fastest_ms;
   }
 
   absl::StatusOr<std::string> Compile(
@@ -861,16 +1072,33 @@ class HipDnnImpl : public HipDnn {
     stats.plans_built = plans_built_.load(std::memory_order_relaxed);
     stats.graphs_loaded = graphs_loaded_.load(std::memory_order_relaxed);
     stats.executions = executions_.load(std::memory_order_relaxed);
+    stats.graphs_measured = graphs_measured_.load(std::memory_order_relaxed);
+    stats.measurements_reused =
+        measurements_reused_.load(std::memory_order_relaxed);
+    stats.stream_bindings = stream_bindings_.load(std::memory_order_relaxed);
     return stats;
+  }
+
+  void NotifyStreamDestroyed(Stream* stream) override {
+    if (stream == nullptr) {
+      return;
+    }
+    const hipStream_t hip_stream =
+        static_cast<hipStream_t>(stream->platform_specific_handle().stream);
+    absl::MutexLock lock(&mu_);
+    if (bound_stream_.has_value() && *bound_stream_ == hip_stream) {
+      bound_stream_.reset();
+    }
   }
 
   // Executes a built plan on `stream`. `operands` are the XLA operands the
   // graph binds, in order; `workspace` must be at least as large as the plan
-  // needs.
+  // needs. The executions of a measurement are not `counted`: the counter
+  // says what ran for a program.
   absl::Status Execute(const BuiltGraph& built, Stream& stream,
                        absl::Span<const DeviceAddressBase> operands,
                        DeviceAddressBase workspace, const int64_t* dropout_seed,
-                       const int64_t* dropout_offset);
+                       const int64_t* dropout_offset, bool counted = true);
 
  private:
   absl::Status EnsureHandle() ABSL_LOCKS_EXCLUDED(mu_) {
@@ -927,11 +1155,12 @@ class HipDnnImpl : public HipDnn {
   // Builds `spec` and a plan for it, and describes the plan in `plan`. With
   // `engine_id` unset, hipDNN's heuristic picks the engine. Otherwise the plan
   // is built with that engine, and with its workspace limited to
-  // `workspace_limit` if that is set.
+  // `workspace_limit` if that is set. A `candidate` is one of the plans a
+  // measurement compares: it is not announced as the plan of the graph.
   absl::StatusOr<std::unique_ptr<BuiltGraph>> BuildPlan(
       const HipDnnGraphSpec& spec, bool require_determinism,
       std::optional<int64_t> engine_id, std::optional<int64_t> workspace_limit,
-      Stream* stream, HipDnnPlanInfo* plan) {
+      Stream* stream, HipDnnPlanInfo* plan, bool candidate = false) {
     // hipDNN's frontend resolves its backend library on its first call of any
     // kind, and creating a graph object is one. Create the handle before
     // that: creating it is what tells the frontend where to look.
@@ -1007,15 +1236,304 @@ class HipDnnImpl : public HipDnn {
                                               plan->workspace_size, " bytes."));
     }
     plans_built_.fetch_add(1, std::memory_order_relaxed);
-    VLOG(1) << "hipDNN plan built: graph=" << spec.name()
-            << " engine=" << plan->engine_name << " (" << plan->engine_id
-            << ") workspace=" << plan->workspace_size
-            << (require_determinism ? " deterministic" : "");
+    VLOG(candidate ? 2 : 1)
+        << (candidate ? "hipDNN candidate plan built: graph="
+                      : "hipDNN plan built: graph=")
+        << spec.name() << " engine=" << plan->engine_name << " ("
+        << plan->engine_id << ") workspace=" << plan->workspace_size
+        << (require_determinism ? " deterministic" : "");
     return built;
   }
 
+  // The engines that accept `spec`, in the order of hipDNN's heuristic.
+  absl::StatusOr<std::vector<int64_t>> RankedEngines(
+      const HipDnnGraphSpec& spec) {
+    ABSL_RETURN_IF_ERROR(EnsureHandle());
+    BuiltGraph built;
+    ABSL_RETURN_IF_ERROR(SpecGraphBuilder(spec).Build(&built));
+    ABSL_RETURN_IF_ERROR(ToStatus(built.graph.validate(), "invalid graph"));
+    ABSL_ASSIGN_OR_RETURN(ScopedHandle handle, Acquire(/*stream=*/nullptr));
+    ABSL_RETURN_IF_ERROR(
+        ToStatus(built.graph.build_operation_graph(handle.get()),
+                 "cannot lower the graph"));
+    std::vector<int64_t> engines;
+    ABSL_RETURN_IF_ERROR(ToStatus(built.graph.get_ranked_engine_ids(engines),
+                                  "no engine accepts the graph"));
+    return engines;
+  }
+
+  // Allocates the operands of `spec` from `scratch` and gives them values a
+  // graph can run on. Returns nullopt for graphs whose operands cannot be
+  // made up.
+  absl::StatusOr<std::optional<std::vector<DeviceAddressBase>>> ScratchOperands(
+      const HipDnnGraphSpec& spec, Stream& stream, ScratchMemory& scratch) {
+    std::vector<DeviceAddressBase> operands;
+    for (const HipDnnTensorSpec& tensor : spec.tensors()) {
+      if (tensor.has_ragged_offset()) {
+        // Packed sequences: the offsets would have to describe a valid
+        // packing.
+        return std::nullopt;
+      }
+      if (tensor.kind() != HipDnnTensorSpec::OPERAND) {
+        continue;
+      }
+      const std::optional<int64_t> byte_size = OperandByteSize(tensor);
+      if (!byte_size.has_value()) {
+        return std::nullopt;
+      }
+      if (tensor.operand_index() >= static_cast<int64_t>(operands.size())) {
+        operands.resize(tensor.operand_index() + 1);
+      }
+      ABSL_ASSIGN_OR_RETURN(DeviceAddressBase memory,
+                            scratch.Allocate(*byte_size));
+      // What a kernel takes does not depend on the values it computes with,
+      // so zeros do for everything that is data.
+      ABSL_RETURN_IF_ERROR(stream.MemZero(&memory, *byte_size));
+      operands[tensor.operand_index()] = memory;
+    }
+    // Sequence lengths are data that decides how much work attention does,
+    // and the engines differ in what they make of short sequences. A program
+    // that passes lengths has sequences of different lengths: the scratch
+    // lengths are spread evenly from short to full over the batch, the same
+    // way for queries and keys.
+    for (const HipDnnNodeSpec& node : spec.nodes()) {
+      if (!node.has_sdpa()) {
+        continue;
+      }
+      const HipDnnSdpaSpec& sdpa = node.sdpa();
+      auto fill_lengths = [&](int lengths, int sequence) -> absl::Status {
+        const HipDnnTensorSpec& tensor = spec.tensors(lengths);
+        if (tensor.kind() != HipDnnTensorSpec::OPERAND ||
+            tensor.data_type() != dnn::DataType::kInt32 ||
+            spec.tensors(sequence).dims_size() != 4) {
+          return absl::InternalError("Unexpected sequence lengths.");
+        }
+        const int64_t count = *OperandByteSize(tensor) / sizeof(int32_t);
+        const int64_t full_length = spec.tensors(sequence).dims(2);
+        std::vector<int32_t> values(count);
+        for (int64_t i = 0; i < count; ++i) {
+          values[i] = static_cast<int32_t>(
+              std::max<int64_t>(1, full_length * (i + 1) / count));
+        }
+        DeviceAddressBase memory = operands[tensor.operand_index()];
+        ABSL_RETURN_IF_ERROR(
+            stream.Memcpy(&memory, values.data(), count * sizeof(int32_t)));
+        // `values` is read until the copy is done.
+        return stream.BlockHostUntilDone();
+      };
+      if (sdpa.has_seq_len_q()) {
+        ABSL_RETURN_IF_ERROR(fill_lengths(sdpa.seq_len_q(), sdpa.q()));
+      }
+      if (sdpa.has_seq_len_kv()) {
+        ABSL_RETURN_IF_ERROR(fill_lengths(sdpa.seq_len_kv(), sdpa.k()));
+      }
+    }
+    ABSL_RETURN_IF_ERROR(stream.BlockHostUntilDone());
+    return operands;
+  }
+
+  // Runs `spec` with every engine that accepts it and returns the plan of the
+  // fastest one, or nullopt if the graph cannot be measured. See
+  // HipDnnPlanRequest::measure.
+  absl::StatusOr<std::optional<HipDnnPlanInfo>> MeasuredPlan(
+      const HipDnnGraphSpec& spec, const HipDnnPlanRequest& request)
+      ABSL_LOCKS_EXCLUDED(measure_mu_) {
+    std::string key;
+    if (!tsl::SerializeToStringDeterministic(spec, &key)) {
+      return absl::InternalError("Failed to serialize a hipDNN graph.");
+    }
+    key.push_back(request.require_determinism ? 'D' : 'N');
+    // One measurement at a time: they would slow each other down.
+    absl::MutexLock lock(&measure_mu_);
+    if (auto it = measured_.find(key); it != measured_.end()) {
+      return std::optional<HipDnnPlanInfo>(it->second);
+    }
+
+    // What an earlier process found, where the request says to look.
+    HipDnnMeasuredGraph measured;
+    if (request.cache.reads() || request.cache.writes()) {
+      ABSL_ASSIGN_OR_RETURN(const HipDnnInfo info, Info());
+      *measured.mutable_spec() = spec;
+      measured.set_require_determinism(request.require_determinism);
+      measured.set_measured_with(info.Identity());
+      measured.set_device(DeviceIdentity());
+    }
+    if (request.cache.reads()) {
+      if (std::optional<HipDnnPlanInfo> kept =
+              KeptPlan(spec, request, measured)) {
+        measured_.emplace(std::move(key), *kept);
+        return kept;
+      }
+    }
+
+    ABSL_ASSIGN_OR_RETURN(const std::vector<int64_t> engines,
+                          RankedEngines(spec));
+    ABSL_ASSIGN_OR_RETURN(std::unique_ptr<Stream> stream,
+                          executor_->CreateStream());
+    ScratchMemory scratch(executor_, request.allocator, stream.get());
+    ABSL_ASSIGN_OR_RETURN(
+        const std::optional<std::vector<DeviceAddressBase>> operands,
+        ScratchOperands(spec, *stream, scratch));
+    if (!operands.has_value()) {
+      return std::nullopt;
+    }
+    // hipDNN reads the dropout state while a graph executes.
+    const int64_t dropout_seed = 0;
+    const int64_t dropout_offset = 0;
+
+    std::optional<HipDnnPlanInfo> best;
+    DeviceAddressBase workspace;
+    std::string timings;
+    for (const int64_t engine : engines) {
+      HipDnnPlanInfo plan;
+      absl::StatusOr<std::unique_ptr<BuiltGraph>> built =
+          BuildPlan(spec, request.require_determinism, engine,
+                    /*workspace_limit=*/std::nullopt, stream.get(), &plan,
+                    /*candidate=*/true);
+      if (!built.ok()) {
+        // An engine that is filtered out, or that does not build after all.
+        VLOG(2) << "hipDNN engine " << engine << " does not take graph "
+                << spec.name() << ": " << built.status();
+        continue;
+      }
+      if (plan.workspace_size > workspace.size()) {
+        absl::StatusOr<DeviceAddressBase> larger =
+            scratch.Allocate(plan.workspace_size);
+        if (!larger.ok()) {
+          VLOG(2) << "hipDNN engine " << plan.engine_name
+                  << " is not measured: " << larger.status();
+          continue;
+        }
+        workspace = *larger;
+      }
+      const absl::StatusOr<RunTimes> times = TimeRuns(*stream, [&]() {
+        return Execute(
+            **built, *stream, *operands,
+            plan.workspace_size > 0 ? workspace : DeviceAddressBase(),
+            &dropout_seed, &dropout_offset, /*counted=*/false);
+      });
+      if (!times.ok()) {
+        VLOG(1) << "hipDNN engine " << plan.engine_name
+                << " failed to run graph " << spec.name() << ": "
+                << times.status();
+        continue;
+      }
+      plan.execution_ms = times->fastest_ms;
+      // The first run is where the time of a measurement goes: MIOpen
+      // searches for its algorithm in it.
+      absl::StrAppend(&timings, timings.empty() ? "" : ", ", plan.engine_name,
+                      " ", times->fastest_ms, " ms (first run ",
+                      times->first_ms, " ms)");
+      if (!best.has_value() ||
+          times->fastest_ms * kMinSpeedup < *best->execution_ms) {
+        best = std::move(plan);
+      }
+    }
+    // The handle must not keep pointing at the stream of the measurement.
+    stream->BlockHostUntilDone().IgnoreError();
+    Acquire(/*stream=*/nullptr).IgnoreError();
+    if (!best.has_value()) {
+      return std::nullopt;
+    }
+    graphs_measured_.fetch_add(1, std::memory_order_relaxed);
+    VLOG(1) << "hipDNN plan measured: graph=" << spec.name()
+            << " engine=" << best->engine_name << " (" << best->engine_id
+            << ") workspace=" << best->workspace_size
+            << (request.require_determinism ? " deterministic" : "")
+            << " candidates=[" << timings << "]";
+    measured_.emplace(std::move(key), *best);
+    if (request.cache.writes()) {
+      measured.set_engine_id(best->engine_id);
+      measured.set_engine_name(best->engine_name);
+      measured.set_execution_ms(*best->execution_ms);
+      measured.set_candidates(timings);
+      measured.set_workspace_size(best->workspace_size);
+      StoreHipDnnMeasuredGraph(request.cache.directory, measured);
+    }
+    return best;
+  }
+
+  // What is remembered of a measurement of `spec`, without running or
+  // building anything: see HipDnnPlanRequest::remembered_only.
+  absl::StatusOr<HipDnnPlanInfo> RememberedPlan(
+      const HipDnnGraphSpec& spec, const HipDnnPlanRequest& request)
+      ABSL_LOCKS_EXCLUDED(measure_mu_) {
+    std::string key;
+    if (!tsl::SerializeToStringDeterministic(spec, &key)) {
+      return absl::InternalError("Failed to serialize a hipDNN graph.");
+    }
+    key.push_back(request.require_determinism ? 'D' : 'N');
+    absl::MutexLock lock(&measure_mu_);
+    if (auto it = measured_.find(key); it != measured_.end()) {
+      return it->second;
+    }
+    if (request.cache.reads()) {
+      ABSL_ASSIGN_OR_RETURN(const HipDnnInfo info, Info());
+      HipDnnMeasuredGraph measured;
+      *measured.mutable_spec() = spec;
+      measured.set_require_determinism(request.require_determinism);
+      measured.set_measured_with(info.Identity());
+      measured.set_device(DeviceIdentity());
+      if (const std::optional<HipDnnMeasuredGraph> kept =
+              LoadHipDnnMeasuredGraph(request.cache.directory, measured)) {
+        HipDnnPlanInfo plan;
+        plan.engine_id = kept->engine_id();
+        plan.engine_name = kept->engine_name();
+        plan.workspace_size = kept->workspace_size();
+        plan.execution_ms = kept->execution_ms();
+        return plan;
+      }
+    }
+    return absl::NotFoundError(absl::StrCat(
+        "hipDNN graph '", spec.name(), "' has not been measured."));
+  }
+
+  // The plan of the engine `request`'s measurement cache has for the graph
+  // `measured` identifies, or nullopt if it has none that can be used.
+  std::optional<HipDnnPlanInfo> KeptPlan(const HipDnnGraphSpec& spec,
+                                         const HipDnnPlanRequest& request,
+                                         const HipDnnMeasuredGraph& measured) {
+    const std::optional<HipDnnMeasuredGraph> kept =
+        LoadHipDnnMeasuredGraph(request.cache.directory, measured);
+    if (!kept.has_value()) {
+      return std::nullopt;
+    }
+    // The plan is built all the same: it says what the engine needs as a
+    // workspace now, and whether the engine still takes the graph at all. An
+    // entry is from a hipDNN with the same versions, not from the same files.
+    HipDnnPlanInfo plan;
+    const absl::Status built =
+        BuildPlan(spec, request.require_determinism, kept->engine_id(),
+                  /*workspace_limit=*/std::nullopt, /*stream=*/nullptr, &plan,
+                  /*candidate=*/true)
+            .status();
+    if (!built.ok()) {
+      VLOG(1) << "hipDNN engine " << kept->engine_name()
+              << " of the measurement cache does not take graph "
+              << spec.name() << " any more: " << built;
+      return std::nullopt;
+    }
+    plan.execution_ms = kept->execution_ms();
+    measurements_reused_.fetch_add(1, std::memory_order_relaxed);
+    VLOG(1) << "hipDNN plan from the measurement cache: graph=" << spec.name()
+            << " engine=" << plan.engine_name << " (" << plan.engine_id
+            << ") workspace=" << plan.workspace_size
+            << (request.require_determinism ? " deterministic" : "")
+            << " measured=" << kept->execution_ms() << " ms";
+    return plan;
+  }
+
+  // What tells the device of a measurement from other devices.
+  std::string DeviceIdentity() const {
+    const DeviceDescription& device = executor_->GetDeviceDescription();
+    return absl::StrCat(device.name(), ", ", device.platform_version(), ", ",
+                        device.model_str());
+  }
+
   // Locks the handle, creating it if necessary, activates the device and binds
-  // the handle to `stream` (the default stream if null).
+  // the handle to `stream` (the default stream if null) unless it is bound to
+  // that stream already. Nothing that needs the executor's own lock may run
+  // while the handle is held: NotifyStreamDestroyed() is called under it.
   absl::StatusOr<ScopedHandle> Acquire(Stream* stream)
       ABSL_NO_THREAD_SAFETY_ANALYSIS {
     auto lock = std::make_unique<absl::MutexLock>(&mu_);
@@ -1025,9 +1543,15 @@ class HipDnnImpl : public HipDnn {
         stream != nullptr ? static_cast<hipStream_t>(
                                 stream->platform_specific_handle().stream)
                           : nullptr;
-    ABSL_RETURN_IF_ERROR(
-        ToStatus(fe::setHipdnnHandleStream(handle_, hip_stream),
-                 "cannot bind the stream"));
+    if (!bound_stream_.has_value() || *bound_stream_ != hip_stream) {
+      // Not known until hipDNN has accepted the stream.
+      bound_stream_.reset();
+      ABSL_RETURN_IF_ERROR(
+          ToStatus(fe::setHipdnnHandleStream(handle_, hip_stream),
+                   "cannot bind the stream"));
+      bound_stream_ = hip_stream;
+      stream_bindings_.fetch_add(1, std::memory_order_relaxed);
+    }
     return ScopedHandle(std::move(lock), std::move(context), *handle_);
   }
 
@@ -1036,17 +1560,30 @@ class HipDnnImpl : public HipDnn {
   bool initialized_ ABSL_GUARDED_BY(mu_) = false;
   absl::Status init_status_ ABSL_GUARDED_BY(mu_);
   fe::HipdnnHandlePtr handle_ ABSL_GUARDED_BY(mu_);
+  // The stream the handle is bound to; unset while that is not known. Null is
+  // the default stream.
+  std::optional<hipStream_t> bound_stream_ ABSL_GUARDED_BY(mu_);
   HipDnnInfo info_ ABSL_GUARDED_BY(mu_);
+  // Serializes measurements and guards their results. Taken before `mu_`.
+  absl::Mutex measure_mu_;
+  // The plans measurements chose, by serialized graph and determinism.
+  absl::flat_hash_map<std::string, HipDnnPlanInfo> measured_
+      ABSL_GUARDED_BY(measure_mu_);
+  // Copy times in milliseconds, by size in bytes.
+  absl::flat_hash_map<int64_t, double> copy_ms_ ABSL_GUARDED_BY(measure_mu_);
   std::atomic<int64_t> plans_built_{0};
   std::atomic<int64_t> graphs_loaded_{0};
   std::atomic<int64_t> executions_{0};
+  std::atomic<int64_t> graphs_measured_{0};
+  std::atomic<int64_t> measurements_reused_{0};
+  std::atomic<int64_t> stream_bindings_{0};
 };
 
 absl::Status HipDnnImpl::Execute(const BuiltGraph& built, Stream& stream,
                                  absl::Span<const DeviceAddressBase> operands,
                                  DeviceAddressBase workspace,
                                  const int64_t* dropout_seed,
-                                 const int64_t* dropout_offset) {
+                                 const int64_t* dropout_offset, bool counted) {
   return NoThrow("executing a graph", [&]() -> absl::Status {
     if (operands.size() != built.operand_count) {
       return absl::InvalidArgumentError(
@@ -1086,8 +1623,10 @@ absl::Status HipDnnImpl::Execute(const BuiltGraph& built, Stream& stream,
     ABSL_RETURN_IF_ERROR(ToStatus(
         built.graph.execute(handle.get(), variant_pack, workspace.opaque()),
         "graph execution failed"));
-    executions_.fetch_add(1, std::memory_order_relaxed);
-    VLOG(3) << "hipDNN graph executed: " << built.name;
+    if (counted) {
+      executions_.fetch_add(1, std::memory_order_relaxed);
+      VLOG(3) << "hipDNN graph executed: " << built.name;
+    }
     return absl::OkStatus();
   });
 }

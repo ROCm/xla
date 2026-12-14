@@ -23,6 +23,7 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/pass/hlo_pass_interface.h"
+#include "xla/stream_executor/device_address_allocator.h"
 #include "xla/stream_executor/rocm/rocm_hipdnn.h"
 
 namespace xla {
@@ -44,10 +45,19 @@ class HipDnnFusionPlanner : public HloModulePass {
  public:
   // `hipdnn` is the hipDNN of the device the module is compiled for, or the
   // reason there is none. It is only looked at for modules that have such
-  // fusions.
+  // fusions. With `measure` the engine of a fusion is the one that runs it
+  // fastest, with scratch memory from `allocator` if that is not null and
+  // with what `cache` keeps of earlier measurements (see HipDnnPlanRequest);
+  // without it, the first one of hipDNN's heuristic.
   HipDnnFusionPlanner(absl::StatusOr<se::gpu::HipDnn*> hipdnn,
-                      bool require_determinism)
-      : hipdnn_(std::move(hipdnn)), require_determinism_(require_determinism) {}
+                      bool require_determinism, bool measure = false,
+                      se::DeviceAddressAllocator* allocator = nullptr,
+                      se::gpu::HipDnnMeasurementCache cache = {})
+      : hipdnn_(std::move(hipdnn)),
+        require_determinism_(require_determinism),
+        measure_(measure),
+        allocator_(allocator),
+        cache_(std::move(cache)) {}
 
   absl::string_view name() const override { return "hipdnn-fusion-planner"; }
 
@@ -59,6 +69,9 @@ class HipDnnFusionPlanner : public HloModulePass {
  private:
   absl::StatusOr<se::gpu::HipDnn*> hipdnn_;
   const bool require_determinism_;
+  const bool measure_;
+  se::DeviceAddressAllocator* allocator_;
+  const se::gpu::HipDnnMeasurementCache cache_;
 };
 
 }  // namespace gpu

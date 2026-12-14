@@ -452,6 +452,34 @@ TEST_F(HipDnnCustomCallCompilerTest, DeterminismIsPartOfTheQuestion) {
   EXPECT_THAT(compiled_graphs_, IsEmpty());
 }
 
+TEST_F(HipDnnCustomCallCompilerTest,
+       MeasuresTheEnginesWhereTheCompilerAutotunes) {
+  FakeHipDnn hipdnn(/*workspace_size=*/512);
+  ASSERT_OK_AND_ASSIGN(module_,
+                       ParseAndReturnVerifiedModule(ForwardHlo(Config())));
+  se::gpu::HipDnnMeasurementCache cache;
+  cache.directory = "/kept";
+  cache.read = false;
+  HipDnnCustomCallCompiler measuring(&hipdnn, compiled_graphs_,
+                                     /*measure=*/true, cache);
+  EXPECT_THAT(RunHloPass(&measuring, module_.get()), IsOkAndHolds(true));
+  ASSERT_THAT(hipdnn.compile_requests, SizeIs(1));
+  EXPECT_TRUE(hipdnn.compile_requests[0].measure);
+  // What is measured is kept where the compiler says, the way it says.
+  EXPECT_EQ(hipdnn.compile_requests[0].cache.directory, "/kept");
+  EXPECT_FALSE(hipdnn.compile_requests[0].cache.read);
+  EXPECT_TRUE(hipdnn.compile_requests[0].cache.write);
+  // This stage of the compilation has no allocator: the scratch operands of
+  // the measurement come from the device.
+  EXPECT_EQ(hipdnn.compile_requests[0].allocator, nullptr);
+
+  // Without it, the engine is the first one of hipDNN's heuristic.
+  EXPECT_THAT(Compile(ForwardHlo(Config()), &hipdnn), IsOkAndHolds(true));
+  ASSERT_THAT(hipdnn.compile_requests, SizeIs(2));
+  EXPECT_FALSE(hipdnn.compile_requests[1].measure);
+  EXPECT_THAT(hipdnn.compile_requests[1].cache.directory, IsEmpty());
+}
+
 TEST_F(HipDnnCustomCallCompilerTest, ReportsWhyHipDnnCannotRunACall) {
   // Without the flag.
   EXPECT_THAT(Compile(ForwardHlo(Config()),

@@ -52,13 +52,23 @@ absl::StatusOr<stream_executor::gpu::HipDnnGraphSpec> HipDnnFmhaSpec(
 // run fails the compilation with an error that says why: hipDNN is disabled or
 // unusable, it has no engine for the call, or none that satisfies the
 // determinism the module asks for.
+//
+// hipDNN has several attention engines, and which one is the fastest depends
+// on the shapes and the masks of a call. With `measure` the engine of a call
+// is chosen by running them, or is the one `cache` has from an earlier
+// measurement (see HipDnnPlanRequest::measure); without it, it is the first
+// one of hipDNN's heuristic.
 class HipDnnCustomCallCompiler : public HloModulePass {
  public:
   // `hipdnn` is the hipDNN of the device the module is compiled for, or the
   // reason there is none.
   HipDnnCustomCallCompiler(absl::StatusOr<se::gpu::HipDnn*> hipdnn,
-                           BinaryMap& compilation_results)
-      : hipdnn_(std::move(hipdnn)), compilation_results_(compilation_results) {}
+                           BinaryMap& compilation_results, bool measure = false,
+                           se::gpu::HipDnnMeasurementCache cache = {})
+      : hipdnn_(std::move(hipdnn)),
+        compilation_results_(compilation_results),
+        measure_(measure),
+        cache_(std::move(cache)) {}
 
   absl::string_view name() const override {
     return "hipdnn-custom-call-compiler";
@@ -72,6 +82,8 @@ class HipDnnCustomCallCompiler : public HloModulePass {
  private:
   absl::StatusOr<se::gpu::HipDnn*> hipdnn_;
   BinaryMap& compilation_results_;
+  const bool measure_;
+  const se::gpu::HipDnnMeasurementCache cache_;
 };
 
 }  // namespace gpu

@@ -37,8 +37,11 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
+#include "tsl/platform/path.h"
+#include "xla/backends/gpu/hlo/transforms/cudnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_utils.h"
 #include "xla/backends/gpu/tests/conv_fusion_test_cases.h"
 #include "xla/backends/gpu/tests/hipdnn_test_util.h"
@@ -63,6 +66,8 @@ limitations under the License.
 #include "xla/stream_executor/rocm/rocm_hipdnn.h"
 #include "xla/tests/hlo_interpreter_reference_mixin.h"
 #include "xla/tests/test_utils.h"
+#include "xla/tsl/platform/env.h"
+#include "xla/tsl/testing/temporary_directory.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
@@ -407,9 +412,16 @@ class HipDnnConvolutionTest
     return hipdnn_ != nullptr ? hipdnn_->stats() : se::gpu::HipDnnStats();
   }
 
-  HloModuleConfig Config(bool enable_hipdnn) const {
+  // With `measure` the compiler times hipDNN's engines, as it does where it
+  // autotunes: which engine runs a graph, and whether an epilogue is fused,
+  // then depends on the device. Without it hipDNN's heuristic decides, and
+  // what a module is compiled to is the same everywhere.
+  HloModuleConfig Config(bool enable_hipdnn, bool measure = true) const {
     HloModuleConfig config = GetModuleConfigForTest();
     config.mutable_debug_options().set_xla_gpu_enable_hipdnn(enable_hipdnn);
+    if (!measure) {
+      config.mutable_debug_options().set_xla_gpu_autotune_level(0);
+    }
     return config;
   }
 
@@ -449,8 +461,14 @@ class HipDnnConvolutionTest
                   : 0);
     EXPECT_EQ(backends.hipdnn_dgrad, expect == Expect::kDgrad ? 1 : 0);
     EXPECT_EQ(backends.hipdnn_wgrad, expect == Expect::kWgrad ? 1 : 0);
-    EXPECT_EQ(backends.hipdnn_with_epilogue,
-              expect == Expect::kFpropWithEpilogue ? 1 : 0);
+    if (expect == Expect::kFpropWithEpilogue &&
+        IsHipDnnMeasurementEnabled(config.debug_options())) {
+      // The epilogue is fused if that is not slower than leaving it to XLA.
+      EXPECT_LE(backends.hipdnn_with_epilogue, 1);
+    } else {
+      EXPECT_EQ(backends.hipdnn_with_epilogue,
+                expect == Expect::kFpropWithEpilogue ? 1 : 0);
+    }
 
     const se::gpu::HipDnnStats before = Stats();
     if (expect == Expect::kMIOpenUnverified) {
@@ -492,25 +510,54 @@ class HipDnnConvolutionCaseTest
     : public HipDnnConvolutionTest,
       public ::testing::WithParamInterface<ConvCase> {};
 
+// What a convolution of `conv_case` with elements of `type` is expected to
+// run with.
+Expect ExpectFor(const ConvCase& conv_case, const TypeCase& type) {
+  if (type.hlo_type == "bf16" &&
+      conv_case.expect == Expect::kFpropWithEpilogue) {
+    // XLA computes a bf16 bias and rectifier in f32, between converts, which
+    // is not the epilogue hipDNN fuses: the convolution goes to hipDNN alone.
+    return Expect::kFprop;
+  }
+  return conv_case.expect;
+}
+
+std::vector<TypeCase> TypeCases() {
+  return {TypeCase{"f32", ErrorSpec{1e-3, 1e-3}},
+          TypeCase{"f16", ErrorSpec{5e-2, 5e-2}},
+          TypeCase{"bf16", ErrorSpec{2e-1, 2e-1}}};
+}
+
+// What hipDNN's heuristic sends where: without measurements every graph
+// hipDNN takes runs through it, epilogue included.
 TEST_P(HipDnnConvolutionCaseTest, RunsWhereExpectedAndMatchesReference) {
   std::string reason;
   if (!HipDnnRunsConvolutions(&reason)) {
     GTEST_SKIP() << reason;
   }
   const ConvCase& conv_case = GetParam();
-  for (const TypeCase& type : {TypeCase{"f32", ErrorSpec{1e-3, 1e-3}},
-                               TypeCase{"f16", ErrorSpec{5e-2, 5e-2}},
-                               TypeCase{"bf16", ErrorSpec{2e-1, 2e-1}}}) {
+  for (const TypeCase& type : TypeCases()) {
     SCOPED_TRACE(type.hlo_type);
-    Expect expect = conv_case.expect;
-    if (type.hlo_type == "bf16" && expect == Expect::kFpropWithEpilogue) {
-      // XLA computes a bf16 bias and rectifier in f32, between converts, which
-      // is not the epilogue hipDNN fuses: the convolution goes to hipDNN
-      // alone.
-      expect = Expect::kFprop;
-    }
-    RunAndCheck(WithType(conv_case.hlo, type.hlo_type), expect, type.error,
-                Config(/*enable_hipdnn=*/true));
+    RunAndCheck(WithType(conv_case.hlo, type.hlo_type),
+                ExpectFor(conv_case, type), type.error,
+                Config(/*enable_hipdnn=*/true, /*measure=*/false));
+  }
+}
+
+// The same cases the way a compilation runs by default: the engines are
+// timed, a channels-last convolution keeps its layout, and an epilogue is
+// fused where that is not slower. Whatever is chosen computes the same.
+TEST_P(HipDnnConvolutionCaseTest, MeasuredChoicesMatchReference) {
+  std::string reason;
+  if (!HipDnnRunsConvolutions(&reason)) {
+    GTEST_SKIP() << reason;
+  }
+  const ConvCase& conv_case = GetParam();
+  for (const TypeCase& type : TypeCases()) {
+    SCOPED_TRACE(type.hlo_type);
+    RunAndCheck(WithType(conv_case.hlo, type.hlo_type),
+                ExpectFor(conv_case, type), type.error,
+                Config(/*enable_hipdnn=*/true, /*measure=*/true));
   }
 }
 
@@ -522,8 +569,24 @@ TEST_P(HipDnnConvolutionCaseTest, ChannelsLastLayout) {
     GTEST_SKIP() << reason;
   }
   const ConvCase& conv_case = GetParam();
-  HloModuleConfig config = Config(/*enable_hipdnn=*/true);
-  config.mutable_debug_options().set_xla_gpu_force_conv_nhwc(true);
+  for (const bool measure : {false, true}) {
+    SCOPED_TRACE(measure ? "measured" : "not measured");
+    HloModuleConfig config = Config(/*enable_hipdnn=*/true, measure);
+    config.mutable_debug_options().set_xla_gpu_force_conv_nhwc(true);
+    RunAndCheck(WithType(conv_case.hlo, "f32"), conv_case.expect,
+                ErrorSpec{1e-3, 1e-3}, config);
+  }
+}
+
+// And channels-first, which a program can ask for as well.
+TEST_P(HipDnnConvolutionCaseTest, ChannelsFirstLayout) {
+  std::string reason;
+  if (!HipDnnRunsConvolutions(&reason)) {
+    GTEST_SKIP() << reason;
+  }
+  const ConvCase& conv_case = GetParam();
+  HloModuleConfig config = Config(/*enable_hipdnn=*/true, /*measure=*/true);
+  config.mutable_debug_options().set_xla_gpu_force_conv_nchw(true);
   RunAndCheck(WithType(conv_case.hlo, "f32"), conv_case.expect,
               ErrorSpec{1e-3, 1e-3}, config);
 }
@@ -650,7 +713,8 @@ TEST_F(HipDnnConvolutionTest, SeveralConvolutionsInOneModule) {
   if (!HipDnnRunsConvolutions(&reason)) {
     GTEST_SKIP() << reason;
   }
-  const HloModuleConfig config = Config(/*enable_hipdnn=*/true);
+  const HloModuleConfig config =
+      Config(/*enable_hipdnn=*/true, /*measure=*/false);
   std::string optimized_hlo;
   ASSERT_OK_AND_ASSIGN(
       const ConvolutionBackends backends,
@@ -746,15 +810,144 @@ TEST_F(HipDnnConvolutionTest, RepeatedExecution) {
   EXPECT_EQ(after.executions, before.executions + 3 * (kRepeats + 1));
 }
 
+// With autotuning the engine of a graph is the one that ran it fastest while
+// the module was compiled. hipDNN remembers it: a graph is measured once.
+TEST_F(HipDnnConvolutionTest, EnginesAreChosenByMeasurement) {
+  std::string reason;
+  if (!HipDnnRunsConvolutions(&reason)) {
+    GTEST_SKIP() << reason;
+  }
+  const HloModuleConfig config = Config(/*enable_hipdnn=*/true);
+  const se::gpu::HipDnnStats before = Stats();
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized,
+                       GetOptimizedModule(kLayerAndGradients, config));
+  const se::gpu::HipDnnStats compiled = Stats();
+  // The three convolutions of the module, here or in a test that ran before.
+  EXPECT_GE(compiled.graphs_measured, 3);
+  // What ran for the measurements is not what ran for a program.
+  EXPECT_EQ(compiled.executions, before.executions);
+
+  const std::vector<const HloFusionInstruction*> fusions =
+      HipDnnFusions(*optimized);
+  ASSERT_EQ(fusions.size(), 3);
+  for (const HloFusionInstruction* fusion : fusions) {
+    SCOPED_TRACE(fusion->ToString());
+    ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnGraphSpec spec,
+                         HipDnnConvFusionSpec(*fusion));
+    se::gpu::HipDnnPlanRequest request;
+    request.measure = true;
+    ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnPlanInfo plan,
+                         hipdnn_->Probe(spec, request));
+    EXPECT_THAT(
+        plan.engine_name,
+        ::testing::AnyOf("MIOPEN_ENGINE", "MIOPEN_ENGINE_DETERMINISTIC"));
+    EXPECT_EQ(PlanId(*fusion), plan.engine_id);
+    ASSERT_TRUE(plan.execution_ms.has_value());
+    EXPECT_GT(*plan.execution_ms, 0);
+  }
+  EXPECT_EQ(Stats().graphs_measured, compiled.graphs_measured);
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<VerifiedHloModule> module,
+      ParseAndReturnVerifiedModule(kLayerAndGradients, config));
+  EXPECT_TRUE(RunAndCompare(std::move(module), ErrorSpec{1e-3, 1e-3}));
+}
+
+// What hipDNN measures for a module is kept in the autotune cache directory of
+// the module, if it has one, the way the mode of the cache says. A graph the
+// process has measured is not measured again, with or without a directory, so
+// every compilation here has a convolution of its own. That a later process
+// takes its engines from the directory is tested where a second hipDNN can be
+// created (rocm_hipdnn_test).
+TEST_F(HipDnnConvolutionTest, MeasurementsAreKeptInTheAutotuneCache) {
+  std::string reason;
+  if (!HipDnnRunsConvolutions(&reason)) {
+    GTEST_SKIP() << reason;
+  }
+  ASSERT_OK_AND_ASSIGN(
+      const tsl::testing::TemporaryDirectory directory,
+      tsl::testing::TemporaryDirectory::CreateForCurrentTestcase());
+  auto hlo = [](int batch) {
+    return absl::StrReplaceAll(R"(
+  ENTRY e {
+    x = f32[BATCH,5,9,7] parameter(0)
+    w = f32[6,5,3,3] parameter(1)
+    ROOT conv = f32[BATCH,6,9,7] convolution(x, w),
+      window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_oi01->bf01
+  })",
+                               {{"BATCH", absl::StrCat(batch)}});
+  };
+  // The entries hipDNN keeps: in a directory of their own, next to what the
+  // autotuner keeps.
+  auto kept = [&]() {
+    std::vector<std::string> files;
+    tsl::Env::Default()
+        ->GetChildren(tsl::io::JoinPath(directory.path(), "hipdnn"), &files)
+        .IgnoreError();
+    return files;
+  };
+  // Compiles the convolution with `batch` and returns how many graphs that
+  // measured.
+  auto measured_for = [&](int batch, const HloModuleConfig& config) {
+    const se::gpu::HipDnnStats before = Stats();
+    EXPECT_OK(GetOptimizedModule(hlo(batch), config));
+    return Stats().graphs_measured - before.graphs_measured;
+  };
+
+  // No directory: measured, and kept nowhere.
+  HloModuleConfig config = Config(/*enable_hipdnn=*/true);
+  EXPECT_EQ(measured_for(3, config), 1);
+  EXPECT_THAT(kept(), ::testing::IsEmpty());
+
+  // With one: measured and kept.
+  config.mutable_debug_options().set_xla_autotune_cache_dir(directory.path());
+  EXPECT_EQ(measured_for(4, config), 1);
+  EXPECT_THAT(kept(), ::testing::ElementsAre(
+                          ::testing::AllOf(::testing::StartsWith("conv_fprop_"),
+                                           ::testing::EndsWith(".textproto"))));
+  // What the process has measured is not written again for another module.
+  EXPECT_EQ(measured_for(4, config), 0);
+
+  // A cache that is only read is not added to.
+  config.mutable_debug_options().set_xla_autotune_cache_mode(
+      DebugOptions::AUTOTUNE_CACHE_MODE_READ);
+  EXPECT_EQ(measured_for(5, config), 1);
+  EXPECT_THAT(kept(), ::testing::SizeIs(1));
+
+  // The flags the autotune cache had before still say where it is.
+  HloModuleConfig deprecated = Config(/*enable_hipdnn=*/true);
+  deprecated.mutable_debug_options().set_xla_gpu_per_fusion_autotune_cache_dir(
+      directory.path());
+  deprecated.mutable_debug_options()
+      .set_xla_gpu_experimental_autotune_cache_mode(
+          DebugOptions::AUTOTUNE_CACHE_MODE_WRITE_ONLY);
+  EXPECT_EQ(measured_for(6, deprecated), 1);
+  EXPECT_THAT(kept(), ::testing::SizeIs(2));
+
+  // A compilation that does not measure has nothing to keep.
+  HloModuleConfig unmeasured =
+      Config(/*enable_hipdnn=*/true, /*measure=*/false);
+  unmeasured.mutable_debug_options().set_xla_autotune_cache_dir(
+      directory.path());
+  EXPECT_EQ(measured_for(7, unmeasured), 0);
+  EXPECT_THAT(kept(), ::testing::SizeIs(2));
+
+  // The module compiles to hipDNN and computes the convolution as before.
+  config.mutable_debug_options().set_xla_autotune_cache_mode(
+      DebugOptions::AUTOTUNE_CACHE_MODE_UPDATE);
+  RunAndCheck(hlo(4), Expect::kFprop, ErrorSpec{1e-3, 1e-3}, config);
+}
+
 // With --xla_gpu_deterministic_ops the plans come from hipDNN's deterministic
 // convolution engine, and two compilations of the module compute the same
-// bits.
+// bits. Without autotuning they come from the engine hipDNN's heuristic ranks
+// first.
 TEST_F(HipDnnConvolutionTest, DeterministicOpsSelectTheDeterministicEngine) {
   std::string reason;
   if (!HipDnnRunsConvolutions(&reason)) {
     GTEST_SKIP() << reason;
   }
-  HloModuleConfig config = Config(/*enable_hipdnn=*/true);
+  HloModuleConfig config = Config(/*enable_hipdnn=*/true, /*measure=*/false);
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> default_module,
                        GetOptimizedModule(kLayerAndGradients, config));
   config.mutable_debug_options().set_xla_gpu_deterministic_ops(true);

@@ -521,6 +521,252 @@ TEST_F(HipDnnConvFusionTest, UnusableHipDnnIsNotAnError) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// With measurements: an epilogue is fused where that is faster.
+
+// A hipDNN that runs a convolution in `conv_ms` and a convolution with its
+// epilogue in `fused_ms`, when it is asked to measure.
+FakeHipDnn::Planner TimedPlanner(double fused_ms, double conv_ms) {
+  return [=](const se::gpu::HipDnnGraphSpec& spec,
+             const se::gpu::HipDnnPlanRequest& request)
+             -> absl::StatusOr<se::gpu::HipDnnPlanInfo> {
+    se::gpu::HipDnnPlanInfo plan{FakeHipDnn::kEngineId, "FAKE_ENGINE", 0};
+    if (request.measure) {
+      plan.execution_ms = spec.nodes_size() > 1 ? fused_ms : conv_ms;
+    }
+    return plan;
+  };
+}
+
+class HipDnnMeasuredConvFusionTest : public HipDnnConvFusionTest {
+ protected:
+  // Fuses kForwardBiasRelu with a delegate that measures.
+  void FuseMeasured(FakeHipDnn* hipdnn,
+                    const se::gpu::HipDnnMeasurementCache& cache = {}) {
+    ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(
+                                      WithType(kForwardBiasRelu, "f32")));
+    delegate_ = std::make_unique<HipDnnConvFusionDelegate>(
+        hipdnn, /*require_determinism=*/false, /*measure=*/true,
+        /*allocator=*/nullptr, cache);
+    ConvFusionRewriter rewriter(device_, delegate_.get());
+    EXPECT_THAT(RunHloPass(&rewriter, module_.get()), IsOkAndHolds(true));
+  }
+
+  // Whether the one fusion of the module has the epilogue.
+  bool EpilogueIsFused() {
+    const std::vector<HloFusionInstruction*> fusions =
+        DnnFusions(module_.get());
+    EXPECT_THAT(fusions, SizeIs(1));
+    return !fusions.empty() &&
+           fusions[0]->fused_expression_root()->opcode() == HloOpcode::kMaximum;
+  }
+
+  // The result of the convolution of kForwardBiasRelu: f32[2,4,8,8].
+  static constexpr int64_t kConvResultBytes = 2 * 4 * 8 * 8 * 4;
+
+  std::unique_ptr<HloModule> module_;
+  std::unique_ptr<HipDnnConvFusionDelegate> delegate_;
+};
+
+TEST_F(HipDnnMeasuredConvFusionTest, EpilogueIsFusedWhereThatIsNotSlower) {
+  // The epilogue costs 0.2 ms as a kernel of its own. Fused it costs 0.1 ms.
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/1.0, /*conv_ms=*/0.9));
+  hipdnn.copy_ms = 0.2;
+  FuseMeasured(&hipdnn);
+  EXPECT_TRUE(EpilogueIsFused());
+  EXPECT_EQ(delegate_->accepted_fusions(), 1);
+  EXPECT_EQ(delegate_->slower_epilogues(), 0);
+  EXPECT_EQ(delegate_->unfused_convolutions(), 0);
+
+  // hipDNN measured the fusion, then the convolution it would run without
+  // the epilogue, and what moving the result of the convolution costs.
+  ASSERT_THAT(hipdnn.probed, SizeIs(2));
+  EXPECT_EQ(hipdnn.probed[0].name(), "conv_fprop_bias_relu");
+  EXPECT_EQ(hipdnn.probed[1].name(), "conv_fprop");
+  for (const se::gpu::HipDnnPlanRequest& request : hipdnn.probe_requests) {
+    EXPECT_TRUE(request.measure);
+    EXPECT_FALSE(request.engine_id.has_value());
+    // Nothing says where to keep the measurements.
+    EXPECT_THAT(request.cache.directory, IsEmpty());
+  }
+  EXPECT_THAT(hipdnn.copies_measured, ElementsAre(kConvResultBytes));
+  EXPECT_THAT(hipdnn.copy_cache.directory, IsEmpty());
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest, MeasurementsAreKeptWhereTheCompilerSays) {
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/1.0, /*conv_ms=*/0.9));
+  hipdnn.copy_ms = 0.2;
+  se::gpu::HipDnnMeasurementCache cache;
+  cache.directory = "/kept";
+  cache.write = false;
+  FuseMeasured(&hipdnn, cache);
+  EXPECT_TRUE(EpilogueIsFused());
+
+  // All three measurements of the decision: the fusion, its convolution and
+  // the copy.
+  ASSERT_THAT(hipdnn.probe_requests, SizeIs(2));
+  for (const se::gpu::HipDnnPlanRequest& request : hipdnn.probe_requests) {
+    EXPECT_EQ(request.cache.directory, "/kept");
+    EXPECT_TRUE(request.cache.read);
+    EXPECT_FALSE(request.cache.write);
+  }
+  EXPECT_THAT(hipdnn.copies_measured, ElementsAre(kConvResultBytes));
+  EXPECT_EQ(hipdnn.copy_cache.directory, "/kept");
+  EXPECT_FALSE(hipdnn.copy_cache.write);
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest, EpilogueIsLeftToXlaWhereThatIsFaster) {
+  // hipDNN is slow with the epilogue: 1.1 ms more, for what XLA does in
+  // 0.2 ms.
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/2.0, /*conv_ms=*/0.9));
+  hipdnn.copy_ms = 0.2;
+  FuseMeasured(&hipdnn);
+  EXPECT_FALSE(EpilogueIsFused());
+  EXPECT_EQ(delegate_->accepted_fusions(), 1);
+  EXPECT_EQ(delegate_->slower_epilogues(), 1);
+  EXPECT_EQ(delegate_->unfused_convolutions(), 0);
+
+  // The convolution is still hipDNN's, with the engine it measured.
+  const std::vector<HloFusionInstruction*> fusions = DnnFusions(module_.get());
+  ASSERT_THAT(fusions, SizeIs(1));
+  EXPECT_EQ(fusions[0]->operand_count(), 2);
+  ASSERT_OK_AND_ASSIGN(const GpuBackendConfig config,
+                       fusions[0]->backend_config<GpuBackendConfig>());
+  EXPECT_EQ(config.fusion_backend_config().cudnn_fusion_config().plan_id(),
+            FakeHipDnn::kEngineId);
+  // The bias and the rectifier stay where they were.
+  const HloInstruction* root = module_->entry_computation()->root_instruction();
+  EXPECT_EQ(root->opcode(), HloOpcode::kMaximum);
+  EXPECT_EQ(root->operand(0)->opcode(), HloOpcode::kAdd);
+  EXPECT_EQ(root->operand(0)->operand(0), fusions[0]);
+  EXPECT_EQ(FindOpcode(module_.get(), HloOpcode::kCustomCall), nullptr);
+
+  // The rewriter offers the convolution alone after the fusion was turned
+  // down: the same graph hipDNN was asked about for the comparison.
+  ASSERT_THAT(hipdnn.probed, SizeIs(3));
+  EXPECT_EQ(hipdnn.probed[0].name(), "conv_fprop_bias_relu");
+  EXPECT_THAT(hipdnn.probed[1], EqualsProto(hipdnn.probed[2]));
+  EXPECT_EQ(hipdnn.probed[2].name(), "conv_fprop");
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest, NothingRememberedNothingDecided) {
+  // The delegate first asks what is remembered of the fusion. Nothing is.
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/2.0, /*conv_ms=*/0.9));
+  hipdnn.copy_ms = 0.2;
+  FuseMeasured(&hipdnn);
+  EXPECT_FALSE(EpilogueIsFused());
+  ASSERT_THAT(hipdnn.remembered_probes, SizeIs(1));
+  EXPECT_EQ(hipdnn.remembered_probes[0].name(), "conv_fprop_bias_relu");
+  // So the fusion is measured, as above.
+  ASSERT_THAT(hipdnn.probed, SizeIs(3));
+  EXPECT_EQ(hipdnn.probed[0].name(), "conv_fprop_bias_relu");
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest,
+       ASlowerEpilogueThatIsRememberedNeedsNoPlan) {
+  // The fusion and its convolution were measured before: by this process, or
+  // by one that kept what it measured.
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/2.0, /*conv_ms=*/0.9));
+  hipdnn.copy_ms = 0.2;
+  hipdnn.remembers = true;
+  FuseMeasured(&hipdnn);
+  EXPECT_FALSE(EpilogueIsFused());
+  EXPECT_EQ(delegate_->accepted_fusions(), 1);
+  EXPECT_EQ(delegate_->slower_epilogues(), 1);
+  EXPECT_EQ(delegate_->unfused_convolutions(), 0);
+
+  // What is remembered of the two settled it.
+  ASSERT_THAT(hipdnn.remembered_probes, SizeIs(2));
+  EXPECT_EQ(hipdnn.remembered_probes[0].name(), "conv_fprop_bias_relu");
+  EXPECT_EQ(hipdnn.remembered_probes[1].name(), "conv_fprop");
+  // hipDNN was never asked for a plan of the fusion, only for the one of the
+  // convolution it runs.
+  ASSERT_THAT(hipdnn.probed, SizeIs(1));
+  EXPECT_EQ(hipdnn.probed[0].name(), "conv_fprop");
+  EXPECT_FALSE(hipdnn.probe_requests[0].remembered_only);
+  EXPECT_THAT(hipdnn.copies_measured, ElementsAre(kConvResultBytes));
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest, AFasterEpilogueThatIsRememberedIsPlanned) {
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/1.0, /*conv_ms=*/0.9));
+  hipdnn.copy_ms = 0.2;
+  hipdnn.remembers = true;
+  FuseMeasured(&hipdnn);
+  EXPECT_TRUE(EpilogueIsFused());
+  EXPECT_EQ(delegate_->accepted_fusions(), 1);
+  EXPECT_EQ(delegate_->slower_epilogues(), 0);
+  ASSERT_THAT(hipdnn.remembered_probes, SizeIs(2));
+  // The fusion it keeps is one hipDNN has a plan for now.
+  ASSERT_THAT(hipdnn.probed, SizeIs(2));
+  EXPECT_EQ(hipdnn.probed[0].name(), "conv_fprop_bias_relu");
+  EXPECT_EQ(hipdnn.probed[1].name(), "conv_fprop");
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest, EqualTimesKeepTheEpilogueInHipDnn) {
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/1.25, /*conv_ms=*/1.0));
+  hipdnn.copy_ms = 0.25;
+  FuseMeasured(&hipdnn);
+  EXPECT_TRUE(EpilogueIsFused());
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest, ACopyThatCannotBeMeasuredCountsAsFree) {
+  // Nothing to say what the epilogue costs outside of hipDNN: the fusion has
+  // to be as fast as the convolution alone to be kept.
+  FakeHipDnn slower(TimedPlanner(/*fused_ms=*/1.0, /*conv_ms=*/0.9));
+  slower.copy_ms = absl::ResourceExhaustedError("no device memory");
+  FuseMeasured(&slower);
+  EXPECT_FALSE(EpilogueIsFused());
+  EXPECT_EQ(delegate_->slower_epilogues(), 1);
+
+  FakeHipDnn as_fast(TimedPlanner(/*fused_ms=*/0.9, /*conv_ms=*/0.9));
+  as_fast.copy_ms = absl::ResourceExhaustedError("no device memory");
+  FuseMeasured(&as_fast);
+  EXPECT_TRUE(EpilogueIsFused());
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest, NothingToCompareWithKeepsTheEpilogue) {
+  // hipDNN only has an engine for the convolution together with its
+  // epilogue.
+  FakeHipDnn only_fused([](const se::gpu::HipDnnGraphSpec& spec,
+                           const se::gpu::HipDnnPlanRequest&)
+                            -> absl::StatusOr<se::gpu::HipDnnPlanInfo> {
+    if (spec.nodes_size() == 1) {
+      return absl::UnimplementedError("no engine accepts the graph");
+    }
+    se::gpu::HipDnnPlanInfo plan{FakeHipDnn::kEngineId, "FAKE_ENGINE", 0};
+    plan.execution_ms = 5.0;
+    return plan;
+  });
+  FuseMeasured(&only_fused);
+  EXPECT_TRUE(EpilogueIsFused());
+  EXPECT_THAT(only_fused.copies_measured, IsEmpty());
+
+  // The graphs could not be measured (see HipDnnPlanRequest::measure): the
+  // plans have no times, and hipDNN's epilogue is taken as without
+  // measurements.
+  FakeHipDnn untimed;
+  FuseMeasured(&untimed);
+  EXPECT_TRUE(EpilogueIsFused());
+  ASSERT_THAT(untimed.probed, SizeIs(1));
+  EXPECT_TRUE(untimed.probe_requests[0].measure);
+  EXPECT_THAT(untimed.copies_measured, IsEmpty());
+}
+
+TEST_F(HipDnnMeasuredConvFusionTest,
+       ConvolutionsWithoutEpilogueAreNotCompared) {
+  ASSERT_OK_AND_ASSIGN(module_, ParseAndReturnVerifiedModule(kForward));
+  FakeHipDnn hipdnn(TimedPlanner(/*fused_ms=*/2.0, /*conv_ms=*/0.9));
+  HipDnnConvFusionDelegate delegate(&hipdnn, /*require_determinism=*/false,
+                                    /*measure=*/true);
+  ConvFusionRewriter rewriter(device_, &delegate);
+  EXPECT_THAT(RunHloPass(&rewriter, module_.get()), IsOkAndHolds(true));
+  EXPECT_THAT(DnnFusions(module_.get()), SizeIs(1));
+  ASSERT_THAT(hipdnn.probed, SizeIs(1));
+  EXPECT_TRUE(hipdnn.probe_requests[0].measure);
+  EXPECT_THAT(hipdnn.copies_measured, IsEmpty());
+  EXPECT_EQ(delegate.slower_epilogues(), 0);
+}
+
 // The custom call a convolution goes back to is the one ConvRewriter would
 // have made of it, had hipDNN never been asked: same target, operands, window,
 // dimension numbers and group count.
@@ -762,7 +1008,8 @@ TEST_F(HipDnnConvFusionSpecTest, Gradients) {
   EXPECT_THAT(wgrad.nodes(0).conv().post_padding(), ElementsAre(1, 1));
 }
 
-TEST_F(HipDnnConvFusionSpecTest, OneSpatialDimensionGetsADummyOne) {
+TEST_F(HipDnnConvFusionSpecTest, OneSpatialDimensionIsAGraphOfRankThree) {
+  // [N, C, W], without the dummy dimension a cuDNN graph needs.
   constexpr absl::string_view kHlo = R"(
     ENTRY e {
       x = f16[2,3,16] parameter(0)
@@ -773,13 +1020,81 @@ TEST_F(HipDnnConvFusionSpecTest, OneSpatialDimensionGetsADummyOne) {
     })";
   ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnGraphSpec spec, Spec(kHlo));
   EXPECT_EQ(spec.io_data_type(), se::dnn::DataType::kHalf);
-  EXPECT_THAT(spec.tensors(0).dims(), ElementsAre(2, 3, 1, 16));
-  EXPECT_THAT(spec.tensors(1).dims(), ElementsAre(4, 3, 1, 5));
-  EXPECT_THAT(spec.tensors(2).dims(), ElementsAre(2, 4, 1, 8));
-  EXPECT_THAT(spec.nodes(0).conv().pre_padding(), ElementsAre(0, 2));
-  EXPECT_THAT(spec.nodes(0).conv().post_padding(), ElementsAre(0, 2));
-  EXPECT_THAT(spec.nodes(0).conv().stride(), ElementsAre(1, 2));
-  EXPECT_THAT(spec.nodes(0).conv().dilation(), ElementsAre(1, 1));
+  EXPECT_THAT(spec.tensors(0).dims(), ElementsAre(2, 3, 16));
+  EXPECT_THAT(spec.tensors(0).strides(), ElementsAre(48, 16, 1));
+  EXPECT_THAT(spec.tensors(1).dims(), ElementsAre(4, 3, 5));
+  EXPECT_THAT(spec.tensors(1).strides(), ElementsAre(15, 5, 1));
+  EXPECT_THAT(spec.tensors(2).dims(), ElementsAre(2, 4, 8));
+  EXPECT_THAT(spec.tensors(2).strides(), ElementsAre(32, 8, 1));
+  EXPECT_THAT(spec.nodes(0).conv().pre_padding(), ElementsAre(2));
+  EXPECT_THAT(spec.nodes(0).conv().post_padding(), ElementsAre(2));
+  EXPECT_THAT(spec.nodes(0).conv().stride(), ElementsAre(2));
+  EXPECT_THAT(spec.nodes(0).conv().dilation(), ElementsAre(1));
+}
+
+TEST_F(HipDnnConvFusionSpecTest, OneSpatialDimensionChannelsLastAndGradient) {
+  // The gradient of a channels-last convolution with respect to its filter,
+  // with a bias on the way: the strides say where the channels are.
+  constexpr absl::string_view kFilterGradientHlo = R"(
+    ENTRY e {
+      x = f32[2,16,3] parameter(0)
+      dy = f32[2,16,4] parameter(1)
+      ROOT dw = f32[4,5,3] convolution(x, dy), window={size=16 pad=2_2},
+        dim_labels=f0b_i0o->f0b, convolution_kind=wgrad
+    })";
+  ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnGraphSpec wgrad,
+                       Spec(kFilterGradientHlo));
+  EXPECT_EQ(wgrad.name(), "conv_wgrad");
+  EXPECT_THAT(wgrad.tensors(0).dims(), ElementsAre(2, 3, 16));
+  EXPECT_THAT(wgrad.tensors(0).strides(), ElementsAre(48, 1, 3));
+  EXPECT_THAT(wgrad.tensors(1).dims(), ElementsAre(2, 4, 16));
+  EXPECT_THAT(wgrad.tensors(1).strides(), ElementsAre(64, 1, 4));
+  EXPECT_THAT(wgrad.tensors(2).dims(), ElementsAre(4, 3, 5));
+  EXPECT_THAT(wgrad.tensors(2).strides(), ElementsAre(15, 1, 3));
+  EXPECT_THAT(wgrad.nodes(0).conv().pre_padding(), ElementsAre(2));
+  EXPECT_THAT(wgrad.nodes(0).conv().post_padding(), ElementsAre(2));
+  EXPECT_THAT(wgrad.nodes(0).conv().stride(), ElementsAre(1));
+
+  constexpr absl::string_view kBiasHlo = R"(
+    ENTRY e {
+      x = f32[2,16,3] parameter(0)
+      w = f32[4,5,3] parameter(1)
+      b = f32[4] parameter(2)
+      conv = f32[2,16,4] convolution(x, w), window={size=5 pad=2_2},
+        dim_labels=b0f_o0i->b0f, convolution_kind=fprop
+      bb = f32[2,16,4] broadcast(b), dimensions={2}
+      sum = f32[2,16,4] add(conv, bb)
+      zero = f32[] constant(0)
+      zeros = f32[2,16,4] broadcast(zero), dimensions={}
+      ROOT relu = f32[2,16,4] maximum(sum, zeros)
+    })";
+  ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnGraphSpec fused, Spec(kBiasHlo));
+  EXPECT_EQ(fused.name(), "conv_fprop_bias_relu");
+  // [1, K, 1], packed with the channels innermost.
+  const se::gpu::HipDnnTensorSpec& bias = fused.tensors(3);
+  EXPECT_EQ(bias.name(), "bias");
+  EXPECT_THAT(bias.dims(), ElementsAre(1, 4, 1));
+  EXPECT_THAT(bias.strides(), ElementsAre(4, 1, 4));
+}
+
+TEST_F(HipDnnConvFusionSpecTest, WithoutItsEpilogueAFusionIsItsConvolution) {
+  // What hipDNN is asked about when the epilogue of a fusion may be left to
+  // XLA: the graph of the fusion the rewriter builds for the convolution
+  // alone.
+  ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnGraphSpec conv_alone,
+                       Spec(kForward));
+  ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnGraphSpec fused,
+                       Spec(WithType(kForwardBiasRelu, "f32")));
+  EXPECT_EQ(fused.nodes_size(), 3);
+  const std::vector<HloFusionInstruction*> fusions = DnnFusions(module_.get());
+  ASSERT_THAT(fusions, SizeIs(1));
+  EXPECT_THAT(HipDnnConvFusionSpec(*fusions[0], /*with_epilogue=*/false),
+              IsOkAndHolds(EqualsProto(conv_alone)));
+  // A fusion without an epilogue is the same graph either way.
+  ASSERT_OK_AND_ASSIGN(const se::gpu::HipDnnGraphSpec again, Spec(kForward));
+  EXPECT_THAT(HipDnnConvFusionSpec(*DnnFusions(module_.get())[0],
+                                   /*with_epilogue=*/false),
+              IsOkAndHolds(EqualsProto(again)));
 }
 
 TEST_F(HipDnnConvFusionSpecTest, BiasAndRectifier) {
@@ -1121,6 +1436,28 @@ TEST_F(HipDnnFusionPlannerTest, DeterminismIsPartOfTheQuestion) {
   EXPECT_THAT(RunHloPass(&planner, module.get()), IsOkAndHolds(true));
   EXPECT_EQ(PlanId(*DnnFusions(module.get())[0]),
             FakeHipDnn::kDeterministicEngineId);
+  EXPECT_TRUE(hipdnn.probe_requests[0].require_determinism);
+  EXPECT_FALSE(hipdnn.probe_requests[0].measure);
+}
+
+TEST_F(HipDnnFusionPlannerTest, MeasuresTheEnginesWhereTheCompilerAutotunes) {
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<HloModule> module,
+      ParseAndReturnVerifiedModule(kConvFpropReluNhwcFusionHlo));
+  FakeHipDnn hipdnn;
+  se::gpu::HipDnnMeasurementCache cache;
+  cache.directory = "/kept";
+  HipDnnFusionPlanner planner(&hipdnn, /*require_determinism=*/false,
+                              /*measure=*/true, /*allocator=*/nullptr, cache);
+  EXPECT_THAT(RunHloPass(&planner, module.get()), IsOkAndHolds(true));
+  EXPECT_EQ(PlanId(*DnnFusions(module.get())[0]), FakeHipDnn::kEngineId);
+  ASSERT_THAT(hipdnn.probe_requests, SizeIs(1));
+  EXPECT_TRUE(hipdnn.probe_requests[0].measure);
+  // With the place the compiler keeps measurements in.
+  EXPECT_EQ(hipdnn.probe_requests[0].cache.directory, "/kept");
+  // What such a fusion computes is not the planner's to change: there is
+  // nothing to compare the fusion with.
+  EXPECT_THAT(hipdnn.copies_measured, IsEmpty());
 }
 
 TEST_F(HipDnnFusionPlannerTest, LeavesFusionsOfTheRewriterAlone) {

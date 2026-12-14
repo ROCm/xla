@@ -36,10 +36,12 @@ limitations under the License.
 #include "xla/backends/gpu/hlo/transforms/conv_padding_legalization.h"
 #include "xla/backends/gpu/hlo/transforms/conv_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_fused_conv_rewriter.h"
+#include "xla/backends/gpu/hlo/transforms/cudnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/transforms/cudnn_norm_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/fusion/conv_fusion_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/hipdnn_conv_fusion_delegate.h"
 #include "xla/backends/gpu/hlo/transforms/hipdnn_custom_call_compiler.h"
+#include "xla/backends/gpu/hlo/transforms/hipdnn_fmha_head_dim_padding.h"
 #include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_compiler.h"
 #include "xla/backends/gpu/hlo/transforms/hipdnn_fusion_planner.h"
 #include "xla/backends/gpu/hlo/transforms/hipdnn_norm_planner.h"
@@ -142,6 +144,27 @@ absl::StatusOr<se::gpu::HipDnn*> GetHipDnnForModule(
   return se::gpu::GetHipDnn(stream_exec);
 }
 
+// Where hipDNN keeps what it measures for a module compiled with
+// `debug_options` between processes: the directory and the mode of XLA's
+// autotune cache, which is what the measurements are. No directory, no cache.
+se::gpu::HipDnnMeasurementCache HipDnnMeasurementCacheFor(
+    const DebugOptions& debug_options) {
+  // As for the autotuner (see config_assigner_pass.cc): the new fields win,
+  // the deprecated ones still apply.
+  se::gpu::HipDnnMeasurementCache cache;
+  cache.directory = !debug_options.xla_autotune_cache_dir().empty()
+                        ? debug_options.xla_autotune_cache_dir()
+                        : debug_options.xla_gpu_per_fusion_autotune_cache_dir();
+  const DebugOptions::AutotuneCacheMode mode =
+      debug_options.xla_autotune_cache_mode() !=
+              DebugOptions::AUTOTUNE_CACHE_MODE_UNSPECIFIED
+          ? debug_options.xla_autotune_cache_mode()
+          : debug_options.xla_gpu_experimental_autotune_cache_mode();
+  cache.read = mode != DebugOptions::AUTOTUNE_CACHE_MODE_WRITE_ONLY;
+  cache.write = mode != DebugOptions::AUTOTUNE_CACHE_MODE_READ;
+  return cache;
+}
+
 }  // namespace
 
 absl::Status AMDGPUCompiler::OptimizeHloConvolutionCanonicalization(
@@ -240,16 +263,32 @@ absl::Status AMDGPUCompiler::OptimizeHloPostLayoutAssignment(
            "Convolutions keep running through MIOpen: "
         << hipdnn.status();
   }
+  // hipDNN often has more than one plan for a graph. Where XLA autotunes, the
+  // plans are run on the device and the fastest one is taken.
+  const bool measure =
+      stream_exec != nullptr &&
+      IsHipDnnMeasurementEnabled(hlo_module->config().debug_options());
+  const se::gpu::HipDnnMeasurementCache measurement_cache =
+      HipDnnMeasurementCacheFor(hlo_module->config().debug_options());
 
-  if (hipdnn.ok() &&
-      hlo_module->config().debug_options().xla_gpu_enable_cudnn_layer_norm()) {
-    // Rewrite the layer norms hipDNN has a plan for into Custom Calls. This
-    // needs to run before GemmRewriter, which is part of
-    // OptimizeHloPostLayoutAssignment().
+  if (hipdnn.ok()) {
     HloPassPipeline pre_pipeline("AMDGPU post-layout_assignment part 1",
                                  compilation_stats);
-    pre_pipeline.AddPass<CudnnNormRewriter>(
-        HipDnnNormPlanner(*hipdnn, RequireDeterminism(hlo_module->config())));
+    // Fused attention with a head dim hipDNN has no engine for (among the
+    // deterministic ones, if the module asks for determinism) runs with a
+    // padded head dim, if hipDNN has an engine for one. The pads and slices
+    // need to be there before fusion.
+    pre_pipeline.AddPass<HipDnnFmhaHeadDimPadding>(
+        *hipdnn, RequireDeterminism(hlo_module->config()));
+    if (hlo_module->config()
+            .debug_options()
+            .xla_gpu_enable_cudnn_layer_norm()) {
+      // Rewrite the layer norms hipDNN has a plan for into Custom Calls. This
+      // needs to run before GemmRewriter, which is part of
+      // OptimizeHloPostLayoutAssignment().
+      pre_pipeline.AddPass<CudnnNormRewriter>(
+          HipDnnNormPlanner(*hipdnn, RequireDeterminism(hlo_module->config())));
+    }
     ABSL_RETURN_IF_ERROR(
         pre_pipeline
             .Run(hlo_module,
@@ -280,7 +319,9 @@ absl::Status AMDGPUCompiler::OptimizeHloPostLayoutAssignment(
     // plan for goes back to MIOpen, which also covers a missing or unusable
     // hipDNN and compilations without a device.
     HipDnnConvFusionDelegate delegate(hipdnn.ok() ? *hipdnn : nullptr,
-                                      RequireDeterminism(hlo_module->config()));
+                                      RequireDeterminism(hlo_module->config()),
+                                      measure, options.device_allocator,
+                                      measurement_cache);
     HloPassPipeline conv_fusion_pipeline("AMDGPU hipDNN convolution fusion",
                                          compilation_stats);
     conv_fusion_pipeline.AddPass<ConvFusionRewriter>(
@@ -294,7 +335,10 @@ absl::Status AMDGPUCompiler::OptimizeHloPostLayoutAssignment(
             << ": " << delegate.accepted_fusions()
             << " fusions run through hipDNN, "
             << delegate.unfused_convolutions()
-            << " convolutions went back to MIOpen";
+            << " convolutions went back to MIOpen, "
+            << delegate.slower_epilogues()
+            << " epilogues were left to XLA because the convolution alone is "
+               "faster";
   }
 
   // DNN-library graph fusions that were already in the module have no engine
@@ -306,7 +350,8 @@ absl::Status AMDGPUCompiler::OptimizeHloPostLayoutAssignment(
                                           compilation_stats);
   fusion_planner_pipeline.AddPass<HipDnnFusionPlanner>(
       GetHipDnnForModule(*hlo_module, stream_exec),
-      RequireDeterminism(hlo_module->config()));
+      RequireDeterminism(hlo_module->config()), measure,
+      options.device_allocator, measurement_cache);
   ABSL_RETURN_IF_ERROR(
       fusion_planner_pipeline
           .Run(hlo_module,
@@ -336,8 +381,14 @@ absl::Status AMDGPUCompiler::RunCudnnCompilerPasses(
                                        *dnn_compiled_graphs,
                                        &hipdnn_graph_cache_);
   ABSL_RETURN_IF_ERROR(fusion_compiler.Run(module, execution_threads).status());
+  // Attention is where hipDNN has the most engines to choose from. Their
+  // scratch operands come from the device itself: this stage of the
+  // compilation has no allocator.
   HipDnnCustomCallCompiler call_compiler(
-      GetHipDnnForModule(*module, stream_exec), *dnn_compiled_graphs);
+      GetHipDnnForModule(*module, stream_exec), *dnn_compiled_graphs,
+      /*measure=*/stream_exec != nullptr &&
+          IsHipDnnMeasurementEnabled(module->config().debug_options()),
+      HipDnnMeasurementCacheFor(module->config().debug_options()));
   return call_compiler.Run(module, execution_threads).status();
 }
 

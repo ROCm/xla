@@ -48,6 +48,13 @@ bool IsDnnConvFusionEnabled(const DebugOptions& debug_options,
          (gpu_version.IsRocm() && debug_options.xla_gpu_enable_hipdnn());
 }
 
+bool IsHipDnnMeasurementEnabled(const DebugOptions& debug_options) {
+  return debug_options.xla_gpu_enable_hipdnn() &&
+         debug_options.xla_gpu_autotune_level() > 0 &&
+         !debug_options.xla_gpu_deterministic_ops() &&
+         !debug_options.xla_gpu_exclude_nondeterministic_ops();
+}
+
 bool IsCuDnnConvertSupported(PrimitiveType src_type, PrimitiveType dst_type,
                              const se::DeviceDescription& device_info) {
   const se::CudaComputeCapability* cuda_cc =

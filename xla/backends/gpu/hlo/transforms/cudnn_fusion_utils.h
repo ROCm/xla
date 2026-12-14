@@ -52,6 +52,13 @@ struct CudnnTensorLayout {
 bool IsDnnConvFusionEnabled(const DebugOptions& debug_options,
                             const se::GpuComputeCapability& gpu_version);
 
+// Whether a compilation with --xla_gpu_enable_hipdnn may choose between the
+// plans hipDNN has for a graph by timing them on the device. These are the
+// conditions under which XLA autotunes at all: an autotune level above 0 and
+// none of the determinism flags, whose compilations must not depend on
+// timing. Without it the compiler takes what hipDNN's heuristic ranks first.
+bool IsHipDnnMeasurementEnabled(const DebugOptions& debug_options);
+
 // Returns whether cuDNN supports convert between src_type and dst_type
 // on the given GPU device / compute capability.
 bool IsCuDnnConvertSupported(PrimitiveType src_type, PrimitiveType dst_type,

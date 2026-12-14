@@ -218,7 +218,7 @@ std::optional<HipDnnConvEpilogue> MatchHipDnnConvEpilogue(
 }
 
 absl::StatusOr<HipDnnGraphSpec> HipDnnConvFusionSpec(
-    const HloFusionInstruction& fusion) {
+    const HloFusionInstruction& fusion, bool with_epilogue) {
   const HloComputation& computation = *fusion.fused_instructions_computation();
   const HloInstruction* conv = hlo_query::GetFirstInstructionWithOpcode(
       computation, HloOpcode::kConvolution);
@@ -255,8 +255,7 @@ absl::StatusOr<HipDnnGraphSpec> HipDnnConvFusionSpec(
     }
     result = result->operand(0);
   }
-  const std::optional<HipDnnConvEpilogue> epilogue =
-      MatchHipDnnConvEpilogue(conv);
+  std::optional<HipDnnConvEpilogue> epilogue = MatchHipDnnConvEpilogue(conv);
   if (result != (epilogue.has_value() ? epilogue->result() : conv)) {
     return Unimplemented(
         "hipDNN has no graph for what fusion %s computes after its "
@@ -279,6 +278,10 @@ absl::StatusOr<HipDnnGraphSpec> HipDnnConvFusionSpec(
         "%d.",
         fusion.name(), input_count, fusion.operand_count());
   }
+  if (!with_epilogue) {
+    epilogue.reset();
+    bias = nullptr;
+  }
 
   const PrimitiveType element_type = conv->shape().element_type();
   if (lhs->shape().element_type() != element_type ||
@@ -290,6 +293,16 @@ absl::StatusOr<HipDnnGraphSpec> HipDnnConvFusionSpec(
   ABSL_ASSIGN_OR_RETURN(const se::dnn::DataType io_type,
                         ToDnnDataType(element_type));
 
+  // The adapter, which cuDNN shares, describes a convolution with a single
+  // spatial dimension as [N, C, 1, W]: cuDNN has no graphs of lower rank.
+  // hipDNN has, as [N, C, W], and that is how such a convolution is described
+  // to it. Its engines then see the convolution they are tuned for (they pick
+  // slower kernels for the same convolution with a dummy dimension in front
+  // of the spatial one), and the gradients, whose engines take the layout of
+  // a tensor from all of its strides, have a layout they recognize.
+  const bool drop_dummy_dimension =
+      conv->convolution_dimension_numbers().input_spatial_dimensions_size() ==
+      1;
   auto layout_of =
       [&](const HloInstruction& hlo) -> absl::StatusOr<CudnnTensorLayout> {
     std::optional<CudnnTensorLayout> layout =
@@ -297,6 +310,13 @@ absl::StatusOr<HipDnnGraphSpec> HipDnnConvFusionSpec(
     if (!layout.has_value()) {
       return Internal("Cannot describe the layout of %s to hipDNN.",
                       hlo.name());
+    }
+    if (drop_dummy_dimension) {
+      if (layout->sizes.size() != 4 || layout->sizes[2] != 1) {
+        return Internal("Unexpected layout of %s.", hlo.name());
+      }
+      layout->sizes.erase(layout->sizes.begin() + 2);
+      layout->strides.erase(layout->strides.begin() + 2);
     }
     return *layout;
   };
@@ -336,14 +356,15 @@ absl::StatusOr<HipDnnGraphSpec> HipDnnConvFusionSpec(
                              fusion.name());
   }
 
-  // The results of the fusion follow its operands.
-  const int result_operand_index = fusion.operand_count();
-  const int lhs_tensor =
-      AddTensor(spec, lhs_name, HipDnnTensorSpec::OPERAND, io_type, lhs_layout,
-                lhs->parameter_number());
-  const int rhs_tensor =
-      AddTensor(spec, rhs_name, HipDnnTensorSpec::OPERAND, io_type, rhs_layout,
-                rhs->parameter_number());
+  // The results of the fusion follow its operands. The fusion of the
+  // convolution alone has the operands of the convolution, in their order.
+  const int lhs_operand_index = with_epilogue ? lhs->parameter_number() : 0;
+  const int rhs_operand_index = with_epilogue ? rhs->parameter_number() : 1;
+  const int result_operand_index = with_epilogue ? fusion.operand_count() : 2;
+  const int lhs_tensor = AddTensor(spec, lhs_name, HipDnnTensorSpec::OPERAND,
+                                   io_type, lhs_layout, lhs_operand_index);
+  const int rhs_tensor = AddTensor(spec, rhs_name, HipDnnTensorSpec::OPERAND,
+                                   io_type, rhs_layout, rhs_operand_index);
   // Values inside the graph are f32, whatever the type of its operands.
   const int conv_tensor =
       epilogue.has_value()
@@ -365,14 +386,6 @@ absl::StatusOr<HipDnnGraphSpec> HipDnnConvFusionSpec(
     return Unimplemented(
         "The convolution of fusion %s has padding hipDNN cannot express.",
         fusion.name());
-  }
-  // The adapter describes convolutions with a single spatial dimension as
-  // [N, C, 1, W]: give the dummy dimension a trivial window.
-  for (int64_t i = window->dimensions_size(); i < 2; ++i) {
-    conv_spec->add_pre_padding(0);
-    conv_spec->add_post_padding(0);
-    conv_spec->add_stride(1);
-    conv_spec->add_dilation(1);
   }
   for (const WindowDimension& dim : window->dimensions()) {
     if (dim.window_reversal() || dim.base_dilation() != 1 ||

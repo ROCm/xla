@@ -762,6 +762,45 @@ xla_cc_test(
     ],
 )
 
+# The files HipDnn keeps its measurements in between processes. Needs neither
+# hipDNN nor a device.
+cc_library(
+    name = "hipdnn_measurement_cache",
+    srcs = ["hipdnn_measurement_cache.cc"],
+    hdrs = ["hipdnn_measurement_cache.h"],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        "//xla/tsl/lib/strings:proto_serialization",
+        "//xla/tsl/platform:env",
+        "//xla/tsl/platform:sha256",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/time",
+        "@com_google_protobuf//:protobuf",
+        "@tsl//tsl/platform:path",
+        "@tsl//tsl/platform:protobuf",
+    ],
+)
+
+xla_cc_test(
+    name = "hipdnn_measurement_cache_test",
+    srcs = ["hipdnn_measurement_cache_test.cc"],
+    deps = [
+        ":hipdnn_graph_spec_proto_cc",
+        ":hipdnn_measurement_cache",
+        "//xla/tsl/platform:env",
+        "//xla/tsl/protobuf:dnn_proto_cc",
+        "//xla/tsl/testing:temporary_directory",
+        "//xla/tsl/util/proto:proto_matchers",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/strings",
+        "@com_google_googletest//:gtest_main",
+        "@tsl//tsl/platform:path",
+    ],
+)
+
 cc_library(
     name = "rocm_hipdnn_impl",
     srcs = [
@@ -787,14 +826,18 @@ cc_library(
     ],
     deps = [
         ":hipdnn_graph_spec_proto_cc",
+        ":hipdnn_measurement_cache",
         "//xla/stream_executor:activate_context",
         "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_address_allocator",
+        "//xla/stream_executor:device_description",
         "//xla/stream_executor:dnn",
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_h",
         "//xla/tsl/lib/strings:proto_serialization",
         "//xla/tsl/protobuf:dnn_proto_cc",
         "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
@@ -815,6 +858,7 @@ cc_library(
     ],
     deps = [
         ":hipdnn_graph_spec_proto_cc",
+        "//xla/stream_executor:device_address_allocator",
         "//xla/stream_executor:dnn",
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_h",
@@ -833,6 +877,7 @@ cc_library(
         [":rocm_hipdnn_stub"],
     ) + [
         ":hipdnn_graph_spec_proto_cc",
+        "//xla/stream_executor:device_address_allocator",
         "//xla/stream_executor:dnn",
         "//xla/stream_executor:stream",
         "//xla/stream_executor:stream_executor_h",
@@ -849,23 +894,31 @@ xla_test(
     tags = ["rocm-only"],
     deps = [
         ":hipdnn_graph_spec_proto_cc",
+        ":hipdnn_measurement_cache",
         ":miopen_plugin",  # buildcleaner: keep
         ":rocm_hipdnn",
         ":rocm_platform",  # buildcleaner: keep
         "//xla/stream_executor:device_address",
+        "//xla/stream_executor:device_address_allocator",
         "//xla/stream_executor:device_address_handle",
         "//xla/stream_executor:dnn",
         "//xla/stream_executor:platform",
         "//xla/stream_executor:platform_manager",
         "//xla/stream_executor:stream",
+        "//xla/stream_executor:stream_executor_address_allocator",
         "//xla/stream_executor:stream_executor_h",
+        "//xla/tsl/platform:env",
         "//xla/tsl/protobuf:dnn_proto_cc",
+        "//xla/tsl/testing:temporary_directory",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",  # buildcleaner: keep
+        "@com_google_protobuf//:protobuf",
+        "@tsl//tsl/platform:path",
+        "@tsl//tsl/platform:protobuf",
     ],
 )
 

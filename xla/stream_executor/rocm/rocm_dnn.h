@@ -475,6 +475,10 @@ class MIOpenSupport : public dnn::DnnSupport {
   // if XLA was built without hipDNN support.
   absl::StatusOr<HipDnn*> GetHipDnn() const;
 
+  // Forwarded to the hipDNN backend, if there is one: its handle remembers
+  // the stream it is bound to.
+  void NotifyStreamDestroyed(Stream* stream) override;
+
   // Rebuilds a hipDNN graph that HipDnn::Compile() serialized, for CuDnnThunk.
   // `target_device` only exists for cuDNN's deviceless compilation and is
   // ignored: the plan is always rebuilt for `stream`'s device.

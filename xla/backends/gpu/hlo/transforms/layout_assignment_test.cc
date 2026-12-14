@@ -15,15 +15,15 @@ limitations under the License.
 
 #include "xla/backends/gpu/hlo/transforms/layout_assignment.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
@@ -1057,6 +1057,170 @@ TEST_F(LayoutAssignmentTest, RocmRawConvolutionNeedsTheHipDnnFlag) {
   EXPECT_THAT(RunFileCheck(layouts, R"(
 // CHECK-NOT: copy
 // CHECK:     {{.*}}{3,2,1,0} convolution(
+)"),
+              absl_testing::IsOkAndHolds(true));
+}
+
+// Layout assignment for a ROCm device with --xla_gpu_enable_hipdnn.
+class HipDnnLayoutAssignmentTest : public LayoutAssignmentTest {
+ protected:
+  // Runs layout assignment on `hlo` with the options `configure` sets on top
+  // of the flag, and returns the module.
+  absl::StatusOr<std::string> Layouts(
+      absl::string_view hlo,
+      const std::function<void(DebugOptions&)>& configure = nullptr) {
+    ABSL_ASSIGN_OR_RETURN(std::unique_ptr<HloModule> hlo_module,
+                          ParseAndReturnVerifiedModule(hlo));
+    DebugOptions debug_options = hlo_module->config().debug_options();
+    debug_options.set_xla_gpu_enable_hipdnn(true);
+    if (configure) {
+      configure(debug_options);
+    }
+    hlo_module->mutable_config().set_debug_options(debug_options);
+
+    ComputationLayout computation_layout(
+        hlo_module->entry_computation()->ComputeProgramShape());
+    GpuLayoutAssignment layout_assignment(
+        &computation_layout,
+        se::GpuComputeCapability(se::RocmComputeCapability("gfx950")),
+        se::DeviceDescription());
+    ABSL_RETURN_IF_ERROR(layout_assignment.Run(hlo_module.get()).status());
+    return hlo_module->ToString(HloPrintOptions::ShortParsable());
+  }
+};
+
+// A convolution of a channels-last program, as JAX programs mostly are.
+constexpr absl::string_view kChannelsLastConvolution = R"(
+ENTRY entry {
+  p0 = f32[1,64,64,16]{3,2,1,0} parameter(0)
+  p1 = f32[32,3,3,16]{3,2,1,0} parameter(1)
+  ROOT conv = f32[1,64,64,32]{3,2,1,0} convolution(p0, p1),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_o01i->b01f,
+    feature_group_count=1, convolution_kind=fprop
+})";
+
+// The layouts a convolution on tensors of rank 4 has in the program, without
+// copies.
+constexpr absl::string_view kKeepsItsLayout = R"(
+// CHECK-NOT: copy
+// CHECK:     {{.*}}{3,2,1,0} convolution(
+)";
+
+// kChannelsLastConvolution moved to the channels-first layout.
+constexpr absl::string_view kMovedToChannelsFirst = R"(
+// CHECK-DAG: [[P0:[^ ]+]] = {{.*}} parameter(0)
+// CHECK-DAG: [[P1:[^ ]+]] = {{.*}} parameter(1)
+// CHECK-DAG: [[COPY_P0:[^ ]+]] = {{.*}}{2,1,3,0} copy([[P0]])
+// CHECK-DAG: [[COPY_P1:[^ ]+]] = {{.*}}{2,1,3,0} copy([[P1]])
+// CHECK:     [[CONV:[^ ]+]] = {{.*}}{2,1,3,0} convolution([[COPY_P0]], [[COPY_P1]])
+)";
+
+TEST_F(HipDnnLayoutAssignmentTest,
+       KeepsChannelsLastConvolutionsWhereItMeasures) {
+  // hipDNN runs the convolutions of dense networks faster channels-last, and
+  // a compilation that measures what it commits to keeps the layout such a
+  // program has.
+  ASSERT_OK_AND_ASSIGN(const std::string layouts,
+                       Layouts(kChannelsLastConvolution));
+  EXPECT_THAT(RunFileCheck(layouts, kKeepsItsLayout),
+              absl_testing::IsOkAndHolds(true));
+}
+
+TEST_F(HipDnnLayoutAssignmentTest, MovesToChannelsFirstWithoutMeasurements) {
+  // No autotuning, or a compilation that has to be reproducible: the engines
+  // are not timed, and convolutions get the layout they get without hipDNN.
+  const std::vector<std::function<void(DebugOptions&)>> without_measurements = {
+      [](DebugOptions& options) { options.set_xla_gpu_autotune_level(0); },
+      [](DebugOptions& options) {
+        options.set_xla_gpu_deterministic_ops(true);
+      },
+      [](DebugOptions& options) {
+        options.set_xla_gpu_exclude_nondeterministic_ops(true);
+      },
+      // The layout is asked for.
+      [](DebugOptions& options) { options.set_xla_gpu_force_conv_nchw(true); },
+  };
+  for (const auto& configure : without_measurements) {
+    ASSERT_OK_AND_ASSIGN(const std::string layouts,
+                         Layouts(kChannelsLastConvolution, configure));
+    EXPECT_THAT(RunFileCheck(layouts, kMovedToChannelsFirst),
+                absl_testing::IsOkAndHolds(true));
+  }
+}
+
+TEST_F(HipDnnLayoutAssignmentTest, KeepsChannelsLastGradientsAndOtherRanks) {
+  // The gradient of a channels-last convolution with respect to its filter.
+  ASSERT_OK_AND_ASSIGN(const std::string gradient, Layouts(R"(
+ENTRY entry {
+  x = f32[2,8,8,3]{3,2,1,0} parameter(0)
+  dy = f32[2,8,8,4]{3,2,1,0} parameter(1)
+  ROOT dw = f32[4,3,3,3]{3,2,1,0} convolution(x, dy),
+    window={size=8x8 pad=1_1x1_1}, dim_labels=f01b_i01o->f01b,
+    convolution_kind=wgrad
+})"));
+  EXPECT_THAT(RunFileCheck(gradient, kKeepsItsLayout),
+              absl_testing::IsOkAndHolds(true));
+
+  // One and three spatial dimensions.
+  ASSERT_OK_AND_ASSIGN(const std::string one_dimension, Layouts(R"(
+ENTRY entry {
+  p0 = bf16[2,128,16]{2,1,0} parameter(0)
+  p1 = bf16[32,5,16]{2,1,0} parameter(1)
+  ROOT conv = bf16[2,128,32]{2,1,0} convolution(p0, p1),
+    window={size=5 pad=2_2}, dim_labels=b0f_o0i->b0f, convolution_kind=fprop
+})"));
+  EXPECT_THAT(RunFileCheck(one_dimension, R"(
+// CHECK-NOT: copy
+// CHECK:     {{.*}}{2,1,0} convolution(
+)"),
+              absl_testing::IsOkAndHolds(true));
+  ASSERT_OK_AND_ASSIGN(const std::string three_dimensions, Layouts(R"(
+ENTRY entry {
+  p0 = f32[2,8,16,16,4]{4,3,2,1,0} parameter(0)
+  p1 = f32[8,3,3,3,4]{4,3,2,1,0} parameter(1)
+  ROOT conv = f32[2,8,16,16,8]{4,3,2,1,0} convolution(p0, p1),
+    window={size=3x3x3 pad=1_1x1_1x1_1}, dim_labels=b012f_o012i->b012f,
+    convolution_kind=fprop
+})"));
+  EXPECT_THAT(RunFileCheck(three_dimensions, R"(
+// CHECK-NOT: copy
+// CHECK:     {{.*}}{4,3,2,1,0} convolution(
+)"),
+              absl_testing::IsOkAndHolds(true));
+}
+
+TEST_F(HipDnnLayoutAssignmentTest, KeepsChannelsFirstProgramsChannelsFirst) {
+  ASSERT_OK_AND_ASSIGN(const std::string layouts, Layouts(R"(
+ENTRY entry {
+  p0 = f32[1,16,64,64]{3,2,1,0} parameter(0)
+  p1 = f32[32,16,3,3]{3,2,1,0} parameter(1)
+  ROOT conv = f32[1,32,64,64]{3,2,1,0} convolution(p0, p1),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=bf01_oi01->bf01,
+    convolution_kind=fprop
+})"));
+  EXPECT_THAT(RunFileCheck(layouts, kKeepsItsLayout),
+              absl_testing::IsOkAndHolds(true));
+}
+
+TEST_F(HipDnnLayoutAssignmentTest, MovesModulesWithGroupedConvolutions) {
+  // Grouped and depthwise convolutions are slower channels-last. A layout
+  // change between two convolutions costs more than either layout gains, so
+  // a module with one of them gets one layout: channels-first.
+  ASSERT_OK_AND_ASSIGN(const std::string layouts, Layouts(R"(
+ENTRY entry {
+  p0 = f32[1,64,64,16]{3,2,1,0} parameter(0)
+  p1 = f32[16,3,3,16]{3,2,1,0} parameter(1)
+  p2 = f32[16,3,3,1]{3,2,1,0} parameter(2)
+  conv = f32[1,64,64,16]{3,2,1,0} convolution(p0, p1),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_o01i->b01f,
+    feature_group_count=1, convolution_kind=fprop
+  ROOT depthwise = f32[1,64,64,16]{3,2,1,0} convolution(conv, p2),
+    window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_o01i->b01f,
+    feature_group_count=16, convolution_kind=fprop
+})"));
+  EXPECT_THAT(RunFileCheck(layouts, R"(
+// CHECK:     {{.*}}{2,1,3,0} convolution(
+// CHECK:     {{.*}}{2,1,3,0} convolution(
 )"),
               absl_testing::IsOkAndHolds(true));
 }

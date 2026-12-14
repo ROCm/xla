@@ -83,6 +83,9 @@ absl::StatusOr<bool> HipDnnFusionPlanner::RunImpl(
       }
       se::gpu::HipDnnPlanRequest request;
       request.require_determinism = require_determinism_;
+      request.measure = measure_;
+      request.allocator = allocator_;
+      request.cache = cache_;
       const absl::StatusOr<se::gpu::HipDnnPlanInfo> plan =
           (*hipdnn_)->Probe(*spec, request);
       if (!plan.ok()) {

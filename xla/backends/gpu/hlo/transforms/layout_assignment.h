@@ -24,10 +24,12 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/transforms/layout_assignment.h"
 #include "xla/layout.h"
 #include "xla/service/computation_layout.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/xla_data.pb.h"
 
 namespace xla {
 namespace gpu {
@@ -53,6 +55,31 @@ class GpuLayoutAssignment : public LayoutAssignment {
 
   absl::Status AddBackendConstraintsToConvolution(
       HloConvolutionInstruction* conv, LayoutConstraints* constraints);
+
+  // Whether `conv`, a convolution that hipDNN may run on a ROCm device and
+  // whose restored dimension numbers are `dnums`, keeps the channels-last
+  // layout its tensors have in the program instead of being moved to the
+  // channels-first layout convolutions otherwise get on ROCm.
+  //
+  // hipDNN's engines run the convolutions of dense networks faster
+  // channels-last than channels-first (most of all with 16-bit floats and
+  // with strides), and nothing has to be transposed around them. Grouped and
+  // depthwise convolutions are the exception: they are slower channels-last.
+  // A program normally uses one layout throughout, and a layout change
+  // between two convolutions costs more than either layout gains, so the
+  // decision is made for the module: its channels-last convolutions stay
+  // channels-last if none of its convolutions is grouped.
+  //
+  // This is one of the choices a compilation only makes where it measures
+  // what it commits to (IsHipDnnMeasurementEnabled): the convolution engines
+  // do not fuse an epilogue well channels-last, which a measurement notices
+  // and a compilation without one cannot.
+  bool HipDnnKeepsChannelsLast(const HloConvolutionInstruction& conv,
+                               const ConvolutionDimensionNumbers& dnums);
+
+  // Whether `module` has a convolution with more than one feature or batch
+  // group, as an instruction or as a DNN-library custom call.
+  bool ModuleHasGroupedConvolution(const HloModule& module);
 
   // dim_groups are ordered from major to minor dimensions.
   absl::Status SetOperandMajorToMinorLayout(
@@ -93,6 +120,9 @@ class GpuLayoutAssignment : public LayoutAssignment {
 
   const se::GpuComputeCapability gpu_version_;
   const se::DeviceDescription& device_description_;
+  // The module ModuleHasGroupedConvolution() last looked at, and its answer.
+  const HloModule* grouped_convolution_module_ = nullptr;
+  bool has_grouped_convolution_ = false;
 };
 
 }  // namespace gpu
