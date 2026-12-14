@@ -2969,9 +2969,9 @@ TEST_F(TilePropagationTest, CanPropagateToInputOfTopKOp) {
             upper bounds [16, 1000]
   )")));
   // The k dimension must be covered by a single tile.
-  EXPECT_TRUE(tiling_space->constraint().IsSatisfiedBy({4, 8}));
-  EXPECT_TRUE(tiling_space->constraint().IsSatisfiedBy({4, 16}));
-  EXPECT_FALSE(tiling_space->constraint().IsSatisfiedBy({4, 4}));
+  EXPECT_TRUE(tiling_space->IsSatisfiedBy({4, 8}));
+  EXPECT_TRUE(tiling_space->IsSatisfiedBy({4, 16}));
+  EXPECT_FALSE(tiling_space->IsSatisfiedBy({4, 4}));
 }
 
 TEST_F(TilePropagationTest, TopKRejectsConcreteKTileSmallerThanK) {
