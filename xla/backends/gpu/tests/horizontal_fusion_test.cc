@@ -107,15 +107,15 @@ ENTRY main {
 )"));
   EXPECT_TRUE(filecheck_matched);
 
-  TF_EXPECT_OK(CompileAndVerifyIr(module->Clone(), R"(
-; CHECK-LABEL: define ptx_kernel void @horizontal_fusion
+  TF_EXPECT_OK(CompileAndVerifyIr(module->Clone(), MakePlatformSpecificLlvm(R"(
+; CHECK-LABEL: define KERNEL_ANNOTATION @horizontal_fusion
 ; CHECK-NOT: _nested_0
 ; CHECK-NOT: _nested_1
 ; CHECK-NOT: _nested_2
-; CHECK: tail call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+; CHECK: tail call i32 BIDX()
 ; CHECK: icmp {{.*}}ult i32
 ; CHECK: ret void
-)",
+)"),
                                   /*match_optimized_ir=*/true,
                                   /*run_optimization_passes=*/false));
 
@@ -285,11 +285,11 @@ ENTRY main {
 )"));
   EXPECT_TRUE(filecheck_matched);
 
-  TF_EXPECT_OK(CompileAndVerifyIr(module->Clone(), R"(
+  TF_EXPECT_OK(CompileAndVerifyIr(module->Clone(), MakePlatformSpecificLlvm(R"(
 ; CHECK: @global_smem = external {{.*}}addrspace(3) global [0 x i8]
-; CHECK-LABEL: define ptx_kernel void @horizontal_fusion
+; CHECK-LABEL: define KERNEL_ANNOTATION @horizontal_fusion
 ; CHECK: ret void
-)",
+)"),
                                   /*match_optimized_ir=*/true,
                                   /*run_optimization_passes=*/false));
 

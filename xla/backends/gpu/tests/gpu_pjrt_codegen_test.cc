@@ -103,6 +103,8 @@ std::string GpuPjRtCodegenTest::MakePlatformSpecificLlvm(
                                      : "float @llvm.nvvm.shfl.sync.down.f32"},
        {"TIDX", IsBuiltWithRocm() ? "@llvm.amdgcn.workitem.id.x"
                                   : "@llvm.nvvm.read.ptx.sreg.tid.x"},
+       {"BIDX", IsBuiltWithRocm() ? "@llvm.amdgcn.workgroup.id.x"
+                                  : "@llvm.nvvm.read.ptx.sreg.ctaid.x"},
        {"LCAL", IsBuiltWithRocm() ? "%[[LOGICAL_T1:.*]] = call { i1, i64 } "
                                     "@llvm.amdgcn.if.i64(i1 %[[LOGICAL_T0]])"
                                   : "0"},

@@ -35,6 +35,7 @@ limitations under the License.
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/IR/LLVMContext.h"
@@ -61,7 +62,6 @@ limitations under the License.
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Export.h"
-#include "tsl/platform/platform.h"
 #include "xla/backends/gpu/codegen/emitters/concatenate.h"
 #include "xla/backends/gpu/codegen/emitters/loop.h"
 #include "xla/backends/gpu/codegen/emitters/mlir_kernel_emitter.h"
@@ -110,6 +110,7 @@ limitations under the License.
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/tsl/framework/mlir/status_scoped_diagnostic_handler.h"
 #include "xla/util.h"
+#include "tsl/platform/platform.h"
 
 namespace xla::gpu {
 namespace {
@@ -169,7 +170,16 @@ void EmitLeaf(mlir::ImplicitLocOpBuilder& b, const NestedKernelSpec& spec,
   }
   call_args.push_back(
       mlir::arith::IndexCastUIOp::create(b, b.getI32Type(), rel_bid));
-  mlir::LLVM::CallOp::create(b, leaf_decls.at(spec.fusion), call_args);
+  mlir::LLVM::LLVMFuncOp callee = leaf_decls.at(spec.fusion);
+  // Triton sub-kernels for AMDGPU take global (`addrspace(1)`) pointers.
+  for (auto [arg, param_type] :
+       llvm::zip_equal(call_args, callee.getFunctionType().getParams())) {
+    if (arg.getType() != param_type &&
+        mlir::isa<mlir::LLVM::LLVMPointerType>(param_type)) {
+      arg = mlir::LLVM::AddrSpaceCastOp::create(b, param_type, arg);
+    }
+  }
+  mlir::LLVM::CallOp::create(b, callee, call_args);
 }
 
 void EmitHorizontal(mlir::ImplicitLocOpBuilder& b, const NestedKernelSpec& spec,
