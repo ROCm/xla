@@ -598,6 +598,7 @@ cc_library(
         "//xla:shape_util",
         "//xla:xla_data_proto_cc",
         "//xla/backends/gpu/hlo/analysis:hlo_fusion_analysis",
+        "//xla/backends/gpu/hlo/analysis/cost_model:triton_emitter_constraints",
         "//xla/codegen/xtile/codegen:emitter_helpers",
         "//xla/hlo/ir:hlo",
         "//xla/service:algorithm_util",

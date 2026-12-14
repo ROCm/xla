@@ -32,6 +32,7 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "xla/backends/gpu/hlo/transforms/topk_rewriter_triton.h"
 #include "xla/backends/gpu/runtime/raft_select_k_utils.h"
 #include "xla/comparison_util.h"
 #include "xla/hlo/ir/dfs_hlo_visitor_with_default.h"
@@ -1054,6 +1055,10 @@ class SpecializeTopkVisitor : public DfsHloRewriteVisitor {
     if (!HasValidStaticTopKShape(topk)) {
       VLOG(2) << "Skipping TopK with dynamic or malformed shape: "
               << topk->ToString();
+      return absl::OkStatus();
+    }
+    if (IsTritonTopKCandidate(*topk, compute_capability_)) {
+      // Left for TopKRewriterTriton.
       return absl::OkStatus();
     }
     const se::CudaComputeCapability* cuda_cc =

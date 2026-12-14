@@ -15,9 +15,6 @@ limitations under the License.
 
 #include "xla/backends/gpu/codegen/triton/support.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <array>
 #include <cstdint>
 #include <iterator>
@@ -27,6 +24,8 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -38,7 +37,6 @@ limitations under the License.
 #include "absl/strings/substitute.h"
 #include "absl/types/span.h"
 #include "llvm/TargetParser/Triple.h"
-#include "tsl/platform/protobuf.h"
 #include "xla/backends/gpu/codegen/triton/support_test_base.h"
 #include "xla/backends/gpu/codegen/triton/test_utils.h"
 #include "xla/backends/gpu/codegen/triton/triton_wrapper_result.h"
@@ -52,12 +50,14 @@ limitations under the License.
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/primitive_util.h"
 #include "xla/shape.h"
+#include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu_device_info_for_tests.h"
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/platform/protobuf.h"
 
 namespace xla {
 namespace gpu {
@@ -3532,15 +3532,20 @@ TEST_P(TopKTest, TopK) {
       R"(
 ENTRY triton_computation {
   operand = $$0[11,33,77] parameter(0)
-  ROOT topk_op = ($$0[11,33,10], s32[11,33,10]) topk(operand), k=10, largest=$0
+  topk_op = ($$0[11,33,10], s32[11,33,10]) topk(operand), k=10, largest=$0
+  values = $$0[11,33,10] get-tuple-element(topk_op), index=0
+  indices = s32[11,33,10] get-tuple-element(topk_op), index=1
+  ROOT tuple = ($$0[11,33,10], s32[11,33,10]) tuple(values, indices),
+    frontend_attributes={disable_tuple_simplifier="true"}
 })",
       largest);
   ASSERT_OK_AND_ASSIGN(TestedInstruction ti,
                        ParseTemplateAndGetInstruction(
                            kHloTestTemplate, data_type, HloOpcode::kTopK));
+  // The `k` dimension is one whole tile.
   RunSupportTestMultipleOutputTiles(
       std::move(ti),
-      /*output_tile_sizes=*/{{2, 2, 1}, {2, 2, 1}}, cc);
+      /*output_tile_sizes=*/{{2, 2, 10}, {2, 2, 10}}, cc);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -3549,6 +3554,17 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::ValuesIn(AllOpSupportedTypes(HloOpcode::kTopK)),
         ::testing::ValuesIn(AllDevicesToTest()), ::testing::Bool()),
     ParamToStringTopK);
+
+TEST(TopKShapeSupportTest, LimitsOfKAndRowLength) {
+  auto shape = [](int64_t n) { return ShapeUtil::MakeShape(F32, {8, n}); };
+  EXPECT_TRUE(CanTritonHandleTopK(shape(16384), 128, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(16385), 8, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(1024), 129, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(1024), 0, /*largest=*/true));
+  // k / n < 0.85.
+  EXPECT_TRUE(CanTritonHandleTopK(shape(20), 16, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(20), 17, /*largest=*/true));
+}
 
 class ConvolutionTestFullParametrization
     : public SupportTest,
