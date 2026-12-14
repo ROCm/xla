@@ -25,6 +25,15 @@ limitations under the License.
 
 namespace xla {
 
+// Returns the indices of the profiles that `PickBestConfig` would consider for
+// selection: profiles that did not fail, whose backend is not excluded, and -
+// if any such profile uses `preferred_backend` - that use it.
+std::vector<int> EligibleProfileIndices(
+    absl::Span<const ConfigRunner::ConfigProfile> profiles,
+    absl::Span<const autotuner::Backend> excluded_backends = {},
+    autotuner::Backend preferred_backend =
+        autotuner::Backend::UNSPECIFIED_BACKEND);
+
 absl::StatusOr<ConfigRunner::ConfigProfile> PickBestConfig(
     std::vector<ConfigRunner::ConfigProfile>& results,
     int scratch_bytes_window_size_us,

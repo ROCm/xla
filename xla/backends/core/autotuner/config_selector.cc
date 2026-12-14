@@ -33,48 +33,72 @@ limitations under the License.
 #include "xla/backends/core/autotuner/config_runner.h"
 
 namespace xla {
+namespace {
+
+bool IsExcluded(const ConfigRunner::ConfigProfile& result,
+                absl::Span<const autotuner::Backend> excluded_backends) {
+  return result.config.codegen_backend != nullptr &&
+         absl::c_linear_search(excluded_backends,
+                               result.config.codegen_backend->backend());
+}
+
+bool IsPreferred(const ConfigRunner::ConfigProfile& result,
+                 autotuner::Backend preferred_backend) {
+  return preferred_backend != autotuner::Backend::UNSPECIFIED_BACKEND &&
+         result.config.codegen_backend != nullptr &&
+         result.config.codegen_backend->backend() == preferred_backend;
+}
+
+}  // namespace
+
+std::vector<int> EligibleProfileIndices(
+    absl::Span<const ConfigRunner::ConfigProfile> profiles,
+    absl::Span<const autotuner::Backend> excluded_backends,
+    autotuner::Backend preferred_backend) {
+  bool has_preferred_configs =
+      absl::c_any_of(profiles, [&](const ConfigRunner::ConfigProfile& r) {
+        return !r.failure.has_value() && !IsExcluded(r, excluded_backends) &&
+               IsPreferred(r, preferred_backend);
+      });
+
+  std::vector<int> indices;
+  indices.reserve(profiles.size());
+  for (int i = 0; i < static_cast<int>(profiles.size()); ++i) {
+    const ConfigRunner::ConfigProfile& r = profiles[i];
+    if (!r.failure.has_value() && !IsExcluded(r, excluded_backends) &&
+        (!has_preferred_configs || IsPreferred(r, preferred_backend))) {
+      indices.push_back(i);
+    }
+  }
+  return indices;
+}
 
 absl::StatusOr<ConfigRunner::ConfigProfile> PickBestConfig(
     std::vector<ConfigRunner::ConfigProfile>& results,
     int scratch_bytes_window_size_us,
     absl::Span<const autotuner::Backend> excluded_backends,
     autotuner::Backend preferred_backend) {
-  auto is_excluded = [&](const ConfigRunner::ConfigProfile& result) {
-    return result.config.codegen_backend != nullptr &&
-           absl::c_linear_search(excluded_backends,
-                                 result.config.codegen_backend->backend());
-  };
+  std::vector<int> eligible =
+      EligibleProfileIndices(results, excluded_backends, preferred_backend);
 
-  auto is_preferred = [&](const ConfigRunner::ConfigProfile& result) {
-    return preferred_backend != autotuner::Backend::UNSPECIFIED_BACKEND &&
-           result.config.codegen_backend != nullptr &&
-           result.config.codegen_backend->backend() == preferred_backend;
-  };
-
-  bool has_preferred_configs =
-      absl::c_any_of(results, [&](const ConfigRunner::ConfigProfile& r) {
-        return !r.failure.has_value() && !is_excluded(r) && is_preferred(r);
-      });
-
-  auto is_eligible = [&](const ConfigRunner::ConfigProfile& r) {
-    return !r.failure.has_value() && !is_excluded(r) &&
-           (!has_preferred_configs || is_preferred(r));
-  };
-
-  absl::Duration min_duration = absl::InfiniteDuration();
-  ConfigRunner::ConfigProfile* best_result = nullptr;
   std::vector<std::string> failures;
-  for (ConfigRunner::ConfigProfile& result : results) {
+  for (const ConfigRunner::ConfigProfile& result : results) {
     if (result.failure.has_value()) {
       failures.push_back(result.failure->ToString());
-    } else if (is_excluded(result)) {
+    } else if (IsExcluded(result, excluded_backends)) {
       failures.push_back(absl::StrCat(
           result.config.ToString(), ": Backend excluded from selection (",
           autotuner::Backend_Name(result.config.codegen_backend->backend()),
           ")"));
-    } else if (is_eligible(result) && result.duration < min_duration) {
-      min_duration = result.duration;
-      best_result = &result;
+    }
+  }
+
+  absl::Duration min_duration = absl::InfiniteDuration();
+  ConfigRunner::ConfigProfile* best_result = nullptr;
+  for (int i : eligible) {
+    if (results[i].duration < min_duration) {
+      min_duration = results[i].duration;
+      best_result = &results[i];
     }
   }
 
@@ -94,8 +118,9 @@ absl::StatusOr<ConfigRunner::ConfigProfile> PickBestConfig(
       min_duration + absl::Microseconds(scratch_bytes_window_size_us);
   absl::Duration min_duration_with_optimized_scratch_bytes =
       absl::InfiniteDuration();
-  for (ConfigRunner::ConfigProfile& result : results) {
-    if (is_eligible(result) && result.duration <= duration_limit) {
+  for (int i : eligible) {
+    ConfigRunner::ConfigProfile& result = results[i];
+    if (result.duration <= duration_limit) {
       bool current_result_is_better =
           result.scratch_bytes < min_scratch_bytes ||
           (result.scratch_bytes == min_scratch_bytes &&

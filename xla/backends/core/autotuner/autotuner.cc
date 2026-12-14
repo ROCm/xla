@@ -15,11 +15,13 @@ limitations under the License.
 
 #include "xla/backends/core/autotuner/autotuner.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/base/nullability.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -29,16 +31,17 @@ limitations under the License.
 #include "absl/status/status_macros.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/blocking_counter.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "google/protobuf/text_format.h"
-#include "tsl/platform/protobuf.h"
 #include "xla/autotune_results.pb.h"
 #include "xla/autotuning.pb.h"
 #include "xla/backends/core/autotuner/autotune_fingerprint.h"
 #include "xla/backends/core/autotuner/autotuner_cache_interface.h"
 #include "xla/backends/core/autotuner/autotuning.pb.h"
 #include "xla/backends/core/autotuner/backends.pb.h"
+#include "xla/backends/core/autotuner/codegen_backend.h"
 #include "xla/backends/core/autotuner/codegen_orchestrator.h"
 #include "xla/backends/core/autotuner/config_runner.h"
 #include "xla/backends/core/autotuner/config_selector.h"
@@ -48,13 +51,35 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/status_macros.h"
+#include "xla/tsl/concurrency/executor.h"
 #include "xla/tsl/concurrency/future.h"
 #include "xla/tsl/platform/env.h"
 #include "xla/tsl/platform/threadpool.h"
 #include "xla/tsl/util/sorted_range.h"
+#include "tsl/platform/protobuf.h"
 
 namespace xla {
 namespace {
+
+// Moves the successfully compiled candidates into `candidates` and turns the
+// rest into `kCompilationFailed` profiles.
+void SplitCompiledCandidates(
+    std::vector<CodegenOrchestrator::MaybeExecutableCandidate> maybe_candidates,
+    std::vector<ConfigRunner::ExecutableCandidate>& candidates,
+    std::vector<ConfigRunner::ConfigProfile>& compilation_failures) {
+  for (auto& maybe_candidate : maybe_candidates) {
+    if (maybe_candidate.executable.ok()) {
+      candidates.push_back({std::move(maybe_candidate.config),
+                            std::move(maybe_candidate.executable.value())});
+    } else {
+      compilation_failures.push_back(
+          {std::move(maybe_candidate.config),
+           ConfigRunner::Failure{
+               ConfigRunner::FailureKind::kCompilationFailed,
+               maybe_candidate.executable.status().ToString()}});
+    }
+  }
+}
 
 void PopulateMetadata(autotuner::AllRawConfigProfiles& profiles,
                       const AutotuneCacheContext& cache_context) {
@@ -137,21 +162,43 @@ absl::StatusOr<std::vector<Autotuner::TuningResult>> Autotuner::TuneConfigs(
   VLOG(1) << "Autotuning " << instruction_groups.size()
           << " unique HLO instruction groups.";
 
-  std::vector<tsl::Future<Config>> future_configs;
   std::vector<const HloInstruction*> leaders;
   leaders.reserve(instruction_groups.size());
-
   for (int i = 0; i < instruction_groups.size(); ++i) {
     const EquivalentInstructions& group = instruction_groups[i];
     TF_RET_CHECK(!group.empty()) << "Instruction group cannot be empty.";
-    const HloInstruction* leader = group.front();
-    leaders.push_back(leader);
+    leaders.push_back(group.front());
+  }
+
+  std::vector<TuningResult> tuning_results;
+  absl::Status combined_status = absl::OkStatus();
+
+  // Tuning one group at a time only pays off while there are idle runners;
+  // otherwise the groups themselves already keep every runner busy.
+  if (options_.configs_per_shard_shortlist > 0 && thread_pool_ != nullptr &&
+      leaders.size() < runners_.size()) {
+    for (int i = 0; i < leaders.size(); ++i) {
+      absl::StatusOr<Config> config_or = GetTunedConfigSharded(leaders[i]);
+      if (config_or.ok()) {
+        tuning_results.push_back(
+            TuningResult{leaders[i], std::move(*config_or)});
+        continue;
+      }
+      LOG(ERROR) << "Autotuning failed for instruction group " << i << ": "
+                 << config_or.status();
+      combined_status.Update(config_or.status());
+    }
+    ABSL_RETURN_IF_ERROR(combined_status);
+    return tuning_results;
+  }
+
+  std::vector<tsl::Future<Config>> future_configs;
+  future_configs.reserve(leaders.size());
+  for (const HloInstruction* leader : leaders) {
     future_configs.push_back(GetTunedConfig(leader));
   }
 
   // Await and verify all configuration selections.
-  std::vector<TuningResult> tuning_results;
-  absl::Status combined_status = absl::OkStatus();
   for (int i = 0; i < future_configs.size(); ++i) {
     absl::StatusOr<Config> config_or = std::move(future_configs[i]).Await();
     if (config_or.ok()) {
@@ -205,52 +252,214 @@ tsl::Future<Autotuner::Config> Autotuner::GetTunedConfig(
                       maybe_candidates) mutable -> absl::StatusOr<Config> {
         std::vector<ConfigRunner::ExecutableCandidate> candidates;
         std::vector<ConfigRunner::ConfigProfile> compilation_failures;
-        for (auto& maybe_candidate : maybe_candidates) {
-          if (maybe_candidate.executable.ok()) {
-            candidates.push_back(
-                {std::move(maybe_candidate.config),
-                 std::move(maybe_candidate.executable.value())});
-          } else {
-            compilation_failures.push_back(
-                {std::move(maybe_candidate.config),
-                 ConfigRunner::Failure{
-                     ConfigRunner::FailureKind::kCompilationFailed,
-                     maybe_candidate.executable.status().ToString()}});
-          }
-        }
-
-        if (candidates.empty()) {
-          LogConfigProfiles(*instr, {}, compilation_failures);
-          return absl::InternalError("No candidates could be compiled.");
-        }
-
-        if (candidates.size() == 1) {
-          LogConfigProfiles(*instr, {}, compilation_failures);
-          VLOG(1) << "Using the only compilable config: "
-                  << candidates[0].config.ToString();
-          return std::move(candidates[0].config);
-        }
-
-        VLOG(1) << "Using runner " << runner_index;
-
-        ABSL_ASSIGN_OR_RETURN(
-            std::vector<ConfigRunner::ConfigProfile> profiles,
-            runners_[runner_index]->ProfileAll(std::move(candidates), instr,
-                                               options_.excluded_backends));
-
-        LogConfigProfiles(*instr, profiles, compilation_failures);
-
-        TF_RET_CHECK(!profiles.empty())
-            << "No configs could be profiled." << instr->ToString();
-
-        ABSL_ASSIGN_OR_RETURN(
-            ConfigRunner::ConfigProfile best_profile,
-            PickBestConfig(profiles, options_.scratch_bytes_window_size_us,
-                           options_.excluded_backends,
-                           options_.preferred_backend));
-
-        return std::move(best_profile.config);
+        SplitCompiledCandidates(std::move(maybe_candidates), candidates,
+                                compilation_failures);
+        return SelectBestConfig(*instr, std::move(candidates),
+                                std::move(compilation_failures), runner_index);
       });
+}
+
+absl::StatusOr<Autotuner::Config> Autotuner::SelectBestConfig(
+    const HloInstruction& instr,
+    std::vector<ConfigRunner::ExecutableCandidate> candidates,
+    std::vector<ConfigRunner::ConfigProfile> compilation_failures,
+    int runner_index) const {
+  if (candidates.empty()) {
+    LogConfigProfiles(instr, {}, compilation_failures);
+    return absl::InternalError("No candidates could be compiled.");
+  }
+
+  if (candidates.size() == 1) {
+    LogConfigProfiles(instr, {}, compilation_failures);
+    VLOG(1) << "Using the only compilable config: "
+            << candidates[0].config.ToString();
+    return std::move(candidates[0].config);
+  }
+
+  VLOG(1) << "Using runner " << runner_index;
+
+  ABSL_ASSIGN_OR_RETURN(
+      std::vector<ConfigRunner::ConfigProfile> profiles,
+      runners_[runner_index]->ProfileAll(std::move(candidates), &instr,
+                                         options_.excluded_backends));
+
+  LogConfigProfiles(instr, profiles, compilation_failures);
+
+  TF_RET_CHECK(!profiles.empty())
+      << "No configs could be profiled." << instr.ToString();
+
+  ABSL_ASSIGN_OR_RETURN(
+      ConfigRunner::ConfigProfile best_profile,
+      PickBestConfig(profiles, options_.scratch_bytes_window_size_us,
+                     options_.excluded_backends, options_.preferred_backend));
+
+  return std::move(best_profile.config);
+}
+
+absl::StatusOr<Autotuner::Config> Autotuner::GetTunedConfigSharded(
+    const HloInstruction* absl_nonnull instr) const {
+  ABSL_ASSIGN_OR_RETURN(
+      std::vector<CodegenOrchestrator::Config> supported_configs,
+      orchestrator_->GetSupportedConfigs(*instr));
+  if (supported_configs.empty()) {
+    return absl::NotFoundError(absl::StrCat(
+        "No supported configs found for HLO: ", instr->ToString()));
+  }
+
+  if (supported_configs.size() == 1) {
+    VLOG(1) << "Found only one supported config: "
+            << supported_configs[0].ToString();
+    return std::move(supported_configs[0]);
+  }
+
+  ABSL_ASSIGN_OR_RETURN(
+      std::vector<CodegenOrchestrator::MaybeExecutableCandidate>
+          maybe_candidates,
+      orchestrator_
+          ->CompileAll(*instr, std::move(supported_configs), thread_pool_)
+          .Await());
+
+  std::vector<ConfigRunner::ExecutableCandidate> candidates;
+  std::vector<ConfigRunner::ConfigProfile> compilation_failures;
+  SplitCompiledCandidates(std::move(maybe_candidates), candidates,
+                          compilation_failures);
+
+  const int num_shards = runners_.size();
+  const int shortlist_size = options_.configs_per_shard_shortlist;
+  const int num_candidates = candidates.size();
+  // Sharding only pays off while a shard keeps more configs than it hands to
+  // the second round.
+  if (num_candidates <= num_shards * shortlist_size) {
+    return SelectBestConfig(*instr, std::move(candidates),
+                            std::move(compilation_failures),
+                            /*runner_index=*/0);
+  }
+
+  // Deal the candidates out round-robin, so that `i % num_shards` recovers the
+  // shard a candidate was profiled on.
+  std::vector<std::vector<ConfigRunner::ExecutableCandidate>> shards(
+      num_shards);
+  for (int i = 0; i < num_candidates; ++i) {
+    shards[i % num_shards].push_back(std::move(candidates[i]));
+  }
+
+  VLOG(1) << "Profiling " << num_candidates << " configs across " << num_shards
+          << " runners.";
+
+  std::vector<absl::StatusOr<std::vector<ConfigRunner::ConfigProfile>>>
+      shard_profiles(num_shards);
+  absl::BlockingCounter counter(num_shards);
+  tsl::Executor* executor = thread_pool_->AsExecutor();
+  for (int shard = 0; shard < num_shards; ++shard) {
+    executor->Execute([&, shard]() {
+      shard_profiles[shard] = runners_[shard]->ProfileAll(
+          std::move(shards[shard]), instr, options_.excluded_backends);
+      counter.DecrementCount();
+    });
+  }
+  counter.Wait();
+
+  std::vector<ConfigRunner::ConfigProfile> profiles(num_candidates);
+  for (int shard = 0; shard < num_shards; ++shard) {
+    ABSL_RETURN_IF_ERROR(shard_profiles[shard].status());
+    std::vector<ConfigRunner::ConfigProfile>& shard_profile =
+        *shard_profiles[shard];
+    for (int j = 0; j < static_cast<int>(shard_profile.size()); ++j) {
+      profiles[j * num_shards + shard] = std::move(shard_profile[j]);
+    }
+  }
+
+  // Keep the fastest configs of every shard rather than a global top-N: a
+  // global list would favour whichever device happens to clock highest.
+  std::vector<std::vector<int>> eligible_per_shard(num_shards);
+  for (int i : EligibleProfileIndices(profiles, options_.excluded_backends,
+                                      options_.preferred_backend)) {
+    eligible_per_shard[i % num_shards].push_back(i);
+  }
+  std::vector<int> shortlist;
+  for (std::vector<int>& indices : eligible_per_shard) {
+    int keep = std::min<int>(indices.size(), shortlist_size);
+    absl::c_partial_sort(indices, indices.begin() + keep, [&](int a, int b) {
+      return profiles[a].duration < profiles[b].duration;
+    });
+    indices.resize(keep);
+    shortlist.insert(shortlist.end(), indices.begin(), indices.end());
+  }
+
+  if (shortlist.empty()) {
+    LogConfigProfiles(*instr, profiles, compilation_failures);
+    // Nothing is eligible; let PickBestConfig report the combined failures.
+    ABSL_ASSIGN_OR_RETURN(
+        ConfigRunner::ConfigProfile best_profile,
+        PickBestConfig(profiles, options_.scratch_bytes_window_size_us,
+                       options_.excluded_backends, options_.preferred_backend));
+    return std::move(best_profile.config);
+  }
+
+  // The first round consumed the executables, so recompile the shortlist.
+  std::vector<CodegenOrchestrator::Config> shortlist_configs;
+  shortlist_configs.reserve(shortlist.size());
+  for (int i : shortlist) {
+    shortlist_configs.push_back(CodegenOrchestrator::Config{
+        profiles[i].config.codegen_backend,
+        std::make_unique<BackendConfig>(*profiles[i].config.backend_config)});
+  }
+
+  VLOG(1) << "Re-profiling the " << shortlist_configs.size()
+          << " fastest configs on runner 0.";
+
+  ABSL_ASSIGN_OR_RETURN(
+      std::vector<CodegenOrchestrator::MaybeExecutableCandidate>
+          shortlist_candidates,
+      orchestrator_
+          ->CompileAll(*instr, std::move(shortlist_configs), thread_pool_)
+          .Await());
+
+  std::vector<ConfigRunner::ExecutableCandidate> final_candidates;
+  std::vector<int> final_to_merged;
+  for (int j = 0; j < static_cast<int>(shortlist_candidates.size()); ++j) {
+    CodegenOrchestrator::MaybeExecutableCandidate& candidate =
+        shortlist_candidates[j];
+    if (candidate.executable.ok()) {
+      final_candidates.push_back({std::move(candidate.config),
+                                  std::move(candidate.executable.value())});
+      final_to_merged.push_back(shortlist[j]);
+    } else {
+      profiles[shortlist[j]].failure =
+          ConfigRunner::Failure{ConfigRunner::FailureKind::kCompilationFailed,
+                                candidate.executable.status().ToString()};
+    }
+  }
+  TF_RET_CHECK(!final_candidates.empty())
+      << "No shortlisted config could be recompiled for HLO: "
+      << instr->ToString();
+
+  ABSL_ASSIGN_OR_RETURN(
+      std::vector<ConfigRunner::ConfigProfile> final_profiles,
+      runners_[0]->ProfileAll(std::move(final_candidates), instr,
+                              options_.excluded_backends));
+  TF_RET_CHECK(final_profiles.size() == final_to_merged.size());
+
+  // Durations measured on different devices are not comparable, so the second
+  // round replaces the measurements of the configs it re-profiled, and only
+  // those configs take part in the selection.
+  for (int j = 0; j < static_cast<int>(final_profiles.size()); ++j) {
+    profiles[final_to_merged[j]] = std::move(final_profiles[j]);
+  }
+  LogConfigProfiles(*instr, profiles, compilation_failures);
+
+  std::vector<ConfigRunner::ConfigProfile> selection;
+  selection.reserve(final_to_merged.size());
+  for (int i : final_to_merged) {
+    selection.push_back(std::move(profiles[i]));
+  }
+
+  ABSL_ASSIGN_OR_RETURN(
+      ConfigRunner::ConfigProfile best_profile,
+      PickBestConfig(selection, options_.scratch_bytes_window_size_us,
+                     options_.excluded_backends, options_.preferred_backend));
+
+  return std::move(best_profile.config);
 }
 
 void Autotuner::LogConfigProfiles(

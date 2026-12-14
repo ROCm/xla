@@ -52,6 +52,11 @@ class Autotuner {
     autotuner::Backend preferred_backend =
         autotuner::Backend::UNSPECIFIED_BACKEND;
     ConfigRunner::CorrectnessCheckOptions correctness_check_options;
+    // Number of fastest configs each shard contributes to the second,
+    // single-device profiling round when an instruction's configs are sharded
+    // across runners. Non-positive disables sharding, so every instruction is
+    // profiled entirely on one runner.
+    int configs_per_shard_shortlist = 3;
     // File path to dump the profiles for all configs profiled for each HLO
     // instruction.
     std::string dump_logs_to = "";
@@ -100,6 +105,21 @@ class Autotuner {
 
   tsl::Future<Config> GetTunedConfig(const HloInstruction* absl_nonnull instr,
                                      int runner_index) const;
+
+  // Profiles `candidates` on a single runner and returns the best config.
+  absl::StatusOr<Config> SelectBestConfig(
+      const HloInstruction& instr,
+      std::vector<ConfigRunner::ExecutableCandidate> candidates,
+      std::vector<ConfigRunner::ConfigProfile> compilation_failures,
+      int runner_index) const;
+
+  // Profiles the instruction's configs across all runners, then re-profiles the
+  // fastest configs of every shard on a single runner to pick the best one.
+  // Durations measured on different devices are not comparable, so only the
+  // second round feeds the selection. Blocks, and must therefore not be called
+  // from a `thread_pool_` thread.
+  absl::StatusOr<Config> GetTunedConfigSharded(
+      const HloInstruction* absl_nonnull instr) const;
 
   void LogConfigProfiles(
       const HloInstruction& instr,

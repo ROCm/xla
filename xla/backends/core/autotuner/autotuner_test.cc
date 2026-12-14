@@ -906,5 +906,272 @@ TEST_F(AutotunerTest, ExcludedBackendsAreProfiledForReferenceButNotPicked) {
             autotuner::Backend::TRITON);
 }
 
+constexpr absl::string_view kSingleInstructionHlo = R"(
+  HloModule test_module
+  ENTRY main {
+    p0 = f32[] parameter(0)
+    ROOT copy = f32[] copy(p0)
+  }
+)";
+
+// Returns `count` test configs named "config_0" ... "config_<count-1>".
+std::vector<std::unique_ptr<BackendConfig>> GetNumberedTestConfigs(int count) {
+  std::vector<std::unique_ptr<BackendConfig>> configs;
+  configs.reserve(count);
+  for (int i = 0; i < count; ++i) {
+    configs.push_back(GetTestConfig(absl::StrFormat("config_%d", i)));
+  }
+  return configs;
+}
+
+TEST_F(AutotunerTest, ShardsConfigsAcrossRunnersAndReprofilesOnOneRunner) {
+  constexpr int kNumConfigs = 6;
+  auto backend = std::make_unique<MockCodegenBackend>();
+  EXPECT_CALL(*backend, name()).WillRepeatedly(Return("mock_backend"));
+  EXPECT_CALL(*backend, backend())
+      .WillRepeatedly(Return(autotuner::Backend::UNSPECIFIED_BACKEND));
+  EXPECT_CALL(*backend, GetSupportedConfigs)
+      .WillOnce(Return(GetNumberedTestConfigs(kNumConfigs)));
+
+  // Two more executables than configs: the fastest config of each shard is
+  // compiled a second time for the single-runner round.
+  std::vector<std::unique_ptr<Executable>> execs;
+  std::vector<Executable*> exec_ptrs;
+  for (int i = 0; i < kNumConfigs + 2; ++i) {
+    execs.push_back(std::make_unique<FakeExecutable>());
+    exec_ptrs.push_back(execs.back().get());
+  }
+  for (int i = 0; i < kNumConfigs; ++i) {
+    if (i == 1 || i == 4) {
+      continue;
+    }
+    EXPECT_CALL(*backend,
+                Compile(_, ConfigMatcher(absl::StrFormat("config_%d", i))))
+        .WillOnce(Return(std::move(execs[i])));
+  }
+  EXPECT_CALL(*backend, Compile(_, ConfigMatcher("config_4")))
+      .WillOnce(Return(std::move(execs[4])))
+      .WillOnce(Return(std::move(execs[6])));
+  EXPECT_CALL(*backend, Compile(_, ConfigMatcher("config_1")))
+      .WillOnce(Return(std::move(execs[1])))
+      .WillOnce(Return(std::move(execs[7])));
+
+  // Configs are dealt out round-robin, so the first runner profiles configs
+  // 0, 2, 4 and the second one configs 1, 3, 5. The first runner then also
+  // profiles the shortlist: config_4 (fastest of its shard) and config_1
+  // (fastest of the other shard).
+  auto profiler0 = std::make_unique<MockProfiler>();
+  EXPECT_CALL(*profiler0, CreateInputBuffers(_, _)).Times(2).WillRepeatedly([] {
+    return std::make_unique<InputBuffers>();
+  });
+  EXPECT_CALL(*profiler0, Profile(testing::Pointer(exec_ptrs[0]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(50)})));
+  EXPECT_CALL(*profiler0, Profile(testing::Pointer(exec_ptrs[2]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(40)})));
+  EXPECT_CALL(*profiler0, Profile(testing::Pointer(exec_ptrs[4]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(10)})));
+  // Second round: the ranking of the two shortlisted configs is inverted, so
+  // only a selection based on it can pick config_1.
+  EXPECT_CALL(*profiler0, Profile(testing::Pointer(exec_ptrs[6]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(90)})));
+  EXPECT_CALL(*profiler0, Profile(testing::Pointer(exec_ptrs[7]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(5)})));
+
+  auto profiler1 = std::make_unique<MockProfiler>();
+  EXPECT_CALL(*profiler1, CreateInputBuffers(_, _)).WillOnce([] {
+    return std::make_unique<InputBuffers>();
+  });
+  EXPECT_CALL(*profiler1, Profile(testing::Pointer(exec_ptrs[1]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(20)})));
+  EXPECT_CALL(*profiler1, Profile(testing::Pointer(exec_ptrs[3]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(60)})));
+  EXPECT_CALL(*profiler1, Profile(testing::Pointer(exec_ptrs[5]), _))
+      .WillOnce(Return(ProfileResult({absl::Microseconds(70)})));
+
+  std::vector<std::unique_ptr<CodegenBackend>> backends;
+  backends.push_back(std::move(backend));
+  ASSERT_OK_AND_ASSIGN(auto orchestrator,
+                       CodegenOrchestrator::Create(std::move(backends), {}));
+
+  std::vector<std::unique_ptr<Profiler>> profilers;
+  profilers.push_back(std::move(profiler0));
+  profilers.push_back(std::move(profiler1));
+  options_.correctness_check_options.enable_correctness_check = false;
+  options_.configs_per_shard_shortlist = 1;
+
+  tsl::thread::ThreadPool thread_pool(tsl::Env::Default(), "test", 2);
+  ASSERT_OK_AND_ASSIGN(
+      auto autotuner,
+      Autotuner::Create(std::move(orchestrator), std::move(profilers), options_,
+                        &thread_pool));
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kSingleInstructionHlo));
+  ASSERT_OK_AND_ASSIGN(
+      auto results,
+      autotuner->TuneConfigs(*module, [](const HloInstruction& instr) {
+        return instr.opcode() == HloOpcode::kCopy;
+      }));
+  ASSERT_EQ(results.size(), 1);
+  EXPECT_EQ(results[0].config.backend_config->gemm().algorithm(),
+            GetAlgorithmId("config_1"));
+}
+
+TEST_F(AutotunerTest, DoesNotShardWhenConfigsFitInShortlist) {
+  constexpr int kNumConfigs = 4;
+  auto backend = std::make_unique<MockCodegenBackend>();
+  EXPECT_CALL(*backend, name()).WillRepeatedly(Return("mock_backend"));
+  EXPECT_CALL(*backend, backend())
+      .WillRepeatedly(Return(autotuner::Backend::UNSPECIFIED_BACKEND));
+  EXPECT_CALL(*backend, GetSupportedConfigs)
+      .WillOnce(Return(GetNumberedTestConfigs(kNumConfigs)));
+  // Every config is compiled exactly once: there is no second round.
+  EXPECT_CALL(*backend, Compile(_, _)).Times(kNumConfigs).WillRepeatedly([] {
+    return std::make_unique<FakeExecutable>();
+  });
+
+  // All configs are profiled on the first runner.
+  auto profiler0 = std::make_unique<MockProfiler>();
+  EXPECT_CALL(*profiler0, CreateInputBuffers(_, _)).WillOnce([] {
+    return std::make_unique<InputBuffers>();
+  });
+  EXPECT_CALL(*profiler0, Profile(_, _))
+      .Times(kNumConfigs)
+      .WillRepeatedly([] { return ProfileResult({absl::Microseconds(10)}); });
+  auto profiler1 = std::make_unique<MockProfiler>();
+
+  std::vector<std::unique_ptr<CodegenBackend>> backends;
+  backends.push_back(std::move(backend));
+  ASSERT_OK_AND_ASSIGN(auto orchestrator,
+                       CodegenOrchestrator::Create(std::move(backends), {}));
+
+  std::vector<std::unique_ptr<Profiler>> profilers;
+  profilers.push_back(std::move(profiler0));
+  profilers.push_back(std::move(profiler1));
+  options_.correctness_check_options.enable_correctness_check = false;
+  options_.configs_per_shard_shortlist = kNumConfigs;
+
+  tsl::thread::ThreadPool thread_pool(tsl::Env::Default(), "test", 2);
+  ASSERT_OK_AND_ASSIGN(
+      auto autotuner,
+      Autotuner::Create(std::move(orchestrator), std::move(profilers), options_,
+                        &thread_pool));
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kSingleInstructionHlo));
+  ASSERT_OK_AND_ASSIGN(
+      auto results,
+      autotuner->TuneConfigs(*module, [](const HloInstruction& instr) {
+        return instr.opcode() == HloOpcode::kCopy;
+      }));
+  ASSERT_EQ(results.size(), 1);
+}
+
+TEST_F(AutotunerTest, DoesNotShardWhenShortlistDisabled) {
+  constexpr int kNumConfigs = 6;
+  auto backend = std::make_unique<MockCodegenBackend>();
+  EXPECT_CALL(*backend, name()).WillRepeatedly(Return("mock_backend"));
+  EXPECT_CALL(*backend, backend())
+      .WillRepeatedly(Return(autotuner::Backend::UNSPECIFIED_BACKEND));
+  EXPECT_CALL(*backend, GetSupportedConfigs)
+      .WillOnce(Return(GetNumberedTestConfigs(kNumConfigs)));
+  EXPECT_CALL(*backend, Compile(_, _)).Times(kNumConfigs).WillRepeatedly([] {
+    return std::make_unique<FakeExecutable>();
+  });
+
+  auto profiler0 = std::make_unique<MockProfiler>();
+  EXPECT_CALL(*profiler0, CreateInputBuffers(_, _)).WillOnce([] {
+    return std::make_unique<InputBuffers>();
+  });
+  EXPECT_CALL(*profiler0, Profile(_, _))
+      .Times(kNumConfigs)
+      .WillRepeatedly([] { return ProfileResult({absl::Microseconds(10)}); });
+  auto profiler1 = std::make_unique<MockProfiler>();
+
+  std::vector<std::unique_ptr<CodegenBackend>> backends;
+  backends.push_back(std::move(backend));
+  ASSERT_OK_AND_ASSIGN(auto orchestrator,
+                       CodegenOrchestrator::Create(std::move(backends), {}));
+
+  std::vector<std::unique_ptr<Profiler>> profilers;
+  profilers.push_back(std::move(profiler0));
+  profilers.push_back(std::move(profiler1));
+  options_.correctness_check_options.enable_correctness_check = false;
+  options_.configs_per_shard_shortlist = 0;
+
+  tsl::thread::ThreadPool thread_pool(tsl::Env::Default(), "test", 2);
+  ASSERT_OK_AND_ASSIGN(
+      auto autotuner,
+      Autotuner::Create(std::move(orchestrator), std::move(profilers), options_,
+                        &thread_pool));
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kSingleInstructionHlo));
+  ASSERT_OK_AND_ASSIGN(
+      auto results,
+      autotuner->TuneConfigs(*module, [](const HloInstruction& instr) {
+        return instr.opcode() == HloOpcode::kCopy;
+      }));
+  ASSERT_EQ(results.size(), 1);
+}
+
+TEST_F(AutotunerTest, DoesNotShardWhenInstructionsReachRunnerCount) {
+  auto backend = std::make_unique<MockCodegenBackend>();
+  EXPECT_CALL(*backend, name()).WillRepeatedly(Return("mock_backend"));
+  EXPECT_CALL(*backend, backend())
+      .WillRepeatedly(Return(autotuner::Backend::UNSPECIFIED_BACKEND));
+  EXPECT_CALL(*backend, GetSupportedConfigs)
+      .WillOnce(Return(GetNumberedTestConfigs(4)))
+      .WillOnce(Return(GetNumberedTestConfigs(4)));
+  EXPECT_CALL(*backend, Compile(_, _)).Times(8).WillRepeatedly([] {
+    return std::make_unique<FakeExecutable>();
+  });
+
+  // Two instruction groups and two runners: each group keeps a runner busy on
+  // its own, so configs are not sharded and each runner profiles one group.
+  std::vector<std::unique_ptr<Profiler>> profilers;
+  for (int i = 0; i < 2; ++i) {
+    auto profiler = std::make_unique<MockProfiler>();
+    EXPECT_CALL(*profiler, CreateInputBuffers(_, _)).WillOnce([] {
+      return std::make_unique<InputBuffers>();
+    });
+    EXPECT_CALL(*profiler, Profile(_, _))
+        .Times(4)
+        .WillRepeatedly([] { return ProfileResult({absl::Microseconds(10)}); });
+    profilers.push_back(std::move(profiler));
+  }
+
+  std::vector<std::unique_ptr<CodegenBackend>> backends;
+  backends.push_back(std::move(backend));
+  ASSERT_OK_AND_ASSIGN(auto orchestrator,
+                       CodegenOrchestrator::Create(std::move(backends), {}));
+
+  options_.correctness_check_options.enable_correctness_check = false;
+  options_.configs_per_shard_shortlist = 1;
+
+  tsl::thread::ThreadPool thread_pool(tsl::Env::Default(), "test", 2);
+  ASSERT_OK_AND_ASSIGN(
+      auto autotuner,
+      Autotuner::Create(std::move(orchestrator), std::move(profilers), options_,
+                        &thread_pool));
+
+  constexpr absl::string_view kHlo = R"(
+    HloModule test_module
+    ENTRY main {
+      p0 = f32[] parameter(0)
+      copy = f32[] copy(p0)
+      ROOT neg = f32[] negate(copy)
+    }
+  )";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(kHlo));
+  ASSERT_OK_AND_ASSIGN(
+      auto results,
+      autotuner->TuneConfigs(*module, [](const HloInstruction& instr) {
+        return instr.opcode() == HloOpcode::kCopy ||
+               instr.opcode() == HloOpcode::kNegate;
+      }));
+  ASSERT_EQ(results.size(), 2);
+}
+
 }  // namespace
 }  // namespace xla

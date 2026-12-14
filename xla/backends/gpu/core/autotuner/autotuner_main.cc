@@ -149,9 +149,10 @@ struct AutotunerEnvironment {
   std::unique_ptr<MlirContextPool> mlir_context_pool;
   std::unique_ptr<AliasInfo> alias_info;
   std::unique_ptr<Compiler::GpuTargetConfig> target_config;
-  // For profiling.
+  // For profiling. Declared before `allocators`, which point into them.
+  std::vector<std::unique_ptr<tsl::BFCAllocator>> bfc_allocators;
   std::vector<std::unique_ptr<se::Stream>> streams;
-  std::unique_ptr<se::DeviceAddressAllocator> allocator;
+  std::vector<std::unique_ptr<se::TfAllocatorAdapter>> allocators;
   // For cache
   AutotuneCacheContext cache_ctx;
   // For parallel codegen and autotuning.
@@ -160,13 +161,20 @@ struct AutotunerEnvironment {
   std::unique_ptr<Autotuner> autotuner;
 };
 
-absl::StatusOr<std::unique_ptr<se::DeviceAddressAllocator>>
-CreateMultiDeviceAllocator(se::Platform* platform,
-                           se::StreamExecutor* stream_executor_0,
-                           std::vector<std::unique_ptr<se::Stream>>& streams) {
+// Builds one allocator per device rather than a single
+// `se::MultiDeviceAdapter`: the adapter records every allocation in one map
+// under a process-wide mutex, which all per-device profilers would contend on
+// while autotuning. `TfAllocatorAdapter` takes no lock of its own, so each
+// device only contends on its own BFC allocator.
+absl::Status CreatePerDeviceAllocators(
+    se::Platform* platform, se::StreamExecutor* stream_executor_0,
+    std::vector<std::unique_ptr<tsl::BFCAllocator>>& bfc_allocators,
+    std::vector<std::unique_ptr<se::Stream>>& streams,
+    std::vector<std::unique_ptr<se::TfAllocatorAdapter>>& allocators) {
   int device_count = platform->VisibleDeviceCount();
-  std::vector<se::MultiDeviceAdapter::AllocatorInfo> allocator_infos;
-  allocator_infos.reserve(device_count);
+  bfc_allocators.reserve(device_count);
+  streams.reserve(device_count);
+  allocators.reserve(device_count);
 
   for (int i = 0; i < device_count; ++i) {
     ABSL_ASSIGN_OR_RETURN(se::StreamExecutor * stream_executor,
@@ -186,25 +194,24 @@ CreateMultiDeviceAllocator(se::Platform* platform,
         stream_executor, tsl::PlatformDeviceId(i));
     tsl::BFCAllocator::Options opts;
     opts.allow_growth = true;
-    auto bfc_allocator = std::make_shared<tsl::BFCAllocator>(
+    bfc_allocators.push_back(std::make_unique<tsl::BFCAllocator>(
         std::move(sub_allocator), total_memory,
-        absl::StrCat("gpu_profiler_", i, "_bfc"), opts);
+        absl::StrCat("gpu_profiler_", i, "_bfc"), opts));
 
     ABSL_ASSIGN_OR_RETURN(std::unique_ptr<se::Stream> stream,
                           stream_executor->CreateStream());
-    se::Stream* stream_ptr = stream.get();
+    allocators.push_back(std::make_unique<se::TfAllocatorAdapter>(
+        bfc_allocators.back().get(), stream.get(),
+        tsl::Allocator::kAllocatorAlignment, tsl::AllocationEnd::kLower,
+        /*device_ordinal=*/i));
     streams.push_back(std::move(stream));
-
-    allocator_infos.push_back(
-        {std::move(bfc_allocator), stream_ptr, /*memory_space=*/0, i});
   }
 
-  return std::make_unique<se::MultiDeviceAdapter>(platform,
-                                                  std::move(allocator_infos));
+  return absl::OkStatus();
 }
 
 absl::StatusOr<AutotunerEnvironment> CreateAutotunerEnvironment(
-    const DebugOptions& debug_options) {
+    const DebugOptions& debug_options, int configs_per_shard_shortlist) {
   CodegenOrchestrator::Options orchestrator_options =
       GetCodegenOrchestratorOptions(debug_options);
   ABSL_ASSIGN_OR_RETURN(std::string platform_name,
@@ -236,12 +243,11 @@ absl::StatusOr<AutotunerEnvironment> CreateAutotunerEnvironment(
       tsl::Env::Default(), "autotuner", tsl::port::MaxParallelism());
 
   int device_count = platform->VisibleDeviceCount();
+  std::vector<std::unique_ptr<tsl::BFCAllocator>> bfc_allocators;
   std::vector<std::unique_ptr<se::Stream>> streams;
-  streams.reserve(device_count);
-
-  ABSL_ASSIGN_OR_RETURN(
-      std::unique_ptr<se::DeviceAddressAllocator> allocator,
-      CreateMultiDeviceAllocator(platform, stream_executor_0, streams));
+  std::vector<std::unique_ptr<se::TfAllocatorAdapter>> allocators;
+  ABSL_RETURN_IF_ERROR(CreatePerDeviceAllocators(
+      platform, stream_executor_0, bfc_allocators, streams, allocators));
 
   std::vector<std::unique_ptr<Profiler>> autotuner_profilers;
   autotuner_profilers.reserve(device_count);
@@ -249,8 +255,9 @@ absl::StatusOr<AutotunerEnvironment> CreateAutotunerEnvironment(
   for (int i = 0; i < device_count; ++i) {
     ABSL_ASSIGN_OR_RETURN(se::StreamExecutor * stream_executor,
                           platform->ExecutorForDevice(i));
-    std::unique_ptr<Profiler> profiler = GpuProfiler::Create(
-        stream_executor, GetProfileOptions(debug_options), allocator.get());
+    std::unique_ptr<Profiler> profiler =
+        GpuProfiler::Create(stream_executor, GetProfileOptions(debug_options),
+                            allocators[i].get());
     TF_RET_CHECK(profiler != nullptr)
         << "Failed to create profiler for device " << i;
 
@@ -263,7 +270,7 @@ absl::StatusOr<AutotunerEnvironment> CreateAutotunerEnvironment(
           GetEnabledBackendTypes(
               debug_options,
               target_config->device_description.gpu_compute_capability()),
-          stream_executor_0, allocator.get(), target_config.get(),
+          stream_executor_0, allocators[0].get(), target_config.get(),
           alias_info.get(), debug_options, mlir_context.get(),
           compiler->ShapeSizeBytesFunction(), compiler.get(), platform->id(),
           thread_pool.get(), mlir_context_pool.get()));
@@ -278,6 +285,7 @@ absl::StatusOr<AutotunerEnvironment> CreateAutotunerEnvironment(
 
   Autotuner::Options autotuner_options = GetAutotunerOptions(debug_options);
   autotuner_options.cache_context = ctx;
+  autotuner_options.configs_per_shard_shortlist = configs_per_shard_shortlist;
   ABSL_ASSIGN_OR_RETURN(
       auto autotuner, Autotuner::Create(std::move(autotuner_orchestrator),
                                         std::move(autotuner_profilers),
@@ -286,9 +294,10 @@ absl::StatusOr<AutotunerEnvironment> CreateAutotunerEnvironment(
   return AutotunerEnvironment{
       std::move(compiler),          std::move(mlir_context),
       std::move(mlir_context_pool), std::move(alias_info),
-      std::move(target_config),     std::move(streams),
-      std::move(allocator),         std::move(ctx),
-      std::move(thread_pool),       std::move(autotuner)};
+      std::move(target_config),     std::move(bfc_allocators),
+      std::move(streams),           std::move(allocators),
+      std::move(ctx),               std::move(thread_pool),
+      std::move(autotuner)};
 }
 
 absl::Status InsertTuningResultsToCache(
@@ -331,9 +340,11 @@ absl::Status InsertTuningResultsToCache(
 
 absl::Status RunAutotuning(const std::vector<std::string>& hlo_files,
                            const DebugOptions& debug_options,
-                           absl::string_view cache_dir) {
-  ABSL_ASSIGN_OR_RETURN(AutotunerEnvironment env,
-                        CreateAutotunerEnvironment(debug_options));
+                           absl::string_view cache_dir,
+                           int configs_per_shard_shortlist) {
+  ABSL_ASSIGN_OR_RETURN(
+      AutotunerEnvironment env,
+      CreateAutotunerEnvironment(debug_options, configs_per_shard_shortlist));
 
   std::unique_ptr<AutotunerCacheInterface> autotuner_cache;
   DirectoryStore* directory_store = nullptr;
@@ -410,11 +421,18 @@ absl::Status RunAutotuning(const std::vector<std::string>& hlo_files,
 int main(int argc, char* argv[]) {
   std::string hlo_files_str;
   std::string cache_dir;
+  int32_t configs_per_shard_shortlist = 3;
   std::vector<tsl::Flag> flag_list = {
       tsl::Flag("hlo_files", &hlo_files_str,
                 "Comma-separated list of paths to the HLO files to autotune."),
       tsl::Flag("cache_dir", &cache_dir,
                 "Directory path for the autotuner directory cache."),
+      tsl::Flag("configs_per_shard_shortlist", &configs_per_shard_shortlist,
+                "When a module has fewer instructions to tune than there are "
+                "visible devices, each instruction's configs are profiled "
+                "across all devices, and this many fastest configs per device "
+                "are then re-profiled on a single device to pick the best one. "
+                "Set to 0 to profile every instruction on a single device."),
   };
 
   const std::string usage_string =
@@ -438,8 +456,8 @@ int main(int argc, char* argv[]) {
   }
 
   xla::DebugOptions debug_options = xla::GetDebugOptionsFromFlags();
-  absl::Status status =
-      xla::gpu::RunAutotuning(hlo_files, debug_options, cache_dir);
+  absl::Status status = xla::gpu::RunAutotuning(
+      hlo_files, debug_options, cache_dir, configs_per_shard_shortlist);
   if (!status.ok()) {
     std::cerr << "Failed to autotune: " << status.ToString() << std::endl;
     return 1;
