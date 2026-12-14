@@ -2463,6 +2463,11 @@ absl::StatusOr<EmittedResults> EmitTopK(
     EmitterContext& emitter_ctx, const gpu::TiledHloInstruction& tiled_topk) {
   ImplicitLocOpBuilder& b = emitter_ctx.b();
   const auto& topk = *::xla::Cast<HloTopKInstruction>(tiled_topk.hlo());
+  // Only the GPU backend lowers xtile.topk.
+  if (emitter_ctx.is_cpu()) {
+    return Unimplemented("TopK is not supported by the CPU tiled emitter: %s",
+                         topk.ToString());
+  }
   if (!topk.largest()) {
     return Unimplemented("TopK with largest=false is not supported: %s",
                          topk.ToString());
