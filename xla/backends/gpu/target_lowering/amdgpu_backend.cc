@@ -574,8 +574,6 @@ absl::StatusOr<std::string> EmitModuleToHsaco(
   }
 
 #ifdef HAS_SUPPORT_FOR_LLD_AS_A_LIBRARY
-  static absl::Mutex lld_mu(absl::kConstInit);
-
   std::initializer_list<const char*> args{
       "ld.lld",           "--threads=1",       "-shared",
       "--no-undefined",   isabin_path.c_str(), "-o",
@@ -586,7 +584,7 @@ absl::StatusOr<std::string> EmitModuleToHsaco(
   llvm::raw_string_ostream os(error_message);
   lld::Result result;
   {
-    absl::MutexLock lock(&lld_mu);
+    absl::MutexLock lock(&amdgpu::InProcessLldMutex());
     result =
         lld::lldMain(args, llvm::nulls(), os, {{lld::Gnu, &lld::elf::link}});
   }
@@ -946,6 +944,11 @@ absl::StatusOr<HsacoResult> CompileToHsaco(
     std::remove(hsaco_temp_path.c_str());
   }
   return compile_status;
+}
+
+absl::Mutex& InProcessLldMutex() {
+  ABSL_CONST_INIT static absl::Mutex mutex(absl::kConstInit);
+  return mutex;
 }
 
 }  // namespace amdgpu

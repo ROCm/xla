@@ -22,6 +22,7 @@ limitations under the License.
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "absl/synchronization/mutex.h"
 #include "llvm/IR/Module.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/kernel_stats.h"
@@ -52,6 +53,12 @@ absl::StatusOr<HsacoResult> CompileToHsaco(
 // Returns the LLVM command line flags that we use for compilation.
 std::vector<std::string> GetAMDGPUBackendOptions(
     const DebugOptions& debug_options);
+
+// The lock to hold while LLD runs in this process to link a code object for
+// an AMD GPU. LLD keeps its state in globals, so two links at the same time
+// corrupt each other; every caller that runs LLD in process for the GPU
+// compiler has to hold this lock, not one of its own.
+absl::Mutex& InProcessLldMutex();
 }  // namespace xla::gpu::amdgpu
 
 #endif  // XLA_BACKENDS_GPU_TARGET_LOWERING_AMDGPU_BACKEND_H_
