@@ -44,6 +44,25 @@ namespace {
 using ::xla::xtile::BlockLevelParameters;
 using DimensionSemantics = ::xla::gpu::TilingSpace::DimensionSemantics;
 
+// Returns true if `dim` is the last dimension of a TopK output, i.e. the one of
+// size k. A TopK row must be computed in one tile, so the tile size has to
+// cover k. Check it here: code generation pads tile sizes to powers of two,
+// which would hide a smaller tile size, while the launch grid uses the
+// configured one.
+bool IsTopKOutputDimension(const ::xla::gpu::TilingSpace::DimensionInfo& dim) {
+  return dim.hlo != nullptr &&
+         dim.hlo->opcode() == HloOpcode::kGetTupleElement &&
+         dim.hlo->operand(0)->opcode() == HloOpcode::kTopK &&
+         dim.dim_position ==
+             static_cast<int64_t>(dim.hlo->shape().dimensions().size()) - 1;
+}
+
+// Returns true if the roots of `tiling_space` are the outputs of a TopK.
+bool HasTopKOutputs(const ::xla::gpu::TilingSpace& tiling_space) {
+  return tiling_space.RootsShareDimensions() &&
+         absl::c_any_of(tiling_space.dimensions(), IsTopKOutputDimension);
+}
+
 absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
     const ::xla::gpu::TilingSpace& tiling_space,
     const BlockLevelParameters& block_level_parameters,
@@ -51,8 +70,9 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
   TF_RET_CHECK(!block_level_parameters.output_tile_sizes.empty())
       << "output_tile_sizes cannot be empty.";
 
-  // The launch configuration expects one output tile per root.
-  if (tiling_space.RootsShareDimensions() &&
+  // The launch configuration expects one output tile per root. Other fusions
+  // whose roots share dimensions may still use a single shared output tile.
+  if (HasTopKOutputs(tiling_space) &&
       block_level_parameters.output_tile_sizes.size() !=
           tiling_space.tiled_roots().size()) {
     return InvalidArgument(
@@ -108,18 +128,6 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
     }
   }
   return parallel_tile_sizes;
-}
-
-// Returns true if `dim` is the last dimension of a TopK output, i.e. the one of
-// size k. A TopK row must be computed in one tile, so the tile size has to
-// cover k. Check it here: code generation pads tile sizes to powers of two,
-// which would hide a smaller tile size, while the launch grid uses the
-// configured one.
-bool IsTopKOutputDimension(const ::xla::gpu::TilingSpace::DimensionInfo& dim) {
-  return dim.hlo->opcode() == HloOpcode::kGetTupleElement &&
-         dim.hlo->operand(0)->opcode() == HloOpcode::kTopK &&
-         dim.dim_position ==
-             static_cast<int64_t>(dim.hlo->shape().dimensions().size()) - 1;
 }
 
 }  // namespace
