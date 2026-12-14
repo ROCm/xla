@@ -21,6 +21,7 @@ limitations under the License.
 #include <memory>
 
 #include "absl/status/status_matchers.h"  // IWYU pragma: keep
+#include "rocm/include/hip/hip_runtime.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/platform_manager.h"
 #include "xla/stream_executor/stream_executor.h"
@@ -30,6 +31,9 @@ limitations under the License.
 
 namespace stream_executor::gpu {
 namespace {
+
+using ::absl_testing::IsOk;
+using ::testing::Not;
 
 static constexpr uint64_t kTestSize = 1024 * 1024;
 
@@ -72,6 +76,13 @@ TEST_F(RocmRawMemoryAllocationTest, SizeIsAtLeastRequested) {
 
   EXPECT_NE(alloc->GetHandle(), nullptr);
   EXPECT_GE(alloc->address().size(), 1u);
+}
+
+TEST_F(RocmRawMemoryAllocationTest, FailedCreateLeavesNoHipLastError) {
+  (void)hipGetLastError();
+  EXPECT_THAT(RocmRawMemoryAllocation::Create(executor_, uint64_t{1} << 50),
+              Not(IsOk()));
+  EXPECT_EQ(hipPeekAtLastError(), hipSuccess);
 }
 
 }  // namespace
