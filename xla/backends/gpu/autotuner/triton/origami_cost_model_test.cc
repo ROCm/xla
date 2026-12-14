@@ -124,8 +124,10 @@ TEST_F(OrigamiDotCostModelTest, CreateRejectsIncompleteDeviceDescription) {
 
 TEST_F(OrigamiDotCostModelTest, EstimatesAreFiniteAndOrdered) {
   TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
+  // The 256x256 tile needs 8 warps to stay under the accumulator VGPR limit.
   std::vector<TritonGemmConfig> configs = {
-      Config(256, 256, 64), Config(128, 128, 64), Config(32, 32, 32)};
+      Config(256, 256, 64, /*stages=*/2, /*warps=*/8), Config(128, 128, 64),
+      Config(32, 32, 32)};
   TF_ASSERT_OK_AND_ASSIGN(
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
   ASSERT_THAT(estimates, Not(IsEmpty()));
@@ -343,8 +345,10 @@ TEST_F(OrigamiDotCostModelTest, PricesTilesNarrowerThanTheMfmaInstruction) {
 
 TEST_F(OrigamiDotCostModelTest, DropsConfigsExceedingTritonSharedMemory) {
   TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI300X()));
-  std::vector<TritonGemmConfig> configs = {Config(256, 256, 256, /*stages=*/4),
-                                           Config(64, 64, 32, /*stages=*/2)};
+  // 8 warps so the accumulator VGPR limit does not reject it first.
+  std::vector<TritonGemmConfig> configs = {
+      Config(256, 256, 256, /*stages=*/4, /*warps=*/8),
+      Config(64, 64, 32, /*stages=*/2)};
   TF_ASSERT_OK_AND_ASSIGN(
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
   EXPECT_EQ(estimates.size(), 1);
@@ -449,6 +453,21 @@ TEST_F(OrigamiDotCostModelTest, DropsTilesTheEmitterCannotBuild) {
       auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
   ASSERT_EQ(estimates.size(), 1);
   EXPECT_TRUE(estimates.contains(configs[3]));
+}
+
+TEST_F(OrigamiDotCostModelTest, DropsConfigsThatWouldSpill) {
+  // 256x128 over 2 warps is 256 accumulator VGPRs per lane; the same tile
+  // over 8 warps is 64 and stays. No fusion measured had its best config at
+  // or above the limit, and 85% of them fail to compile.
+  TF_ASSERT_OK_AND_ASSIGN(auto model, OrigamiDotCostModel::Create(MI350X()));
+  TritonGemmConfig spills = Config(256, 128, 32, /*stages=*/2, /*warps=*/2);
+  TritonGemmConfig fits = Config(256, 128, 32, /*stages=*/2, /*warps=*/8);
+  std::vector<TritonGemmConfig> configs = {spills, fits};
+
+  TF_ASSERT_OK_AND_ASSIGN(
+      auto estimates, model->EstimateRunTimes(ParseDot(kBf16Gemm), configs));
+  ASSERT_EQ(estimates.size(), 1);
+  EXPECT_TRUE(estimates.contains(fits));
 }
 
 TEST_F(OrigamiDotCostModelTest, VectorOperandIsModelledAsM1) {

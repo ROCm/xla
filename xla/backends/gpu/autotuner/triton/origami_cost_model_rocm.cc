@@ -128,31 +128,35 @@ struct RunnableConfig {
   int slot;
 };
 
-// The emitter builds no tile with a dimension past this. Every one of the
-// 29k such configs in an exhaustive llama3 run failed to compile, either on
-// "Couldn't find output tile sizes that satisfy TilingSpace constraints" or
-// on shared memory. The search space offers them because
+// The emitter builds no tile with a dimension past this.
 // GetContractingSizeLimitToFitSharedMemory sizes a single buffer and so
 // ignores num_stages. Ranking a config that cannot be built only costs the
 // autotuner a slot, and Origami favours exactly these on narrow dots.
 constexpr int kMaxTritonTileDim = 256;
 
+// Accumulator VGPRs per lane, block_m * block_n / (num_warps * 64), past
+// which the kernel spills.
+constexpr int64_t kMaxAccumVgprsPerLane = 256;
+
 // Why MakeOrigamiConfig turned a config down, aggregated per dot.
 struct RejectionCounts {
   int64_t bad_dims = 0;
   int64_t over_tile_limit = 0;
+  int64_t would_spill = 0;
   int64_t over_lds = 0;
   int64_t no_mfma = 0;
   int64_t untabulated_mfma = 0;
 
   int64_t total() const {
-    return bad_dims + over_tile_limit + over_lds + no_mfma + untabulated_mfma;
+    return bad_dims + over_tile_limit + would_spill + over_lds + no_mfma +
+           untabulated_mfma;
   }
   std::string ToString() const {
     return absl::StrCat(total(), " (", bad_dims, " bad dims, ", over_tile_limit,
-                        " tile dim > ", kMaxTritonTileDim, ", ", over_lds,
-                        " over LDS, ", no_mfma, " no MFMA, ", untabulated_mfma,
-                        " MFMA not in Origami's table)");
+                        " tile dim > ", kMaxTritonTileDim, ", ", would_spill,
+                        " over ", kMaxAccumVgprsPerLane, " accum VGPRs, ",
+                        over_lds, " over LDS, ", no_mfma, " no MFMA, ",
+                        untabulated_mfma, " MFMA not in Origami's table)");
   }
 };
 
@@ -660,6 +664,13 @@ class OrigamiDotCostModel::Impl {
         config.block_n > kMaxTritonTileDim ||
         config.block_k > kMaxTritonTileDim) {
       ++rejected.over_tile_limit;
+      return std::nullopt;
+    }
+    const int64_t lanes = std::max(config.num_warps, 1) * kWavefrontSize;
+    if (CeilOfRatio<int64_t>(static_cast<int64_t>(config.block_m) *
+                                 config.block_n,
+                             lanes) >= kMaxAccumVgprsPerLane) {
+      ++rejected.would_spill;
       return std::nullopt;
     }
     const int64_t lds_bytes =
