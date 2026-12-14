@@ -93,8 +93,10 @@ limitations under the License.
 #include "xla/status_macros.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/launch_dim.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/util.h"
+#include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
 namespace xla {
@@ -542,27 +544,31 @@ SmallVector<Value> EmitClusterCompareStep(
   return current_tensors;
 }
 
-// Emits a cross-workgroup compare-and-swap step across a 2-workgroup cluster
-// without DSMEM. Each workgroup updates all of its own elements in
-// `shmem_tensors`, reading their partners from `partner_tensors`, the output
-// buffers holding the current values of both tiles. Both workgroups compare
-// each pair with the element at the higher index first, so they agree on
-// whether it is swapped.
+// Emits a cross-workgroup compare-and-swap step between the tiles of a cluster
+// without DSMEM. `xor_mask` has a bit at or above the tile size, so it pairs
+// each tile of the cluster with one other tile. Each workgroup updates all of
+// its own elements in `shmem_tensors`, reading their partners from
+// `partner_tensors`, the output buffers holding the current values of all
+// tiles. Both workgroups of a tile pair compare each element pair with the
+// element at the higher index first, so they agree on whether it is swapped.
 SmallVector<Value> EmitClusterGlobalCompareStep(
     ImplicitLocOpBuilder& b, ValueRange tiled_keys_index,
     int64_t dimension_to_sort, Value base_keys_index, Value base_cache_index,
     int64_t unroll_factor, int64_t num_values, int64_t xor_mask,
-    int64_t tile_size, Value cluster_bound, ValueRange shmem_tensors,
+    int64_t cluster_tile_size, Value cluster_bound, ValueRange shmem_tensors,
     ValueRange partner_tensors, FuncOp comparator, bool needs_bounds_checks) {
   auto index_const = [&](int64_t value) -> Value {
     return arith::ConstantIndexOp::create(b, value);
   };
-  // The higher-index tile of the cluster is the one of the second workgroup.
+  // The highest bit of `xor_mask` is set in the higher index of every pair. It
+  // selects a tile, so it is the same for all elements of this workgroup.
   Value is_high_tile = arith::CmpIOp::create(
       b, arith::CmpIPredicate::ne,
-      arith::AndIOp::create(b, base_keys_index, index_const(tile_size)),
+      arith::AndIOp::create(
+          b, base_keys_index,
+          index_const(int64_t{1} << Log2Floor<uint64_t>(xor_mask))),
       index_const(0));
-  Value cluster_tile_mask = index_const(2 * tile_size - 1);
+  Value cluster_tile_mask = index_const(cluster_tile_size - 1);
 
   SmallVector<Value> current_tensors(shmem_tensors.begin(),
                                      shmem_tensors.end());
@@ -753,10 +759,16 @@ absl::StatusOr<SmallVector<Value>> EmitTiledCompareLoop(
                 Log2Ceiling(static_cast<uint64_t>(partial_tile_elems)));
 
   TF_RET_CHECK(cluster_size == 1 ||
-               (cluster_size == 2 && tile_size >= shmem_tile_size &&
-                dimension_to_sort_bound > tile_size));
-  bool has_cluster_step = kernel_spec.xor_mask_or_num_stages > intra_stages;
-  TF_RET_CHECK(!has_cluster_step || cluster_size == 2);
+               (llvm::isPowerOf2_64(cluster_size) &&
+                tile_size >= shmem_tile_size &&
+                2 * dimension_to_sort_bound > cluster_tile_size));
+  // The DSMEM exchange supports pairs of workgroups only.
+  TF_RET_CHECK(exchange_through_global_memory || cluster_size <= 2);
+  // Stages of a sort kernel, or steps of a merge kernel, that cross tiles.
+  int64_t num_cluster_stages =
+      std::max<int64_t>(0, kernel_spec.xor_mask_or_num_stages - intra_stages);
+  TF_RET_CHECK(num_cluster_stages <= Log2Floor<uint64_t>(cluster_size));
+  bool has_cluster_step = num_cluster_stages > 0;
 
   auto emit_intra_step =
       [&](ImplicitLocOpBuilder& step_b, Value tile_bound, Value xor_mask,
@@ -1070,9 +1082,94 @@ absl::StatusOr<SmallVector<Value>> EmitTiledCompareLoop(
 
   SmallVector<Value> current_outputs(output_tensors.begin(),
                                      output_tensors.end());
-  if (has_cluster_step) {
-    bool is_merge_step =
-        kernel_spec.kind == BitonicSortKernelSpec::Kind::kIntraTileMerge;
+  bool is_merge_kernel =
+      kernel_spec.kind == BitonicSortKernelSpec::Kind::kIntraTileMerge;
+  // The cross-tile steps of the kernel, as xor masks, in phases that are each
+  // followed by intra-tile merge steps. A merge kernel has one phase with the
+  // steps of its stage that cross tiles. In a sort kernel, every stage that
+  // crosses tiles has a phase with its flip step and its half-cleaner steps
+  // that cross tiles.
+  SmallVector<SmallVector<int64_t>> cluster_phases;
+  if (is_merge_kernel) {
+    if (has_cluster_step) {
+      SmallVector<int64_t>& xor_masks = cluster_phases.emplace_back();
+      for (int64_t bit = intra_stages + num_cluster_stages - 1;
+           bit >= intra_stages; --bit) {
+        xor_masks.push_back(int64_t{1} << bit);
+      }
+    }
+  } else {
+    for (int64_t stage = intra_stages;
+         stage < intra_stages + num_cluster_stages; ++stage) {
+      SmallVector<int64_t>& xor_masks = cluster_phases.emplace_back();
+      xor_masks.push_back((int64_t{2} << stage) - 1);
+      for (int64_t bit = stage - 1; bit >= intra_stages; --bit) {
+        xor_masks.push_back(int64_t{1} << bit);
+      }
+    }
+  }
+
+  auto emit_dsmem_cluster_phase =
+      [&](ImplicitLocOpBuilder& phase_b, ValueRange tensors, int64_t xor_mask,
+          Value cluster_bound, bool check_bounds) -> SmallVector<Value> {
+    SmallVector<Value> pre_synced =
+        SyncThreads(phase_b, tensors, mlir::gpu::BarrierScope::Cluster);
+    SmallVector<Value> updated = EmitClusterCompareStep(
+        phase_b, cluster_bound, num_threads, unroll_factor / 2, num_values,
+        thread_id_x, cluster_block_id_x, tile_size, pre_synced, comparator,
+        check_bounds, /*is_merge_step=*/xor_mask == tile_size);
+    return SyncThreads(phase_b, updated, mlir::gpu::BarrierScope::Cluster);
+  };
+  auto emit_global_cluster_phase =
+      [&](ImplicitLocOpBuilder& phase_b, ValueRange tensors,
+          absl::Span<const int64_t> xor_masks, Value cluster_bound,
+          bool check_bounds) -> SmallVector<Value> {
+    SmallVector<Value> tile(tensors.begin(), tensors.begin() + num_values);
+    SmallVector<Value> outputs(tensors.begin() + num_values, tensors.end());
+    auto sync_cluster = [&] {
+      SmallVector<Value> to_sync(tile);
+      to_sync.append(outputs.begin(), outputs.end());
+      SmallVector<Value> synced =
+          SyncThreads(phase_b, to_sync, mlir::gpu::BarrierScope::Cluster);
+      tile.assign(synced.begin(), synced.begin() + num_values);
+      outputs.assign(synced.begin() + num_values, synced.end());
+    };
+    // A merge kernel starts with all tiles in the output buffers, but in a
+    // sort kernel the tile is only in shared memory so far.
+    bool tile_in_outputs = is_merge_kernel;
+    if (!tile_in_outputs) {
+      tile = SyncThreads(phase_b, tile);
+    }
+    for (int64_t xor_mask : xor_masks) {
+      if (!tile_in_outputs) {
+        outputs = store_tile(phase_b, tile, outputs, check_bounds);
+        sync_cluster();
+      }
+      tile = EmitClusterGlobalCompareStep(
+          phase_b, tiled_keys_index, dimension_to_sort, base_keys_index,
+          base_cache_index, unroll_factor, num_values, xor_mask,
+          cluster_tile_size, cluster_bound, tile, outputs, comparator,
+          check_bounds);
+      tile_in_outputs = false;
+      // The partner has to be done reading this tile from the output buffers
+      // before they are overwritten.
+      sync_cluster();
+    }
+    tile.append(outputs.begin(), outputs.end());
+    return tile;
+  };
+  auto emit_cluster_phase =
+      [&](ImplicitLocOpBuilder& phase_b, ValueRange tensors,
+          absl::Span<const int64_t> xor_masks, Value cluster_bound,
+          bool check_bounds) -> SmallVector<Value> {
+    return exchange_through_global_memory
+               ? emit_global_cluster_phase(phase_b, tensors, xor_masks,
+                                           cluster_bound, check_bounds)
+               : emit_dsmem_cluster_phase(phase_b, tensors, xor_masks.front(),
+                                          cluster_bound, check_bounds);
+  };
+
+  for (absl::Span<const int64_t> xor_masks : cluster_phases) {
     // Without DSMEM, the workgroups exchange tile elements through the output
     // buffers, so these go through the cluster phase along with the tile.
     SmallVector<Value> phase_tensors(shmem_tensors.begin(),
@@ -1080,62 +1177,14 @@ absl::StatusOr<SmallVector<Value>> EmitTiledCompareLoop(
     if (exchange_through_global_memory) {
       phase_tensors.append(current_outputs.begin(), current_outputs.end());
     }
-    auto emit_dsmem_cluster_phase =
-        [&](ImplicitLocOpBuilder& phase_b, ValueRange tensors,
-            Value cluster_bound, bool check_bounds) -> SmallVector<Value> {
-      SmallVector<Value> pre_synced =
-          SyncThreads(phase_b, tensors, mlir::gpu::BarrierScope::Cluster);
-      SmallVector<Value> updated = EmitClusterCompareStep(
-          phase_b, cluster_bound, num_threads, unroll_factor / 2, num_values,
-          thread_id_x, cluster_block_id_x, tile_size, pre_synced, comparator,
-          check_bounds, is_merge_step);
-      return SyncThreads(phase_b, updated, mlir::gpu::BarrierScope::Cluster);
-    };
-    auto emit_global_cluster_phase =
-        [&](ImplicitLocOpBuilder& phase_b, ValueRange tensors,
-            Value cluster_bound, bool check_bounds) -> SmallVector<Value> {
-      SmallVector<Value> tile(tensors.begin(), tensors.begin() + num_values);
-      SmallVector<Value> outputs(tensors.begin() + num_values, tensors.end());
-      // A merge kernel starts with both tiles in the output buffers, but in a
-      // sort kernel the tile is only in shared memory so far.
-      if (!is_merge_step) {
-        tile = SyncThreads(phase_b, tile);
-        outputs = store_tile(phase_b, tile, outputs, check_bounds);
-        SmallVector<Value> to_sync(tile);
-        to_sync.append(outputs.begin(), outputs.end());
-        SmallVector<Value> synced =
-            SyncThreads(phase_b, to_sync, mlir::gpu::BarrierScope::Cluster);
-        tile.assign(synced.begin(), synced.begin() + num_values);
-        outputs.assign(synced.begin() + num_values, synced.end());
-      }
-      tile = EmitClusterGlobalCompareStep(
-          phase_b, tiled_keys_index, dimension_to_sort, base_keys_index,
-          base_cache_index, unroll_factor, num_values,
-          is_merge_step ? tile_size : 2 * tile_size - 1, tile_size,
-          cluster_bound, tile, outputs, comparator, check_bounds);
-      // The partner has to be done reading this tile from the output buffers
-      // before they are overwritten.
-      tile.append(outputs.begin(), outputs.end());
-      return SyncThreads(phase_b, tile, mlir::gpu::BarrierScope::Cluster);
-    };
-    auto emit_cluster_phase = [&](ImplicitLocOpBuilder& phase_b,
-                                  ValueRange tensors, Value cluster_bound,
-                                  bool check_bounds) -> SmallVector<Value> {
-      return exchange_through_global_memory
-                 ? emit_global_cluster_phase(phase_b, tensors, cluster_bound,
-                                             check_bounds)
-                 : emit_dsmem_cluster_phase(phase_b, tensors, cluster_bound,
-                                            check_bounds);
-    };
-
     if (full_clusters_bound == 0) {
-      phase_tensors = emit_cluster_phase(b, phase_tensors,
+      phase_tensors = emit_cluster_phase(b, phase_tensors, xor_masks,
                                          index_const(dimension_to_sort_bound),
                                          /*check_bounds=*/true);
     } else if (full_clusters_bound == rounded_cluster_bound) {
-      phase_tensors =
-          emit_cluster_phase(b, phase_tensors, index_const(cluster_tile_size),
-                             /*check_bounds=*/false);
+      phase_tensors = emit_cluster_phase(b, phase_tensors, xor_masks,
+                                         index_const(cluster_tile_size),
+                                         /*check_bounds=*/false);
     } else {
       // Split once on is_last_cluster so full clusters run without bounds
       // checks and cluster synchronization remains cluster-uniform.
@@ -1152,13 +1201,13 @@ absl::StatusOr<SmallVector<Value>> EmitTiledCompareLoop(
               return SyncThreads(then_b, phase_tensors);
             }
             return emit_cluster_phase(
-                then_b, phase_tensors,
+                then_b, phase_tensors, xor_masks,
                 arith::ConstantIndexOp::create(then_b, tail_elem_bound),
                 /*check_bounds=*/true);
           },
           [&](ImplicitLocOpBuilder& else_b) -> SmallVector<Value> {
             return emit_cluster_phase(
-                else_b, phase_tensors,
+                else_b, phase_tensors, xor_masks,
                 arith::ConstantIndexOp::create(else_b, cluster_tile_size),
                 /*check_bounds=*/false);
           });
@@ -1169,15 +1218,17 @@ absl::StatusOr<SmallVector<Value>> EmitTiledCompareLoop(
       current_outputs.assign(phase_tensors.begin() + num_values,
                              phase_tensors.end());
     }
-  }
-
-  if (kernel_spec.kind == BitonicSortKernelSpec::Kind::kIntraTileMerge ||
-      has_cluster_step) {
     ABSL_ASSIGN_OR_RETURN(
         shmem_tensors,
         emit_per_tile_intra(b, shmem_tensors, emit_intra_merge_tile));
   }
-  if (!has_cluster_step) {
+
+  if (cluster_phases.empty()) {
+    if (is_merge_kernel) {
+      ABSL_ASSIGN_OR_RETURN(
+          shmem_tensors,
+          emit_per_tile_intra(b, shmem_tensors, emit_intra_merge_tile));
+    }
     shmem_tensors = SyncThreads(b, shmem_tensors);
   }
 
@@ -1357,10 +1408,16 @@ absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> CreateBitonicSortMlirModule(
   return module;
 }
 
-// Chooses the CTA cluster size (1 or 2) for tiled bitonic sort kernels. Caps
-// at 2 CTAs (one TPC on Hopper/Blackwell) to avoid GPC cluster-slot
-// fragmentation, cross-TPC DSMEM contention, and elevated register pressure.
+// Chooses the CTA cluster size for tiled bitonic sort kernels: the largest
+// power of two up to the cap that fits the sort dimension with at most 12.5%
+// padding. With DSMEM, the cap is 2 CTAs, the pairs that the DSMEM exchange
+// supports (one TPC on Hopper/Blackwell, which avoids GPC cluster-slot
+// fragmentation, cross-TPC DSMEM contention, and elevated register pressure).
+// Otherwise it is the maximum cluster size of the device. Both are limited by
+// xla_gpu_experimental_sort_max_cluster_size.
 uint64_t ChooseClusterSize(const se::DeviceDescription& device_info,
+                           const DebugOptions& debug_options,
+                           bool exchange_through_global_memory,
                            uint64_t dimension_to_sort_bound,
                            uint64_t total_elements, uint64_t tile_size,
                            int64_t num_stages) {
@@ -1380,22 +1437,37 @@ uint64_t ChooseClusterSize(const se::DeviceDescription& device_info,
   if (core_count <= 0) {
     return 1;
   }
-  constexpr uint64_t kMaxClusterSize = 2;
   uint64_t active_tiles = CeilOfRatio(dimension_to_sort_bound, tile_size);
   uint64_t batch_size = total_elements / dimension_to_sort_bound;
   // Require > 1 CTA/SM to amortize cluster sync over multi-wave execution.
   if (batch_size * active_tiles <= static_cast<uint64_t>(core_count)) {
     return 1;
   }
-  // Skip clustering when OOB cluster padding exceeds 12.5% (either idle CTAs or
-  // heavily asymmetric partial tiles).
-  uint64_t candidate_cluster_bound =
-      RoundUpTo(dimension_to_sort_bound, tile_size * kMaxClusterSize);
-  if ((candidate_cluster_bound - dimension_to_sort_bound) * 8 >
-      candidate_cluster_bound) {
+  int64_t max_cluster_size = std::min<int64_t>(
+      exchange_through_global_memory
+          ? device_info.rocm_compute_capability().max_cluster_size()
+          : 2,
+      debug_options.xla_gpu_experimental_sort_max_cluster_size());
+  if (max_cluster_size < 2) {
     return 1;
   }
-  return kMaxClusterSize;
+  for (uint64_t cluster_size = uint64_t{1}
+                               << Log2Floor<uint64_t>(max_cluster_size);
+       cluster_size > 1; cluster_size /= 2) {
+    uint64_t candidate_cluster_tile_size = tile_size * cluster_size;
+    if (candidate_cluster_tile_size > (uint64_t{1} << num_stages)) {
+      continue;
+    }
+    // Skip cluster sizes whose OOB cluster padding exceeds 12.5% (either idle
+    // CTAs or heavily asymmetric partial tiles).
+    uint64_t candidate_cluster_bound =
+        RoundUpTo(dimension_to_sort_bound, candidate_cluster_tile_size);
+    if ((candidate_cluster_bound - dimension_to_sort_bound) * 8 <=
+        candidate_cluster_bound) {
+      return cluster_size;
+    }
+  }
+  return 1;
 }
 
 }  // namespace
@@ -1433,15 +1505,17 @@ AsyncThunkSequence EmitBitonicSort(const HloSortInstruction* sort,
                uint64_t{1} << num_stages);
   tile_size = uint64_t{1} << Log2Floor(tile_size);
 
-  uint64_t cluster_size = ChooseClusterSize(
-      thunk_emitter_context->gpu_device_info(), dimension_to_sort_bound,
-      ShapeUtil::ElementsIn(keys_shape), tile_size, num_stages);
-  uint64_t cluster_tile_size = tile_size * cluster_size;
   // AMD GPUs have no distributed shared memory, so the workgroups of a cluster
   // exchange elements through L2 instead.
   bool exchange_through_global_memory = thunk_emitter_context->gpu_device_info()
                                             .gpu_compute_capability()
                                             .IsRocm();
+  uint64_t cluster_size = ChooseClusterSize(
+      thunk_emitter_context->gpu_device_info(),
+      sort->GetModule()->config().debug_options(),
+      exchange_through_global_memory, dimension_to_sort_bound,
+      ShapeUtil::ElementsIn(keys_shape), tile_size, num_stages);
+  uint64_t cluster_tile_size = tile_size * cluster_size;
 
   Shape standard_iteration_shape = keys_shape;
   uint64_t standard_num_iterations_in_sort_dim =
@@ -1472,8 +1546,9 @@ AsyncThunkSequence EmitBitonicSort(const HloSortInstruction* sort,
   LaunchDimensions tiled_launch_dimensions(
       se::BlockDim(num_blocks, 1, 1), se::ThreadDim(kThreadsPerBlock, 1, 1),
       cluster_dim);
-  VLOG(2) << absl::StreamFormat("%s launch dims: %d blocks, %d threads/block",
-                                op_name, num_blocks, kThreadsPerBlock);
+  VLOG(2) << absl::StreamFormat(
+      "%s launch dims: %d blocks, %d threads/block, clusters of %d blocks",
+      op_name, num_blocks, kThreadsPerBlock, cluster_size);
 
   bool is_fusion = sort->parent()->IsFusionComputation();
   const HloInstruction* hlo_with_buffers =
