@@ -1267,10 +1267,10 @@ TEST_F(CubSortKernelsTest, SingleArchCubinExtractionAndUnsupportedArchError) {
                        GetCubSortSingleTileKernelSpec(
                            F32, std::nullopt, /*descending=*/false, cc_));
   ASSERT_TRUE(spec.cuda_cubin_in_memory().has_value());
-  // Uncompressed builds extract a single-arch CUBIN ELF for natively
-  // compiled archs (SM <= 10.x). Compressed-CUBIN or PTX-JIT builds fall back
-  // to the full fatbinary, which must not have an extractable CUBIN and must
-  // pass fatbinary fallback policy-tier validation for `cc_`.
+  // Builds with a matching CUBIN (uncompressed or compressed) extract a
+  // single-arch CUBIN ELF for natively compiled archs (SM <= 10.x). PTX-JIT
+  // builds fall back to the full fatbinary, which must not have an extractable
+  // CUBIN and must pass fatbinary fallback policy-tier validation for `cc_`.
   const absl::Span<const uint8_t> bytes =
       spec.cuda_cubin_in_memory()->cubin_bytes;
   if (cc_.major <= 10 && !se::cuda::IsCudaElf(bytes)) {

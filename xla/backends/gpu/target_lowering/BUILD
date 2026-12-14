@@ -69,6 +69,11 @@ cc_library(
 )
 
 cc_library(
+    name = "target_constants",
+    hdrs = ["target_constants.h"],
+)
+
+cc_library(
     name = "ptx_version_util",
     srcs = ["ptx_version_util.cc"],
     hdrs = ["ptx_version_util.h"],
@@ -127,6 +132,7 @@ py_binary(
     name = "generate_amdgpu_device_lib_data_tool",
     srcs = ["generate_amdgpu_device_lib_data_tool.py"],
     strict_deps = True,
+    type_checking = False,
 )
 
 genrule(

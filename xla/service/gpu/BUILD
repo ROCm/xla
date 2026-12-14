@@ -69,65 +69,10 @@ xla_cc_test(
 
 cc_library(
     name = "gpu_memory_space_assignment",
-    srcs = ["gpu_memory_space_assignment.cc"],
     hdrs = ["gpu_memory_space_assignment.h"],
     compatible_with = get_compatible_with_portable(),
-    deps = [
-        ":backend_configs_cc",
-        ":ir_emission_utils",
-        "//xla:shape_util",
-        "//xla:util",
-        "//xla:xla_proto_cc",
-        "//xla/backends/gpu/hlo/transforms/collectives:collective_ops_utils",
-        "//xla/hlo/analysis:hlo_alias_analysis",
-        "//xla/hlo/analysis:hlo_dataflow_analysis",
-        "//xla/hlo/analysis:hlo_ordering",
-        "//xla/hlo/ir:hlo",
-        "//xla/service:buffer_assignment",
-        "//xla/service:buffer_value",
-        "//xla/service:collective_ops_utils",
-        "//xla/service:decision",
-        "//xla/service:hlo_buffer",
-        "//xla/service:hlo_value",
-        "@com_google_absl//absl/algorithm:container",
-        "@com_google_absl//absl/base:no_destructor",
-        "@com_google_absl//absl/container:flat_hash_set",
-        "@com_google_absl//absl/container:inlined_vector",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_macros",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-xla_cc_test(
-    name = "gpu_memory_space_assignment_test",
-    srcs = ["gpu_memory_space_assignment_test.cc"],
-    deps = [
-        ":gpu_memory_space_assignment",
-        "//xla:shape_util",
-        "//xla:xla_data_proto_cc",
-        "//xla:xla_proto_cc",
-        "//xla/hlo/analysis:alias_info",
-        "//xla/hlo/analysis:hlo_alias_analysis",
-        "//xla/hlo/analysis:hlo_dataflow_analysis",
-        "//xla/hlo/analysis:hlo_ordering",
-        "//xla/hlo/ir:hlo",
-        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
-        "//xla/hlo/testlib:verified_hlo_module",
-        "//xla/service:buffer_assignment",
-        "//xla/service:buffer_value",
-        "//xla/service:hlo_buffer",
-        "//xla/service:hlo_module_config",
-        "//xla/service:hlo_value",
-        "//xla/tsl/lib/core:status_test_util",
-        "//xla/tsl/platform:statusor",
-        "@com_google_absl//absl/status:status_macros",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/strings",
-        "@com_google_googletest//:gtest_main",
-    ],
+    tags = if_google(["avoid_dep"]),
+    deps = ["//xla/backends/gpu/hlo/analysis:gpu_memory_space_assignment"],
 )
 
 # Forwarding proto target kept temporarily for downstream consumers (e.g. JAX).
@@ -146,53 +91,22 @@ bool_flag(
 tf_proto_library(
     name = "gpu_executable_proto",
     srcs = ["gpu_executable.proto"],
-    deps = [
-        ":dense_data_intermediate_proto",
-        "//xla:shape_util_proto",
-        "//xla:xla_data_proto",
-        "//xla:xla_proto",
-        "//xla/backends/gpu/runtime:thunk_proto",
-        "//xla/service:gpu_topology_proto",
-        "//xla/service:hlo_proto",
-        "//xla/service/cpu:executable_proto",
-        "//xla/stream_executor:device_description_proto",
-        "//xla/stream_executor/abi:executable_abi_version_proto",
-    ],
+    exports = ["//xla/backends/gpu/executable:gpu_executable_proto"],
+    deps = ["//xla/backends/gpu/executable:gpu_executable_proto"],
 )
 
 cc_library(
     name = "dense_data_intermediate",
-    srcs = ["dense_data_intermediate.cc"],
     hdrs = ["dense_data_intermediate.h"],
     compatible_with = get_compatible_with_portable(),
-    deps = [
-        ":dense_data_intermediate_proto_cc",
-        "//xla:literal",
-        "//xla:shape_util",
-        "//xla:util",
-        "//xla:xla_data_proto_cc",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/types:span",
-    ],
+    deps = ["//xla/backends/gpu/executable:dense_data_intermediate"],
 )
 
 tf_proto_library(
     name = "dense_data_intermediate_proto",
     srcs = ["dense_data_intermediate.proto"],
-)
-
-xla_cc_test(
-    name = "dense_data_intermediate_test",
-    srcs = ["dense_data_intermediate_test.cc"],
-    deps = [
-        ":dense_data_intermediate",
-        ":dense_data_intermediate_proto_cc",
-        "//xla:literal",
-        "//xla:literal_util",
-        "//xla:types",
-        "//xla/tests:xla_internal_test_main",
-        "@com_google_googletest//:gtest",
-    ],
+    exports = ["//xla/backends/gpu/executable:dense_data_intermediate_proto"],
+    deps = ["//xla/backends/gpu/executable:dense_data_intermediate_proto"],
 )
 
 cc_library(
@@ -345,11 +259,6 @@ cc_library(
 )
 
 cc_library(
-    name = "target_constants",
-    hdrs = ["target_constants.h"],
-)
-
-cc_library(
     name = "gpu_transfer_manager",
     tags = if_google(["avoid_dep"]),
     deps = ["//xla/backends/gpu/runtime/transfer_manager:gpu_transfer_manager"],
@@ -371,25 +280,6 @@ cc_library(
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
-    ],
-)
-
-xla_cc_test(
-    name = "while_transformer_test",
-    srcs = ["while_transformer_test.cc"],
-    tags = [
-        "nomsan",
-    ],
-    deps = [
-        "//xla:comparison_util",
-        "//xla:literal_util",
-        "//xla:shape_util",
-        "//xla:xla_data_proto_cc",
-        "//xla/hlo/analysis:while_loop_analysis",
-        "//xla/hlo/ir:hlo",
-        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
-        "//xla/hlo/testlib:test",
-        "//xla/tests:xla_internal_test_main",
     ],
 )
 
