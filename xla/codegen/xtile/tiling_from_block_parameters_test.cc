@@ -461,6 +461,37 @@ ENTRY entry {
 }
 
 TEST_F(GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest,
+       SucceedsOnSameShapeMultiOutputFusionsWithOneSharedOutputTile) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+f {
+  p0 = f32[64,128] parameter(0)
+  p1 = f32[64,128] parameter(1)
+  add = f32[64,128] add(p0, p1)
+  mul = f32[64,128] multiply(p0, p1)
+  ROOT t = (f32[64,128], f32[64,128]) tuple(add, mul)
+}
+
+ENTRY entry {
+  param_0 = f32[64,128] parameter(0)
+  param_1 = f32[64,128] parameter(1)
+  ROOT fusion = (f32[64,128], f32[64,128]) fusion(param_0, param_1),
+    kind=kLoop, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{output_tiles:[
+      {sizes:[8, 16]}
+    ]}}}
+}
+)hlo"));
+  module->mutable_config()
+      .mutable_debug_options()
+      .set_xla_gpu_experimental_enable_same_shape_multi_output_fusion(true);
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
+                       ComputeConcreteTileSizesOfFusion(root));
+  EXPECT_THAT(tile_sizes, ElementsAre(8, 16));
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest,
        FailsWhenMultiOutputRootsHaveDifferentTileSizes) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
                        ParseAndReturnVerifiedModule(R"hlo(

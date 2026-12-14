@@ -3005,6 +3005,66 @@ TEST_F(TilePropagationTest, TopKRejectsConcreteKTileSmallerThanK) {
                        HasSubstr("must cover k = 8")));
 }
 
+TEST_F(TilePropagationTest, CanPropagateToOutputOfTopKOp) {
+  HloInstruction* root = ParseAndGetRoot(R"(
+    HloModule m
+    ENTRY e {
+      p0 = f32[16,1000] parameter(0)
+      topk = (f32[16,8], s32[16,8]) topk(p0), k=8, largest=true
+      ROOT values = f32[16,8] get-tuple-element(topk), index=0
+    }
+  )");
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<TilingSpace> tiling_space,
+      TilingSpace::Create(*HloFusionAdaptor::ForInstruction(root),
+                          &mlir_context_));
+  const HloInstruction* topk = root->operand(0);
+  ASSERT_OK_AND_ASSIGN(Tiles input_tiles,
+                       PropagateTileToInput(*tiling_space, *topk,
+                                            tiling_space->tiled_roots()[0], 0));
+  EXPECT_THAT(PropagateTileToOutput(*tiling_space, *topk, input_tiles[0], 0),
+              IsOkAndHolds(MatchToString(R"(
+    0) (tid_0, tid_1)
+         -> offsets [tid_0 * ts_0, 0]
+            sizes [ts_0, 8]
+            strides [1, 1]
+            upper bounds [16, 8]
+    1) (tid_0, tid_1)
+         -> offsets [tid_0 * ts_0, 0]
+            sizes [ts_0, 8]
+            strides [1, 1]
+            upper bounds [16, 8]
+  )")));
+}
+
+TEST_F(TilePropagationTest, TopKRejectsInputTileThatDoesNotCoverTheRow) {
+  HloInstruction* root = ParseAndGetRoot(R"(
+    HloModule m
+    ENTRY e {
+      p0 = f32[16,1000] parameter(0)
+      topk = (f32[16,8], s32[16,8]) topk(p0), k=8, largest=true
+      ROOT values = f32[16,8] get-tuple-element(topk), index=0
+    }
+  )");
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<TilingSpace> tiling_space,
+      TilingSpace::Create(*HloFusionAdaptor::ForInstruction(root),
+                          &mlir_context_));
+  const HloInstruction* topk = root->operand(0);
+  ASSERT_OK_AND_ASSIGN(Tiles input_tiles,
+                       PropagateTileToInput(*tiling_space, *topk,
+                                            tiling_space->tiled_roots()[0], 0));
+  const Tile& row_tile = input_tiles[0];
+  SmallVector<SymbolicExpr> sizes = row_tile.sizes();
+  sizes.back() = CreateSymbolicConstant(512, &mlir_context_);
+  Tile partial_row_tile{*tiling_space, row_tile.offsets(), sizes,
+                        row_tile.strides(), row_tile.upper_bounds()};
+
+  EXPECT_THAT(PropagateTileToOutput(*tiling_space, *topk, partial_row_tile, 0),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("must cover the row of 1000 elements")));
+}
+
 TEST_F(TilePropagationTest, FailsToPropagateToConcatenateThroughBitcast) {
   HloInstruction* root = ParseAndGetRoot(R"(
     HloModule m

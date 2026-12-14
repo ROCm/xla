@@ -1583,6 +1583,29 @@ absl::StatusOr<Tiles> PropagateTileToInputForTopKOp(TilingSpace& tiling_space,
   return Tiles{output_tile.CloneWithNewDims(std::move(input_dim_tiles))};
 }
 
+// The values and indices tiles keep the leading dimensions of the input tile
+// and cover all `k` outputs of a row. The input tile must cover the whole last
+// dimension, since any element of a row may be selected.
+absl::StatusOr<Tiles> PropagateTileToOutputForTopKOp(const HloInstruction& topk,
+                                                     const Tile& input_tile) {
+  const int64_t n = topk.operand(0)->shape().dimensions().back();
+  const SymbolicExpr row_tile_size = input_tile.dim_tiles().back().size;
+  if (std::optional<int64_t> tile_size = TryGetConstantValue(row_tile_size);
+      tile_size.has_value() && *tile_size < n) {
+    return absl::FailedPreconditionError(
+        absl::StrCat("Tiling propagation rejected for ", topk.ToString(),
+                     ": The row tile size ", row_tile_size.ToString(),
+                     " must cover the row of ", n, " elements."));
+  }
+
+  SmallVector<DimTile> output_dim_tiles =
+      llvm::to_vector(input_tile.dim_tiles().drop_back());
+  output_dim_tiles.push_back(GetFullDimTile(
+      Cast<HloTopKInstruction>(&topk)->k(), input_tile.mlir_context()));
+  Tile output_tile = input_tile.CloneWithNewDims(std::move(output_dim_tiles));
+  return Tiles{output_tile, output_tile};
+}
+
 Tiles PropagateTileToInputForGetTupleElementOp(const HloInstruction& gte,
                                                const Tile& output_tile) {
   return Tiles{output_tile};
@@ -2588,6 +2611,9 @@ absl::StatusOr<Tiles> PropagateTileToOutput(const TilingSpace& tiling_space,
   }
   if (hlo.opcode() == HloOpcode::kScan) {
     return PropagateTileToOutputForScanOp(hlo, input_tile, input_index);
+  }
+  if (hlo.opcode() == HloOpcode::kTopK) {
+    return PropagateTileToOutputForTopKOp(hlo, input_tile);
   }
   if (hlo.opcode() == HloOpcode::kGetTupleElement) {
     return PropagateTileToOutputForGetTupleElementOp(hlo, input_tile);
