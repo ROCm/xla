@@ -15,18 +15,18 @@ limitations under the License.
 
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
 #include <optional>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
 #include "absl/base/casts.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "xla/backends/gpu/codegen/gpu_kernel_spec.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
 #include "xla/backends/gpu/core/launch_dimensions.h"
+#include "xla/backends/gpu/runtime/kernel_spec_table.h"
 #include "xla/codegen/emitters/kernel_arguments.h"
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/tsl/util/proto/parse_text_proto.h"
@@ -180,6 +180,42 @@ TEST(CustomKernelTest, FromProtoWithClusterDims) {
   EXPECT_EQ(custom_kernel.thread_dims(), stream_executor::ThreadDim(4, 5, 6));
   EXPECT_EQ(custom_kernel.cluster_dims(), stream_executor::ClusterDim(7, 8, 9));
   EXPECT_EQ(custom_kernel.shared_memory_bytes(), 10);
+}
+
+TEST(CustomKernelTest, FromProtoInternsKernelSpecInTable) {
+  auto proto = ParseTextProtoOrDie<CustomKernelProto>(R"pb(
+    name: "kernel_name"
+    kernel_spec {
+      in_process_symbol { persistent_name: "persistent_kernel_name" }
+      kernel_name: "kernel_name_in_spec"
+      arity: 42
+    }
+    block_dims { coordinates { x: 1 y: 2 z: 3 } }
+    thread_dims { coordinates { x: 4 y: 5 z: 6 } }
+    shared_memory_bytes: 7
+  )pb");
+
+  KernelSpecTable table;
+  ASSERT_OK_AND_ASSIGN(
+      CustomKernel first,
+      CustomKernel::FromProto(proto, {}, StaticSymbolResolver, &table));
+  ASSERT_OK_AND_ASSIGN(
+      CustomKernel second,
+      CustomKernel::FromProto(proto, {}, StaticSymbolResolver, &table));
+
+  // Identical specs share a single table entry.
+  EXPECT_EQ(table.size(), 1);
+  for (const CustomKernel* custom_kernel : {&first, &second}) {
+    EXPECT_EQ(custom_kernel->name(), "kernel_name");
+    EXPECT_EQ(custom_kernel->kernel_loader_spec().kernel_name(),
+              "kernel_name_in_spec");
+    EXPECT_EQ(custom_kernel->kernel_loader_spec().arity(), 42);
+  }
+
+  // The table is an in-memory detail only: the proto keeps the spec inline.
+  ASSERT_OK_AND_ASSIGN(CustomKernelProto round_tripped, first.ToProto());
+  EXPECT_THAT(round_tripped.kernel_spec(),
+              tsl::proto_testing::EqualsProto(proto.kernel_spec()));
 }
 
 }  // namespace

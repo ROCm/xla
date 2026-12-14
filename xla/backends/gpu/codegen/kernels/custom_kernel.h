@@ -21,12 +21,14 @@ limitations under the License.
 #include <string>
 
 #include "absl/base/macros.h"
+#include "absl/base/nullability.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "xla/backends/gpu/codegen/gpu_kernel_spec.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
 #include "xla/backends/gpu/core/launch_dimensions.h"
+#include "xla/backends/gpu/runtime/kernel_spec_table.h"
 #include "xla/service/buffer_assignment.h"
 #include "xla/stream_executor/kernel_spec.h"
 #include "xla/stream_executor/launch_dim.h"
@@ -75,7 +77,8 @@ class CustomKernel {
       const CustomKernelProto& proto,
       absl::Span<const BufferAllocation> buffer_allocations,
       const std::optional<se::KernelLoaderSpec::SymbolResolver>&
-          symbol_resolver = std::nullopt);
+          symbol_resolver = std::nullopt,
+      KernelSpecTable* absl_nullable kernel_spec_table = nullptr);
 
  private:
   se::KernelLoaderSpec loader_spec_;

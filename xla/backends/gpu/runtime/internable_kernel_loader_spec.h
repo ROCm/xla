@@ -55,7 +55,7 @@ class InternableKernelLoaderSpec {
       const InternableKernelLoaderSpecProto& proto,
       std::optional<stream_executor::KernelLoaderSpec::SymbolResolver>
           symbol_resolver = std::nullopt,
-      const KernelSpecTable* absl_nullable table = nullptr);
+      KernelSpecTable* absl_nullable table = nullptr);
 
  private:
   stream_executor::KernelLoaderSpec spec_;
