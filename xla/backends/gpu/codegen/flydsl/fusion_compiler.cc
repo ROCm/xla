@@ -48,6 +48,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/utils/hlo_traversal.h"
 #include "xla/service/dump.h"
+#include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
@@ -91,9 +92,12 @@ absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> EmitXTile(
                         xtile::GetTilingSpaceConcreteSizes(
                             *tiling_space, block_level_parameters,
                             enable_same_shape_multi_output_fusion));
-  // The XTile emitter works with tile sizes that are powers of two.
-  ABSL_RETURN_IF_ERROR(
-      tiling_space->AssignTileSizes(xtile::GetPaddedTileSizes(tile_sizes)));
+  // The tile sizes as they are. The Triton emitter pads them to powers of two
+  // here (xtile::GetPaddedTileSizes()), which Triton needs of its tensors.
+  // The lowering to Fly IR takes any tile that its matrix instructions cover,
+  // and a tile such as 160x32 is the one that fits some outputs to the
+  // device, see the autotuner's FlyDSL backend.
+  ABSL_RETURN_IF_ERROR(tiling_space->AssignTileSizes(tile_sizes));
   ABSL_ASSIGN_OR_RETURN(
       TiledHloComputation tiled_computation,
       TiledHloComputation::Tile(*fusion_adaptor, std::move(tiling_space)));
@@ -122,6 +126,18 @@ absl::Status WithFusion(const absl::Status& status,
                                    fusion.name(), ": ", status.message()));
 }
 
+// What the lowering to Fly IR calls `load_path`.
+FlyLoadPath ToFlyLoadPath(FlyDslGemmConfig::LoadPath load_path) {
+  switch (load_path) {
+    case FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY:
+      return FlyLoadPath::kSharedMemory;
+    case FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY_INTERLEAVED:
+      return FlyLoadPath::kSharedMemoryInterleaved;
+    default:
+      return FlyLoadPath::kDirect;
+  }
+}
+
 // The Fly IR kernel of a fusion and how to launch it.
 struct FlyIr {
   // `OwningOpRef` so that the module is destroyed with this struct; the
@@ -138,7 +154,7 @@ absl::StatusOr<FlyIr> EmitFlyIr(
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion, absl::string_view kernel_name,
     const xtile::BlockLevelParameters& block_level_parameters,
-    bool dump_stages) {
+    FlyDslGemmConfig::LoadPath load_path, bool dump_stages) {
   const stream_executor::RocmComputeCapability* rocm_cc =
       device_info.gpu_compute_capability().rocm_compute_capability();
   if (rocm_cc == nullptr) {
@@ -169,7 +185,7 @@ absl::StatusOr<FlyIr> EmitFlyIr(
   }
 
   absl::StatusOr<FlyKernelLaunch> launch =
-      LowerXTileToFly(*fly_ir.module, *rocm_cc);
+      LowerXTileToFly(*fly_ir.module, *rocm_cc, ToFlyLoadPath(load_path));
   if (!launch.ok()) {
     return WithFusion(launch.status(), fusion);
   }
@@ -186,15 +202,16 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion, absl::string_view kernel_name,
-    const xtile::BlockLevelParameters& block_level_parameters) {
+    const xtile::BlockLevelParameters& block_level_parameters,
+    FlyDslGemmConfig::LoadPath load_path) {
   const HloModule& hlo_module = *fusion.GetModule();
   const bool should_dump =
       DumpingEnabledForHloModule(hlo_module) &&
       DumpingEnabledForEmitter("flydsl-fusion",
                                hlo_module.config().debug_options());
-  ABSL_ASSIGN_OR_RETURN(FlyIr fly_ir,
-                        EmitFlyIr(context, device_info, fusion, kernel_name,
-                                  block_level_parameters, should_dump));
+  ABSL_ASSIGN_OR_RETURN(
+      FlyIr fly_ir, EmitFlyIr(context, device_info, fusion, kernel_name,
+                              block_level_parameters, load_path, should_dump));
   FlyKernelLaunch& launch = fly_ir.launch;
 
   // EmitFlyIr() checked that the device is an AMD GPU.
@@ -229,9 +246,10 @@ absl::Status CanLowerFlyDslFusion(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion,
-    const xtile::BlockLevelParameters& block_level_parameters) {
+    const xtile::BlockLevelParameters& block_level_parameters,
+    FlyDslGemmConfig::LoadPath load_path) {
   return EmitFlyIr(context, device_info, fusion, /*kernel_name=*/"kernel",
-                   block_level_parameters, /*dump_stages=*/false)
+                   block_level_parameters, load_path, /*dump_stages=*/false)
       .status();
 }
 

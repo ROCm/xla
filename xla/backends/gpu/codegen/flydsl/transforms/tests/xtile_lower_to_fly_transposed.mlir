@@ -52,11 +52,11 @@
 // CHECK: %[[ZERO:.*]] = arith.constant dense<0.000000e+00> : vector<8xf32>
 // CHECK: fly.memref.store_vec(%[[ZERO]], %[[C_REGS]])
 
+// The tiles are loaded through the buffer descriptors of A and B, with the
+// same strides.
 // CHECK: scf.for
-// CHECK: %[[A_PTR:.*]] = fly.add_offset(%[[A]], %{{.*}})
-// CHECK: fly.make_view(%[[A_PTR]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (32,4):(1,128)>
-// CHECK: %[[B_PTR:.*]] = fly.add_offset(%[[B]], %{{.*}})
-// CHECK: fly.make_view(%[[B_PTR]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,4):(40,1)>
+// CHECK: fly.make_view(%{{.*}}, %{{.*}}) : {{.*}} -> !fly.memref<f32, #fly_rocdl.buffer_desc, (32,4):(1,128)>
+// CHECK: fly.make_view(%{{.*}}, %{{.*}}) : {{.*}} -> !fly.memref<f32, #fly_rocdl.buffer_desc, (64,4):(40,1)>
 // CHECK: fly.gemm
 // CHECK: }
 // CHECK: %[[C_PTR:.*]] = fly.add_offset(%[[C]], %{{.*}})
@@ -73,26 +73,29 @@
 // AFFINE-DAG: %[[C192:.*]] = arith.constant 192 : index
 // AFFINE: %[[PID:.*]] = gpu.block_id x
 // AFFINE: scf.for %[[K:.*]] = %{{.*}} to %{{.*}} step %{{.*}} {
-// A[k * 4, (pid mod 4) * 32]
-// AFFINE: %[[A_ROW:.*]] = arith.muli %[[K]], %[[C4]]
+// The loop loads the tiles of the step after the one that it multiplies.
+// AFFINE: %[[STEP:.*]] = arith.addi %[[K]], %{{.*}}
+// A[step * 4, (pid mod 4) * 32]
+// AFFINE: %[[A_ROW:.*]] = arith.muli %[[STEP]], %[[C4]]
 // AFFINE: %[[M_TILE:.*]] = arith.remui %[[PID]], %[[C4]]
 // AFFINE: %[[A_COLUMN:.*]] = arith.muli %[[M_TILE]], %[[C32]]
 // AFFINE: %[[A_ROW_START:.*]] = arith.muli %[[A_ROW]], %[[C128]]
 // AFFINE: %[[A_INDEX:.*]] = arith.addi %[[A_ROW_START]], %[[A_COLUMN]]
-// AFFINE: %[[A_INDEX64:.*]] = arith.index_cast %[[A_INDEX]] : index to i64
-// AFFINE: %[[A_OFFSET:.*]] = fly.make_int_tuple(%[[A_INDEX64]])
-// AFFINE: fly.add_offset(%[[A]], %[[A_OFFSET]])
-// B[(pid / 4) * 64, k * 4]
+// AFFINE: %[[A_INDEX32:.*]] = arith.index_cast %[[A_INDEX]] : index to i32
+// AFFINE: fly.atom.set_value(%{{.*}}, "soffset", %[[A_INDEX32]])
+// B[(pid / 4) * 64, step * 4]
 // AFFINE: %[[N_TILE:.*]] = arith.divui %[[PID]], %[[C4]]
 // AFFINE: %[[B_ROW:.*]] = arith.muli %[[N_TILE]], %[[C64]]
-// AFFINE: %[[B_COLUMN:.*]] = arith.muli %[[K]], %[[C4]]
+// AFFINE: %[[B_COLUMN:.*]] = arith.muli %[[STEP]], %[[C4]]
 // AFFINE: %[[B_ROW_START:.*]] = arith.muli %[[B_ROW]], %[[C40]]
 // AFFINE: %[[B_INDEX:.*]] = arith.addi %[[B_ROW_START]], %[[B_COLUMN]]
-// AFFINE: %[[B_INDEX64:.*]] = arith.index_cast %[[B_INDEX]] : index to i64
-// AFFINE: %[[B_OFFSET:.*]] = fly.make_int_tuple(%[[B_INDEX64]])
-// AFFINE: fly.add_offset(%[[B]], %[[B_OFFSET]])
+// AFFINE: %[[B_INDEX32:.*]] = arith.index_cast %[[B_INDEX]] : index to i32
+// AFFINE: fly.atom.set_value(%{{.*}}, "soffset", %[[B_INDEX32]])
 // AFFINE: fly.gemm
 // AFFINE: }
+// The loop takes the first eight steps of the ten. The last two follow it.
+// AFFINE: fly.gemm
+// AFFINE: fly.gemm
 // C[(pid mod 4) * 32, (pid / 4) * 64]
 // AFFINE: %[[C_M_TILE:.*]] = arith.remui %[[PID]], %[[C4]]
 // AFFINE: %[[C_ROW:.*]] = arith.muli %[[C_M_TILE]], %[[C32]]

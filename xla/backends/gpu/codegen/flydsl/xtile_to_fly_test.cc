@@ -33,6 +33,8 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
 #include "llvm/ADT/StringRef.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
@@ -64,7 +66,7 @@ using ::testing::HasSubstr;
 // that computes it.
 struct MatmulCase {
   std::string name;
-  const char* xtile;
+  std::string xtile;
   int m;
   int n;
   int k;
@@ -192,7 +194,8 @@ module {
 
 // The transposed product with a 32x96 output tile, which XLA pads to 32x128.
 // 192 is not a multiple of 128, so the second tile along N reaches past the
-// end of the rhs and of the output.
+// end of the rhs and of the output. The kernel moves that tile back to end
+// where they end.
 constexpr char kMatmulWithPartialTiles[] = R"(
 #indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 4), domain: pid in [0, 7], tid in [0, 0], k_0 in [0, 9]">
 #indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 4) * 32), domain: pid in [0, 7], tid in [0, 0], k_0 in [0, 9]">
@@ -247,6 +250,10 @@ class XTileToFlyTest : public FlyIrDeviceTest {
     }
     return module;
   }
+
+  // Lowers `matmul` to a kernel that loads its tiles as `load_path` says,
+  // runs it on the device and expects the product that the host computes.
+  void ExpectMatchesHostMatmul(const MatmulCase& matmul, FlyLoadPath load_path);
 };
 
 class XTileToFlyMatmulTest : public XTileToFlyTest,
@@ -254,16 +261,19 @@ class XTileToFlyMatmulTest : public XTileToFlyTest,
 };
 
 TEST_P(XTileToFlyMatmulTest, MatchesHostMatmulOnDevice) {
-  const MatmulCase& matmul = GetParam();
   if (!HasCdna3Mfma()) {
     GTEST_SKIP() << "The lowering has a matrix instruction rule for gfx942 "
                  << "and gfx950 only, not for " << rocm_cc_.gfx_version();
   }
+  ExpectMatchesHostMatmul(GetParam(), FlyLoadPath::kDirect);
+}
 
+void XTileToFlyTest::ExpectMatchesHostMatmul(const MatmulCase& matmul,
+                                             FlyLoadPath load_path) {
   ASSERT_OK_AND_ASSIGN(mlir::OwningOpRef<mlir::ModuleOp> module,
                        Parse(matmul.xtile));
   ASSERT_OK_AND_ASSIGN(FlyKernelLaunch launch,
-                       LowerXTileToFly(*module, rocm_cc_));
+                       LowerXTileToFly(*module, rocm_cc_, load_path));
   EXPECT_EQ(launch.kernel_name, "triton_fn");
   ASSERT_EQ(launch.num_buffers, 3);
   EXPECT_EQ(launch.num_blocks, matmul.blocks);
@@ -334,24 +344,108 @@ INSTANTIATE_TEST_SUITE_P(
                    /*rhs_n_first=*/true, /*init=*/0.0f, /*blocks=*/12},
         MatmulCase{"MatmulFromOne", kMatmulFromOne, /*m=*/128, /*n=*/192,
                    /*k=*/40, /*lhs_k_first=*/false, /*rhs_n_first=*/false,
-                   /*init=*/1.0f, /*blocks=*/6}),
+                   /*init=*/1.0f, /*blocks=*/6},
+        MatmulCase{"TransposedMatmulWithATileThatSticksOut",
+                   kMatmulWithPartialTiles, /*m=*/128, /*n=*/192, /*k=*/40,
+                   /*lhs_k_first=*/true, /*rhs_n_first=*/true, /*init=*/0.0f,
+                   /*blocks=*/8}),
     [](const ::testing::TestParamInfo<MatmulCase>& info) {
       return info.param.name;
     });
 
-// What is not supported must not get as far as a kernel that reads or writes
-// outside its buffers.
-TEST_F(XTileToFlyTest, RefusesPartialTilesAndKeepsTheModule) {
+// The load paths through shared memory stage the operand whose K is
+// contiguous in memory, which takes 16 of K per iteration. These are the
+// products above with as much: A is staged in the first, B in the second.
+TEST_F(XTileToFlyTest, MatchesHostMatmulThroughSharedMemory) {
+  if (!HasCdna3Mfma()) {
+    GTEST_SKIP() << "The lowering has a matrix instruction rule for gfx942 "
+                 << "and gfx950 only, not for " << rocm_cc_.gfx_version();
+  }
+  // C[128,192] = A[128,80] * B[80,192], 16 of K per iteration, 5 iterations.
+  const MatmulCase matmul = {
+      "Matmul",
+      absl::StrReplaceAll(kMatmul, {{"k_0 * 8", "k_0 * 16"},
+                                    {"128x40", "128x80"},
+                                    {"40x192", "80x192"},
+                                    {"[64, 8]", "[64, 16]"},
+                                    {"64x8xf32", "64x16xf32"},
+                                    {"[8, 64]", "[16, 64]"},
+                                    {"8x64xf32", "16x64xf32"}}),
+      /*m=*/128,
+      /*n=*/192,
+      /*k=*/80,
+      /*lhs_k_first=*/false,
+      /*rhs_n_first=*/false,
+      /*init=*/0.0f,
+      /*blocks=*/6};
+  // C[128,192] = transpose(A[160,128]) * transpose(B[192,160]), 16 of K per
+  // iteration, 10 iterations.
+  const MatmulCase transposed = {
+      "TransposedMatmul",
+      absl::StrReplaceAll(kTransposedMatmul, {{"k_0 * 4", "k_0 * 16"},
+                                              {"40x128", "160x128"},
+                                              {"192x40", "192x160"},
+                                              {"[4, 32]", "[16, 32]"},
+                                              {"<4x32xf32", "<16x32xf32"},
+                                              {"[64, 4]", "[64, 16]"},
+                                              {"64x4xf32", "64x16xf32"}}),
+      /*m=*/128,
+      /*n=*/192,
+      /*k=*/160,
+      /*lhs_k_first=*/true,
+      /*rhs_n_first=*/true,
+      /*init=*/0.0f,
+      /*blocks=*/12};
+  for (const MatmulCase& matmul_case : {matmul, transposed}) {
+    for (FlyLoadPath load_path :
+         {FlyLoadPath::kSharedMemory, FlyLoadPath::kSharedMemoryInterleaved}) {
+      SCOPED_TRACE(
+          absl::StrCat(matmul_case.name, load_path == FlyLoadPath::kSharedMemory
+                                             ? ", shared memory"
+                                             : ", shared memory, interleaved"));
+      ExpectMatchesHostMatmul(matmul_case, load_path);
+    }
+  }
+}
+
+// A load path through shared memory is refused where nothing can be staged:
+// the kernel would be the one of the direct load path. Here the tiles take 8
+// of K per iteration, and a wave cannot fetch whole rows of that.
+TEST_F(XTileToFlyTest, RefusesSharedMemoryForTilesThatCannotBeStaged) {
   ASSERT_OK_AND_ASSIGN(mlir::OwningOpRef<mlir::ModuleOp> module,
-                       Parse(kMatmulWithPartialTiles));
+                       Parse(kMatmul));
+
+  EXPECT_THAT(LowerXTileToFly(*module, se::RocmComputeCapability("gfx950"),
+                              FlyLoadPath::kSharedMemory),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("has no operand that can go through shared "
+                                 "memory")));
+
+  auto entries = module->getOps<xtile::EntryFuncOp>();
+  EXPECT_EQ(std::distance(entries.begin(), entries.end()), 1);
+  EXPECT_TRUE(module->getOps<mlir::gpu::GPUModuleOp>().empty());
+}
+
+// What is not supported must not get as far as a kernel that reads or writes
+// outside its buffers. A tile along the contracted dimension that sticks out
+// cannot be moved back inside as one along M or N is: with 38 of K in place
+// of 40, the last tile of 4 reaches past the end of both operands. The
+// function here does not mask what sticks out, as XLA's does, so the kernel
+// would add what lies behind the matrices to the product.
+TEST_F(XTileToFlyTest, RefusesUnmaskedPartialTilesAlongKAndKeepsTheModule) {
+  const std::string xtile = absl::StrReplaceAll(
+      kMatmulWithPartialTiles, {{"40x128", "38x128"}, {"192x40", "192x38"}});
+  ASSERT_OK_AND_ASSIGN(mlir::OwningOpRef<mlir::ModuleOp> module, Parse(xtile));
 
   EXPECT_THAT(
       LowerXTileToFly(*module, se::RocmComputeCapability("gfx950")),
       StatusIs(absl::StatusCode::kUnimplemented,
                AllOf(HasSubstr("'xtile.extract' op may reach outside its "
-                               "buffer in dimension 0: a tile of 128 at "
-                               "offsets [0, 128] in a dimension of 192"),
-                     HasSubstr("does not support partial tiles"))));
+                               "buffer in dimension 0: a tile of 4 at "
+                               "offsets [0, 36] in a dimension of 38"),
+                     HasSubstr("leaves out what sticks out along the "
+                               "contracted dimension where the function "
+                               "masks it"))));
 
   auto entries = module->getOps<xtile::EntryFuncOp>();
   EXPECT_EQ(std::distance(entries.begin(), entries.end()), 1);

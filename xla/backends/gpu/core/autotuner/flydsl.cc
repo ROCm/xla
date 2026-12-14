@@ -15,8 +15,10 @@ limitations under the License.
 
 #include "xla/backends/gpu/core/autotuner/flydsl.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -52,13 +54,15 @@ namespace {
 
 // The largest tiles that are offered: of the output, along M and along N, and
 // of K. This bounds how many kernels the autotuner has to compile and time for
-// one product: at most 3 * 3 * 4 where the smallest tile is 32x32 and takes 4
-// of K. It is not a limit of the lowering: larger tiles compile and compute
-// the product too, but none of them was the fastest where it was tried (f32
-// 1024x1024x1024 on an MI355X, with tiles of the output up to 256 and of K up
-// to 128).
-constexpr int64_t kMaxOutputTileSize = 128;
-constexpr int64_t kMaxKTileSize = 32;
+// one product: 4 * 4 * 5 tilings where the smallest tile is 32x32 and takes 4
+// of K, each with up to three load paths, and the few tilings more of
+// OutputTiles(). It is not a limit of the lowering: larger tiles compile and
+// compute the product too. Where they were tried (f32 on an MI355X), tiles of K
+// of 128 were the fastest on no product from 512x1024x512 to 2048x1024x2048.
+// Tiles of the output of 256 are the fastest once the output is larger than
+// about 2048x2048, which then needs fewer blocks than the device has SIMDs.
+constexpr int64_t kMaxOutputTileSize = 256;
+constexpr int64_t kMaxKTileSize = 64;
 
 // The matrix product C[M,N] = A * B over K that a fusion computes, and what
 // its tiles have to be a multiple of on the device.
@@ -131,25 +135,120 @@ std::optional<Gemm> MatchGemm(
 }
 
 // The tile sizes to try for a dimension of `size`: `unit` times a power of
-// two, up to `max_tile_size`.
+// two, up to `max_tile_size` and to the dimension. Along M and N,
+// OutputTiles() may add others.
 //
-// The lowering refuses a tile that sticks out of its matrix, and some tile
-// does unless the tile size divides the dimension. Such sizes are left out
-// here only to save asking; the lowering has the say on all the others.
+// A tile size need not divide the dimension. Along M and N the lowering moves
+// a tile that sticks out of its matrix back inside, which it can do unless
+// the tile is larger than the dimension. Along K it multiplies what is left
+// after the whole tiles on its own. The sizes that it would refuse are left
+// out here only to save asking; the lowering has the say on all the others.
 std::vector<int64_t> TileSizes(int64_t size, int64_t unit,
                                int64_t max_tile_size) {
   std::vector<int64_t> tile_sizes;
-  for (int64_t tile_size = unit; tile_size <= max_tile_size; tile_size *= 2) {
-    if (size % tile_size == 0) {
-      tile_sizes.push_back(tile_size);
-    }
+  for (int64_t tile_size = unit; tile_size <= std::min(size, max_tile_size);
+       tile_size *= 2) {
+    tile_sizes.push_back(tile_size);
   }
   return tile_sizes;
 }
 
+// The tiles of K to try for `gemm`. A K that is smaller than the unit, which
+// no tile fits in, gets the unit: the lowering takes a tile along K that is
+// larger than K, and multiplies the part of it that exists.
+std::vector<int64_t> KTileSizes(const Gemm& gemm) {
+  std::vector<int64_t> tile_sizes =
+      TileSizes(gemm.k, gemm.unit.k, kMaxKTileSize);
+  if (tile_sizes.empty()) {
+    tile_sizes.push_back(gemm.unit.k);
+  }
+  return tile_sizes;
+}
+
+// A tile of the output.
+struct OutputTile {
+  int64_t m = 0;
+  int64_t n = 0;
+
+  int64_t area() const { return m * n; }
+};
+
+// The tiles of the output to try for `gemm` on a device with `compute_units`:
+// the ones of TileSizes() along M and along N, and after them the tiles that
+// fit the device more closely than any of those, if there are such.
+//
+// A block runs on one compute unit. As long as there are no more blocks than
+// compute units, every block has a compute unit to itself, and the kernel
+// takes about as long as one block does, which grows with the area of its
+// tile. More blocks than that share compute units and take turns. So the
+// fastest tile is about the smallest one whose blocks are no more than the
+// compute units, and for some outputs no tile of powers of two is near it:
+// 1056x1056 on 256 compute units takes 153 blocks of 64x128, which leaves 40%
+// of the compute units idle, or 297 of 32x128, which is too many. It takes
+// 231 blocks of 160x32 (f32 on an MI355X: 33.8 us where the fastest tile of
+// powers of two takes 37.3).
+//
+// The tiles that are added are the ones of the smallest area among all tiles
+// of multiples of the unit whose blocks are no more than the compute units,
+// if that area is smaller than that of every such tile of powers of two.
+// There are none for an output that tiles of powers of two fit, 1024x1024 for
+// example, nor for one of fewer tiles than the device has compute units.
+std::vector<OutputTile> OutputTiles(const Gemm& gemm, int64_t compute_units) {
+  std::vector<OutputTile> tiles;
+  for (int64_t tile_m : TileSizes(gemm.m, gemm.unit.m, kMaxOutputTileSize)) {
+    for (int64_t tile_n : TileSizes(gemm.n, gemm.unit.n, kMaxOutputTileSize)) {
+      tiles.push_back({tile_m, tile_n});
+    }
+  }
+
+  // A tile that sticks out of the output is moved back inside, so the last
+  // tile along a dimension counts as a whole one.
+  auto fits_compute_units = [&](const OutputTile& tile) {
+    const int64_t blocks =
+        ((gemm.m + tile.m - 1) / tile.m) * ((gemm.n + tile.n - 1) / tile.n);
+    return blocks <= compute_units;
+  };
+  int64_t smallest_area = std::numeric_limits<int64_t>::max();
+  for (const OutputTile& tile : tiles) {
+    if (fits_compute_units(tile)) {
+      smallest_area = std::min(smallest_area, tile.area());
+    }
+  }
+  std::vector<OutputTile> closer;
+  for (int64_t tile_m = gemm.unit.m;
+       tile_m <= std::min(gemm.m, kMaxOutputTileSize); tile_m += gemm.unit.m) {
+    for (int64_t tile_n = gemm.unit.n;
+         tile_n <= std::min(gemm.n, kMaxOutputTileSize);
+         tile_n += gemm.unit.n) {
+      const OutputTile tile = {tile_m, tile_n};
+      if (!fits_compute_units(tile) || tile.area() >= smallest_area) {
+        continue;
+      }
+      if (!closer.empty() && tile.area() < closer.front().area()) {
+        closer.clear();
+      }
+      if (closer.empty() || tile.area() == closer.front().area()) {
+        closer.push_back(tile);
+      }
+    }
+  }
+  tiles.insert(tiles.end(), closer.begin(), closer.end());
+  return tiles;
+}
+
+// The ways to load the tiles that are offered for every tiling. The lowering
+// refuses the ones through shared memory for a tiling that it cannot stage,
+// so a tiling comes with one to three kernels.
+constexpr FlyDslGemmConfig::LoadPath kLoadPaths[] = {
+    FlyDslGemmConfig::LOAD_PATH_DIRECT,
+    FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY,
+    FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY_INTERLEAVED,
+};
+
 std::string ToString(const FlyDslGemmConfig& tiling) {
   return absl::StrCat("tile_m=", tiling.tile_m(), " tile_n=", tiling.tile_n(),
-                      " tile_k=", tiling.tile_k());
+                      " tile_k=", tiling.tile_k(), " load_path=",
+                      FlyDslGemmConfig::LoadPath_Name(tiling.load_path()));
 }
 
 // How a FlyDSL fusion stores `tiling`. Only the fields that describe the
@@ -179,7 +278,8 @@ absl::Status CanLower(MlirContextPool& mlir_context_pool,
   return CanLowerFlyDslFusion(
       *mlir_context->get(), device_info, fusion,
       xtile::BlockLevelParameters::FromBlockLevelFusionConfig(
-          ToBlockLevelFusionConfig(tiling)));
+          ToBlockLevelFusionConfig(tiling)),
+      tiling.load_path());
 }
 
 }  // namespace
@@ -199,22 +299,22 @@ FlyDslBackend::GetSupportedConfigs(const HloInstruction& instr) {
   }
   const HloFusionInstruction& fusion = *Cast<HloFusionInstruction>(&instr);
 
-  for (int64_t tile_m : TileSizes(gemm->m, gemm->unit.m, kMaxOutputTileSize)) {
-    for (int64_t tile_n :
-         TileSizes(gemm->n, gemm->unit.n, kMaxOutputTileSize)) {
-      for (int64_t tile_k : TileSizes(gemm->k, gemm->unit.k, kMaxKTileSize)) {
+  for (const OutputTile& tile : OutputTiles(*gemm, device_info.core_count())) {
+    for (int64_t tile_k : KTileSizes(*gemm)) {
+      for (FlyDslGemmConfig::LoadPath load_path : kLoadPaths) {
         auto config = std::make_unique<BackendConfig>();
         FlyDslGemmConfig& tiling = *config->mutable_flydsl_gemm();
-        tiling.set_tile_m(tile_m);
-        tiling.set_tile_n(tile_n);
+        tiling.set_tile_m(tile.m);
+        tiling.set_tile_n(tile.n);
         tiling.set_tile_k(tile_k);
+        tiling.set_load_path(load_path);
         // A fusion that the lowering does not take is not an error: it is
         // left to the other backends.
         if (absl::Status status =
                 CanLower(*mlir_context_pool_, device_info, fusion, tiling);
             !status.ok()) {
           VLOG(2) << "FlyDSL is not offered " << instr.name()
-                  << " with the tiling {" << ToString(tiling)
+                  << " with the kernel {" << ToString(tiling)
                   << "}: " << status;
           continue;
         }
@@ -244,7 +344,7 @@ absl::Status FlyDslBackend::ApplyConfig(HloInstruction& instr,
                    *Cast<HloFusionInstruction>(&instr), tiling);
       !status.ok()) {
     return absl::InvalidArgumentError(absl::StrCat(
-        "FlyDslBackend cannot apply the tiling {", ToString(tiling), "} to ",
+        "FlyDslBackend cannot apply the kernel {", ToString(tiling), "} to ",
         instr.name(), ": ", status.message()));
   }
 
@@ -256,6 +356,7 @@ absl::Status FlyDslBackend::ApplyConfig(HloInstruction& instr,
   backend_config.clear_triton_gemm_config();
   *backend_config.mutable_block_level_fusion_config() =
       ToBlockLevelFusionConfig(tiling);
+  *backend_config.mutable_flydsl_gemm_config() = tiling;
   ABSL_RETURN_IF_ERROR(instr.set_backend_config(std::move(gpu_config)));
   instr.set_fusion_kind(HloInstruction::FusionKind::kCustom);
   return absl::OkStatus();

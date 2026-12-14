@@ -288,13 +288,15 @@ TEST_F(FlyDslExecutionTest, CompilesAPlainDotToAFlyDslKernel) {
                        FusionConfigs(*module));
   ASSERT_THAT(fusions, SizeIs(1)) << module->ToString();
   EXPECT_EQ(fusions[0].kind(), kFlyDslKind) << module->ToString();
-  // The autotuner timed the twelve tilings of this product and kept one.
+  // The autotuner timed the tilings of this product and kept one. 40 of K
+  // take tiles of up to 32, which need not divide it.
   const xtile::BlockLevelFusionConfig& tiling =
       fusions[0].block_level_fusion_config();
   ASSERT_THAT(tiling.output_tiles(), SizeIs(1));
   EXPECT_THAT(tiling.output_tiles(0).sizes(),
               ElementsAre(AnyOf(32, 64, 128), AnyOf(32, 64)));
-  EXPECT_THAT(tiling.sequential_tile_sizes(), ElementsAre(AnyOf(4, 8)));
+  EXPECT_THAT(tiling.sequential_tile_sizes(),
+              ElementsAre(AnyOf(4, 8, 16, 32)));
 
   EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
 }
@@ -342,7 +344,8 @@ TEST_F(FlyDslExecutionTest, IsTimedAgainstTritonAndTheBlasLibrary) {
         profile.config().backend_config().flydsl_gemm();
     LOG(INFO) << "Autotuner, f32 1024x1024x1024: FLYDSL tiling "
               << tiling.tile_m() << "x" << tiling.tile_n() << "x"
-              << tiling.tile_k() << " took "
+              << tiling.tile_k() << " "
+              << FlyDslGemmConfig::LoadPath_Name(tiling.load_path()) << " took "
               << tsl::proto_utils::FromDurationProto(profile.run_time());
   }
   const std::map<std::string, BackendTimes> times =
@@ -367,9 +370,10 @@ TEST_F(FlyDslExecutionTest, IsTimedAgainstTritonAndTheBlasLibrary) {
     EXPECT_GT(it->second.num_timed, 0);
     EXPECT_LT(it->second.fastest, absl::InfiniteDuration());
   }
-  // Every tiling that FlyDSL offered compiled, ran, and computed what the
-  // reference backend computed: three tile sizes for M and for N, four for K.
-  EXPECT_EQ(times.at("FLYDSL").num_timed, 36);
+  // Every kernel that FlyDSL offered compiled, ran, and computed what the
+  // reference backend computed: four tile sizes for M and for N, five for K,
+  // and three load paths for the three tile sizes of K that are 16 or more.
+  EXPECT_EQ(times.at("FLYDSL").num_timed, 4 * 4 * 2 + 3 * 4 * 4 * 3);
   EXPECT_EQ(times.at("FLYDSL").num_failed, 0)
       << times.at("FLYDSL").first_failure;
 
@@ -440,14 +444,76 @@ TEST_F(FlyDslExecutionTest, CompilesWithAForcedTiling) {
   EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
 }
 
+// Tiles of the output need not divide it: 192 is not a multiple of 128 and 96
+// not of 64. The last tile along M and along N is moved back inside, and the
+// product is the same.
+TEST_F(FlyDslExecutionTest, CompilesWithAForcedTilingThatDoesNotDivideC) {
+  HloModuleConfig config = ConfigWithFlyDsl();
+  config.mutable_debug_options().set_xla_force_config(R"pb(
+    backend: FLYDSL
+    backend_config { flydsl_gemm { tile_m: 128 tile_n: 64 tile_k: 8 } }
+  )pb");
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       GetOptimizedModule(Matmul(192, 24, 96), config));
+  ASSERT_OK_AND_ASSIGN(std::vector<xtile::BlockLevelFusionConfig> tilings,
+                       FlyDslTilings(*module));
+  ASSERT_THAT(tilings, SizeIs(1)) << module->ToString();
+  EXPECT_THAT(tilings[0], EqualsProto(R"pb(
+                output_tiles { sizes: 128 sizes: 64 }
+                sequential_tile_sizes: 8
+              )pb"));
+  EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
+}
+
+// Nor need the tile of K divide K. 24 leaves 8 after a tile of 16, two matrix
+// instructions; 22 leaves 6, one matrix instruction and a half. The kernel
+// multiplies them after its loop.
+TEST_F(FlyDslExecutionTest, CompilesWithAForcedTilingThatDoesNotDivideK) {
+  HloModuleConfig config = ConfigWithFlyDsl();
+  config.mutable_debug_options().set_xla_force_config(R"pb(
+    backend: FLYDSL
+    backend_config { flydsl_gemm { tile_m: 64 tile_n: 32 tile_k: 16 } }
+  )pb");
+  for (int64_t k : {24, 22}) {
+    SCOPED_TRACE(absl::StrCat("k=", k));
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                         GetOptimizedModule(Matmul(192, k, 96), config));
+    ASSERT_OK_AND_ASSIGN(std::vector<xtile::BlockLevelFusionConfig> tilings,
+                         FlyDslTilings(*module));
+    ASSERT_THAT(tilings, SizeIs(1)) << module->ToString();
+    EXPECT_THAT(tilings[0], EqualsProto(R"pb(
+                  output_tiles { sizes: 64 sizes: 32 }
+                  sequential_tile_sizes: 16
+                )pb"));
+    EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
+  }
+}
+
+// The autotuner offers, times and checks kernels for a contracted dimension
+// that is no multiple of anything a kernel takes at once.
+TEST_F(FlyDslExecutionTest, IsChosenForAContractedDimensionOfAnySize) {
+  for (int64_t k : {42, 257}) {
+    SCOPED_TRACE(absl::StrCat("k=", k));
+    const std::string hlo = Matmul(256, k, 192);
+    HloModuleConfig config = ConfigWithFlyDsl();
+    config.mutable_debug_options().set_xla_autotuner_preferred_backend(
+        autotuner::Backend::FLYDSL);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                         GetOptimizedModule(hlo, config));
+    EXPECT_THAT(FlyDslTilings(*module), IsOkAndHolds(SizeIs(1)))
+        << module->ToString();
+    EXPECT_TRUE(RunAndCompareWithXlaWithoutFlyDsl(hlo, std::move(module)));
+  }
+}
+
 // A forced tiling that the lowering does not take fails the compilation with
 // a message that says so, and not later with a kernel that is wrong.
 TEST_F(FlyDslExecutionTest, RefusesAForcedTilingThatDoesNotFit) {
   HloModuleConfig config = ConfigWithFlyDsl();
-  // 96 is not a multiple of 64.
+  // The output has 96 along N, less than the tile.
   config.mutable_debug_options().set_xla_force_config(R"pb(
     backend: FLYDSL
-    backend_config { flydsl_gemm { tile_m: 64 tile_n: 64 tile_k: 8 } }
+    backend_config { flydsl_gemm { tile_m: 64 tile_n: 128 tile_k: 8 } }
   )pb");
   EXPECT_THAT(GetOptimizedModule(Matmul(192, 24, 96), config),
               StatusIs(absl::StatusCode::kInvalidArgument,
@@ -486,7 +552,7 @@ TEST_F(FlyDslExecutionTest, LeavesWhatItCannotCompileToTheOtherBackends) {
     std::string hlo;
   };
   const Case cases[] = {
-      {"sizes that no tile divides", Matmul(100, 44, 100)},
+      {"an output that is smaller than the smallest tile", Matmul(16, 40, 100)},
       {"an operand that is computed first", R"(
 HloModule negated_operand
 

@@ -20,6 +20,7 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/flydsl/fusion_compiler.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/stream_executor/device_description.h"
 
 namespace xla::gpu {
@@ -30,7 +31,8 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion, absl::string_view kernel_name,
-    const xtile::BlockLevelParameters& block_level_parameters) {
+    const xtile::BlockLevelParameters& block_level_parameters,
+    FlyDslGemmConfig::LoadPath load_path) {
   return absl::UnimplementedError(
       "The FlyDSL fusion compiler is only available in ROCm builds.");
 }
@@ -39,7 +41,8 @@ absl::Status CanLowerFlyDslFusion(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion,
-    const xtile::BlockLevelParameters& block_level_parameters) {
+    const xtile::BlockLevelParameters& block_level_parameters,
+    FlyDslGemmConfig::LoadPath load_path) {
   return absl::UnimplementedError(
       "The FlyDSL fusion compiler is only available in ROCm builds.");
 }

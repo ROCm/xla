@@ -71,10 +71,15 @@ AsyncThunkSequence FlyDslFusion::Emit(
                             thunk_emitter_context.buffer_assignment(),
                             GetDefaultBufferAlignment(), &fusion));
 
-  // Kernels are shared between identical fusions. The tiling is part of the
-  // key because the same computation compiles to a different kernel for each
-  // tiling. `TextFormat::Printer` rather than `ShortDebugString` so that the
-  // key is the same in every process.
+  // How the kernel loads its tiles. A fusion without a flydsl_gemm_config
+  // takes the default.
+  const FlyDslGemmConfig::LoadPath load_path =
+      backend_config.flydsl_gemm_config().load_path();
+
+  // Kernels are shared between identical fusions. The tiling and the load
+  // path are part of the key because the same computation compiles to a
+  // different kernel for each. `TextFormat::Printer` rather than
+  // `ShortDebugString` so that the key is the same in every process.
   tsl::protobuf::TextFormat::Printer printer;
   printer.SetSingleLineMode(true);
   std::string config_str;
@@ -83,7 +88,9 @@ AsyncThunkSequence FlyDslFusion::Emit(
     return absl::InternalError(
         "FlyDslFusion: failed to serialize the block-level fusion config.");
   }
-  const std::string discriminator = absl::StrCat("FlyDslFusion:", config_str);
+  const std::string discriminator =
+      absl::StrCat("FlyDslFusion:", config_str,
+                   " load_path:", FlyDslGemmConfig::LoadPath_Name(load_path));
 
   auto [future_entry, cached] =
       thunk_emitter_context.kernel_cache().GetWithStatus(
@@ -105,7 +112,7 @@ AsyncThunkSequence FlyDslFusion::Emit(
                     fusion,
                     thunk_emitter_context.GetSanitizedUniqueName(
                         std::string(fusion.name())),
-                    block_level_parameters));
+                    block_level_parameters, load_path));
             // The thunk passes one pointer per kernel argument, in order. A
             // kernel that expects another number would read or write through
             // the wrong pointers.

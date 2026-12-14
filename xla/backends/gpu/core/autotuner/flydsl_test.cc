@@ -15,7 +15,9 @@ limitations under the License.
 
 #include "xla/backends/gpu/core/autotuner/flydsl.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -69,9 +71,11 @@ using ::absl_testing::StatusIs;
 using ::testing::AllOf;
 using ::testing::Contains;
 using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::SizeIs;
 using ::testing::UnorderedElementsAreArray;
 using ::tsl::proto_testing::EqualsProto;
 
@@ -123,8 +127,10 @@ ENTRY main {
                           m, k, n, type);
 }
 
-// The product that the tests of the FlyDSL emitter compute. Its sizes rule
-// out some tiles on every side: 192 is not a multiple of 128, 40 not of 16.
+// The product that the tests of the FlyDSL emitter compute. 192 is not a
+// multiple of 128, so the last tile of 128 along N is one that the kernel
+// moves back inside; 40 is not a multiple of 16 or 32, so with those tiles of
+// K the kernel multiplies the 8 that are left after its loop.
 std::string ReferenceGemmFusion() { return GemmFusion(128, 40, 192); }
 
 class FlyDslBackendTest : public HloHardwareIndependentTestBase {
@@ -139,23 +145,38 @@ class FlyDslBackendTest : public HloHardwareIndependentTestBase {
         backend_(&debug_options_, compiler_.get(), &target_config_,
                  &mlir_context_pool_) {}
 
-  // The tilings that the backend offers for the root instruction of `hlo`.
-  absl::StatusOr<std::vector<Tiling>> GetTilings(absl::string_view hlo) {
+  // The kernels that the backend offers for the root instruction of `hlo`.
+  absl::StatusOr<std::vector<FlyDslGemmConfig>> GetKernels(
+      absl::string_view hlo) {
     ABSL_ASSIGN_OR_RETURN(std::unique_ptr<HloModule> module,
                           ParseAndReturnVerifiedModule(hlo));
     ABSL_ASSIGN_OR_RETURN(
         std::vector<std::unique_ptr<BackendConfig>> configs,
         backend_.GetSupportedConfigs(
             *module->entry_computation()->root_instruction()));
-    std::vector<Tiling> tilings;
+    std::vector<FlyDslGemmConfig> kernels;
     for (const std::unique_ptr<BackendConfig>& config : configs) {
       if (!config->has_flydsl_gemm()) {
         return absl::InternalError(absl::StrCat(
             "Not a config of the FlyDSL backend: ", config->DebugString()));
       }
-      tilings.push_back({config->flydsl_gemm().tile_m(),
-                         config->flydsl_gemm().tile_n(),
-                         config->flydsl_gemm().tile_k()});
+      kernels.push_back(config->flydsl_gemm());
+    }
+    return kernels;
+  }
+
+  // The tilings of those kernels, each once, in the order in which the
+  // backend offers them. A tiling is offered once per load path that it can
+  // take.
+  absl::StatusOr<std::vector<Tiling>> GetTilings(absl::string_view hlo) {
+    ABSL_ASSIGN_OR_RETURN(std::vector<FlyDslGemmConfig> kernels,
+                          GetKernels(hlo));
+    std::vector<Tiling> tilings;
+    for (const FlyDslGemmConfig& kernel : kernels) {
+      const Tiling tiling = {kernel.tile_m(), kernel.tile_n(), kernel.tile_k()};
+      if (std::find(tilings.begin(), tilings.end(), tiling) == tilings.end()) {
+        tilings.push_back(tiling);
+      }
     }
     return tilings;
   }
@@ -171,11 +192,14 @@ class FlyDslBackendTest : public HloHardwareIndependentTestBase {
     return tilings;
   }
 
-  static BackendConfig Config(int64_t tile_m, int64_t tile_n, int64_t tile_k) {
+  static BackendConfig Config(int64_t tile_m, int64_t tile_n, int64_t tile_k,
+                              FlyDslGemmConfig::LoadPath load_path =
+                                  FlyDslGemmConfig::LOAD_PATH_DIRECT) {
     BackendConfig config;
     config.mutable_flydsl_gemm()->set_tile_m(tile_m);
     config.mutable_flydsl_gemm()->set_tile_n(tile_n);
     config.mutable_flydsl_gemm()->set_tile_k(tile_k);
+    config.mutable_flydsl_gemm()->set_load_path(load_path);
     return config;
   }
 
@@ -221,13 +245,13 @@ TEST_F(FlyDslBackendTest, IsEnabledOnlyByItsFlag) {
   }
 }
 
-// M = 128 takes tiles of 32, 64 and 128; N = 192 takes 32 and 64; K = 40 takes
-// 4 and 8.
-TEST_F(FlyDslBackendTest, OffersTheTilingsThatDivideTheMatrices) {
+// M = 128 and N = 192 take tiles of 32, 64 and 128, and K = 40 takes 4, 8, 16
+// and 32: a tile has to be no larger than the matrix, and need not divide it.
+TEST_F(FlyDslBackendTest, OffersTheTilingsThatFitTheMatrices) {
   std::vector<Tiling> expected;
   for (int64_t tile_m : {32, 64, 128}) {
-    for (int64_t tile_n : {32, 64}) {
-      for (int64_t tile_k : {4, 8}) {
+    for (int64_t tile_n : {32, 64, 128}) {
+      for (int64_t tile_k : {4, 8, 16, 32}) {
         expected.push_back({tile_m, tile_n, tile_k});
       }
     }
@@ -239,12 +263,86 @@ TEST_F(FlyDslBackendTest, OffersTheTilingsThatDivideTheMatrices) {
 TEST_F(FlyDslBackendTest, OffersNoTileLargerThanItsLimits) {
   ASSERT_OK_AND_ASSIGN(std::vector<Tiling> tilings,
                        GetTilings(GemmFusion(1024, 1024, 1024)));
-  // Three sizes for M, three for N and four for K.
-  EXPECT_EQ(tilings.size(), 36);
+  // Four sizes for M, four for N and five for K.
+  EXPECT_EQ(tilings.size(), 80);
   for (const auto& [tile_m, tile_n, tile_k] : tilings) {
-    EXPECT_LE(tile_m, 128);
-    EXPECT_LE(tile_n, 128);
-    EXPECT_LE(tile_k, 32);
+    EXPECT_LE(tile_m, 256);
+    EXPECT_LE(tile_n, 256);
+    EXPECT_LE(tile_k, 64);
+  }
+}
+
+// 1056x1056 on the 256 compute units of an MI355X: of the tiles of powers of
+// two whose blocks are no more than the compute units, the smallest are
+// 64x128, 128x64 and 32x256, 256x32, of 153 and 165 blocks. Tiles of 160x32
+// and 32x160 take 231 blocks and are smaller, so they are offered as well.
+// 1024x1024 takes exactly 256 blocks of 32x128, and gets no tile more.
+TEST_F(FlyDslBackendTest, OffersTheTilesThatFitTheComputeUnitsMoreClosely) {
+  const se::DeviceDescription mi350 = TestGpuDeviceInfo::AMDMI350DeviceInfo();
+  ASSERT_EQ(mi350.core_count(), 256);
+
+  std::vector<Tiling> expected;
+  for (int64_t tile_m : {32, 64, 128, 256}) {
+    for (int64_t tile_n : {32, 64, 128, 256}) {
+      for (int64_t tile_k : {4, 8, 16, 32, 64}) {
+        expected.push_back({tile_m, tile_n, tile_k});
+      }
+    }
+  }
+  for (int64_t tile_k : {4, 8, 16, 32, 64}) {
+    expected.push_back({32, 160, tile_k});
+  }
+  for (int64_t tile_k : {4, 8, 16, 32, 64}) {
+    expected.push_back({160, 32, tile_k});
+  }
+  EXPECT_THAT(GetTilingsOn(GemmFusion(1056, 1056, 1056), mi350),
+              IsOkAndHolds(ElementsAreArray(expected)));
+
+  ASSERT_OK_AND_ASSIGN(std::vector<Tiling> tilings,
+                       GetTilingsOn(GemmFusion(1024, 1024, 1024), mi350));
+  EXPECT_EQ(tilings.size(), 80);
+  for (const auto& [tile_m, tile_n, tile_k] : tilings) {
+    EXPECT_TRUE(tile_m == 32 || tile_m == 64 || tile_m == 128 || tile_m == 256)
+        << tile_m;
+    EXPECT_TRUE(tile_n == 32 || tile_n == 64 || tile_n == 128 || tile_n == 256)
+        << tile_n;
+  }
+
+  // A device that does not say how many compute units it has gets the tiles
+  // of powers of two.
+  se::DeviceDescription unknown = mi350;
+  unknown.set_core_count(0);
+  EXPECT_THAT(GetTilingsOn(GemmFusion(1056, 1056, 1056), unknown),
+              IsOkAndHolds(SizeIs(80)));
+}
+
+// Every tiling is offered with the direct load path. Staging A through shared
+// memory takes at least 16 of K per iteration, so the tilings with that much
+// are offered with the two load paths through shared memory as well.
+TEST_F(FlyDslBackendTest, OffersTheLoadPathsThatATilingCanTake) {
+  ASSERT_OK_AND_ASSIGN(std::vector<FlyDslGemmConfig> kernels,
+                       GetKernels(GemmFusion(1024, 1024, 1024)));
+  std::map<Tiling, std::vector<FlyDslGemmConfig::LoadPath>> load_paths;
+  for (const FlyDslGemmConfig& kernel : kernels) {
+    load_paths[{kernel.tile_m(), kernel.tile_n(), kernel.tile_k()}].push_back(
+        kernel.load_path());
+  }
+  EXPECT_EQ(load_paths.size(), 80);
+  // 32 tilings take 4 or 8 of K, 48 take 16, 32 or 64.
+  EXPECT_EQ(kernels.size(), 32 + 3 * 48);
+  for (const auto& [tiling, offered] : load_paths) {
+    const int64_t tile_k = std::get<2>(tiling);
+    SCOPED_TRACE(absl::StrCat(std::get<0>(tiling), "x", std::get<1>(tiling),
+                              "x", tile_k));
+    if (tile_k >= 16) {
+      EXPECT_THAT(
+          offered,
+          ElementsAre(FlyDslGemmConfig::LOAD_PATH_DIRECT,
+                      FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY,
+                      FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY_INTERLEAVED));
+    } else {
+      EXPECT_THAT(offered, ElementsAre(FlyDslGemmConfig::LOAD_PATH_DIRECT));
+    }
   }
 }
 
@@ -254,13 +352,54 @@ TEST_F(FlyDslBackendTest, OffersTheOneTilingOfTheSmallestProduct) {
               IsOkAndHolds(ElementsAre(Tiling{32, 32, 4})));
 }
 
-TEST_F(FlyDslBackendTest, OffersNothingIfNoTileDividesAMatrix) {
-  // 100 is not a multiple of 32, 42 not of 4.
-  EXPECT_THAT(GetTilings(GemmFusion(100, 40, 192)), IsOkAndHolds(IsEmpty()));
-  EXPECT_THAT(GetTilings(GemmFusion(128, 40, 100)), IsOkAndHolds(IsEmpty()));
-  EXPECT_THAT(GetTilings(GemmFusion(128, 42, 192)), IsOkAndHolds(IsEmpty()));
-  // Smaller than the smallest tile.
+// 100 is not a multiple of 32: the last tile along M and along N sticks out,
+// and the kernel moves it back inside.
+TEST_F(FlyDslBackendTest, OffersTilesThatDoNotDivideMAndN) {
+  std::vector<Tiling> expected;
+  for (int64_t tile_m : {32, 64}) {
+    for (int64_t tile_n : {32, 64}) {
+      for (int64_t tile_k : {4, 8, 16, 32}) {
+        expected.push_back({tile_m, tile_n, tile_k});
+      }
+    }
+  }
+  EXPECT_THAT(GetTilings(GemmFusion(100, 40, 100)),
+              IsOkAndHolds(UnorderedElementsAreArray(expected)));
+}
+
+// A contracted dimension of any size is offered the same tiles of K as one
+// that they divide: the kernel multiplies what is left after its loop.
+TEST_F(FlyDslBackendTest, OffersTilesThatDoNotDivideK) {
+  // 1028 is 4 * 257, 1000 is 8 * 125, and 1001 is no multiple of 4 at all.
+  ASSERT_OK_AND_ASSIGN(std::vector<Tiling> tilings_of_1024,
+                       GetTilings(GemmFusion(1024, 1024, 1024)));
+  for (int64_t k : {1028, 1000, 1001}) {
+    SCOPED_TRACE(absl::StrCat("k=", k));
+    EXPECT_THAT(GetTilings(GemmFusion(1024, k, 1024)),
+                IsOkAndHolds(UnorderedElementsAreArray(tilings_of_1024)));
+  }
+  // 42 is no multiple of 4, which a matrix instruction takes of K: the last
+  // one gets the 2 that are there.
+  std::vector<Tiling> expected;
+  for (int64_t tile_m : {32, 64, 128}) {
+    for (int64_t tile_n : {32, 64, 128}) {
+      for (int64_t tile_k : {4, 8, 16, 32}) {
+        expected.push_back({tile_m, tile_n, tile_k});
+      }
+    }
+  }
+  EXPECT_THAT(GetTilings(GemmFusion(128, 42, 192)),
+              IsOkAndHolds(UnorderedElementsAreArray(expected)));
+  // Less of K than one matrix instruction takes: one tile, of which a part
+  // exists.
+  EXPECT_THAT(GetTilings(GemmFusion(32, 3, 32)),
+              IsOkAndHolds(ElementsAre(Tiling{32, 32, 4})));
+}
+
+// A tile of the output cannot be larger than the output.
+TEST_F(FlyDslBackendTest, OffersNothingIfNoTileFitsTheOutput) {
   EXPECT_THAT(GetTilings(GemmFusion(16, 40, 192)), IsOkAndHolds(IsEmpty()));
+  EXPECT_THAT(GetTilings(GemmFusion(128, 40, 16)), IsOkAndHolds(IsEmpty()));
 }
 
 TEST_F(FlyDslBackendTest, OffersNothingForOtherTypesThanF32) {
@@ -488,10 +627,39 @@ ENTRY main {
                   output_tiles { sizes: 64 sizes: 32 }
                   sequential_tile_sizes: 8
                 }
+                flydsl_gemm_config { tile_m: 64 tile_n: 32 tile_k: 8 }
               )pb"));
   // The tiling is all in the config of the fusion; the dot is as it was.
   EXPECT_FALSE(fusion->fused_expression_root()->has_backend_config());
   EXPECT_EQ(fusion->fused_instructions_computation()->instruction_count(), 3);
+}
+
+// The load path is not part of a tiling, so the fusion keeps the whole config.
+TEST_F(FlyDslBackendTest, ApplyConfigKeepsTheLoadPath) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(GemmFusion(128, 64, 192)));
+  HloInstruction* fusion = module->entry_computation()->root_instruction();
+  ASSERT_THAT(
+      backend_.ApplyConfig(
+          *fusion,
+          Config(64, 32, 16,
+                 FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY_INTERLEAVED)),
+      IsOk());
+  ASSERT_OK_AND_ASSIGN(GpuBackendConfig gpu_config,
+                       fusion->backend_config<GpuBackendConfig>());
+  EXPECT_THAT(gpu_config.fusion_backend_config(), EqualsProto(R"pb(
+                kind: "__flydsl"
+                block_level_fusion_config {
+                  output_tiles { sizes: 64 sizes: 32 }
+                  sequential_tile_sizes: 16
+                }
+                flydsl_gemm_config {
+                  tile_m: 64
+                  tile_n: 32
+                  tile_k: 16
+                  load_path: LOAD_PATH_SHARED_MEMORY_INTERLEAVED
+                }
+              )pb"));
 }
 
 TEST_F(FlyDslBackendTest, ApplyConfigRefusesWhatFlyDslCannotCompile) {
@@ -517,12 +685,13 @@ TEST_F(FlyDslBackendTest, ApplyConfigRefusesWhatFlyDslCannotCompile) {
     BackendConfig config;
   };
   const BadTiling bad_tilings[] = {
-      {"a tile of N that sticks out of C", Config(64, 128, 8)},
-      {"a tile of K that sticks out of A and B", Config(64, 64, 16)},
+      {"a tile of N that is larger than C", Config(64, 256, 8)},
       {"a tile of M that is no multiple of 32", Config(16, 64, 8)},
       {"a tile of K that is no multiple of 4", Config(64, 64, 2)},
       {"no tile of M", Config(0, 64, 8)},
       {"a negative tile of K", Config(64, 64, -8)},
+      {"shared memory with too little of K per iteration to stage A",
+       Config(64, 64, 8, FlyDslGemmConfig::LOAD_PATH_SHARED_MEMORY)},
   };
   for (const BadTiling& bad_tiling : bad_tilings) {
     SCOPED_TRACE(bad_tiling.what);
@@ -551,12 +720,13 @@ ENTRY main {
                HasSubstr("does not support this instruction")));
 }
 
-// Every tiling that is offered compiles to one kernel that FlyDSL generated,
+// Every config that is offered compiles to one kernel that FlyDSL generated,
 // launched with one block per tile of the output. The product is small, and
-// still has all 36 tilings.
+// still has 60 tilings: four tiles of M, three of N and five of K. The 36
+// tilings that take 16 of K or more come with three load paths.
 TEST_F(FlyDslBackendTest, CompilesEveryConfigItOffers) {
   constexpr int64_t kM = 256;
-  constexpr int64_t kK = 32;
+  constexpr int64_t kK = 64;
   constexpr int64_t kN = 128;
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
                        ParseAndReturnVerifiedModule(GemmFusion(kM, kK, kN)));
@@ -565,12 +735,13 @@ TEST_F(FlyDslBackendTest, CompilesEveryConfigItOffers) {
   const std::string fusion_before = fusion.ToString();
   ASSERT_OK_AND_ASSIGN(std::vector<std::unique_ptr<BackendConfig>> configs,
                        backend_.GetSupportedConfigs(fusion));
-  ASSERT_EQ(configs.size(), 36);
+  ASSERT_EQ(configs.size(), 24 + 3 * 36);
 
   for (const std::unique_ptr<BackendConfig>& config : configs) {
     const FlyDslGemmConfig& tiling = config->flydsl_gemm();
     const std::string tiling_name = absl::StrCat(
-        tiling.tile_m(), "x", tiling.tile_n(), "x", tiling.tile_k());
+        tiling.tile_m(), "x", tiling.tile_n(), "x", tiling.tile_k(), " ",
+        FlyDslGemmConfig::LoadPath_Name(tiling.load_path()));
     SCOPED_TRACE(tiling_name);
     const absl::Time start = absl::Now();
     ASSERT_OK_AND_ASSIGN(std::unique_ptr<Executable> executable,

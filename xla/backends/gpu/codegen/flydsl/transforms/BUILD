@@ -71,6 +71,9 @@ cc_library(
         "@llvm-project//mlir:ROCDLDialect",
         "@llvm-project//mlir:SCFDialect",
         "@llvm-project//mlir:Support",
+        "@llvm-project//mlir:TensorDialect",
+        "@llvm-project//mlir:VectorDialect",
+        "@com_google_absl//absl/types:span",
         "@stablehlo//:stablehlo_ops",
     ],
 )

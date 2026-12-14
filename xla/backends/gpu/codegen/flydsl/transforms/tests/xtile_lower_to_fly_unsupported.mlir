@@ -22,125 +22,6 @@
 // RUN: xla-fly-opt %s -xtile-lower-to-fly="gfx_version=gfx950" \
 // RUN:     -split-input-file -verify-diagnostics
 
-// C[100,192] = A[100,44] * B[44,192] with a 64x64 output tile and 8 of the
-// contracted dimension per iteration. 44 is not a multiple of 8, so XLA masks
-// the last tiles along it.
-
-#indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
-#indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 8), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
-#indexing_map2 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
-#indexing_map3 = #xla.indexing_map<"(pid, tid) -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
-#indexing_map4 = #xla.indexing_map<"(pid, tid) -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
-module {
-  xtile.entry_func @triton_fn(%arg0: memref<100x44xf32>, %arg1: memref<44x192xf32>, %arg2: memref<100x192xf32>, %arg3: index {xla.range = [0 : index, 5 : index]}) {
-    %cst = arith.constant dense<0.000000e+00> : tensor<64x64xf32>
-    %c0 = arith.constant 0 : index
-    %c6 = arith.constant 6 : index
-    %c1 = arith.constant 1 : index
-    %0 = scf.for %arg4 = %c0 to %c6 step %c1 iter_args(%arg5 = %cst) -> (tensor<64x64xf32>) {
-      %3 = arith.index_cast %arg4 : index to i32
-      %4 = xla.apply_indexing #indexing_map(%arg3, %arg3)[%arg4]
-      %5 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
-      %6 = xtile.extract %arg0[%4, %5] [64, 8] [1, 1] : memref<100x44xf32> -> tensor<64x8xf32>
-      %7 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
-      %8 = xla.apply_indexing #indexing_map2(%arg3, %arg3)[%arg4]
-      %9 = xtile.extract %arg1[%7, %8] [8, 64] [1, 1] : memref<44x192xf32> -> tensor<8x64xf32>
-      %cst_0 = arith.constant 0.000000e+00 : f32
-      %c8_i32 = arith.constant 8 : i32
-      %c44_i32 = arith.constant 44 : i32
-      %10 = arith.divsi %c44_i32, %c8_i32 : i32
-      %11 = arith.cmpi sge, %3, %10 : i32
-      // expected-error@+1 {{'scf.if' op is not supported here: the FlyDSL lowering handles only a plain product of two f32 matrices}}
-      %12 = scf.if %11 -> (tensor<64x8xf32>) {
-        %18 = arith.muli %3, %c8_i32 : i32
-        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
-        %from_elements = tensor.from_elements %18 : tensor<i32>
-        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
-        %21 = arith.addi %19, %20 : tensor<8xi32>
-        %cst_4 = arith.constant dense<44> : tensor<8xi32>
-        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
-        %23 = stablehlo.broadcast_in_dim %22, dims = [1] : (tensor<8xi1>) -> tensor<64x8xi1>
-        %from_elements_5 = tensor.from_elements %cst_0 : tensor<f32>
-        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<64x8xf32>
-        %25 = arith.select %23, %6, %24 : tensor<64x8xi1>, tensor<64x8xf32>
-        scf.yield %25 : tensor<64x8xf32>
-      } else {
-        scf.yield %6 : tensor<64x8xf32>
-      }
-      %cst_1 = arith.constant 0.000000e+00 : f32
-      %c8_i32_2 = arith.constant 8 : i32
-      %c44_i32_3 = arith.constant 44 : i32
-      %13 = arith.divsi %c44_i32_3, %c8_i32_2 : i32
-      %14 = arith.cmpi sge, %3, %13 : i32
-      %15 = scf.if %14 -> (tensor<8x64xf32>) {
-        %18 = arith.muli %3, %c8_i32_2 : i32
-        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
-        %from_elements = tensor.from_elements %18 : tensor<i32>
-        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
-        %21 = arith.addi %19, %20 : tensor<8xi32>
-        %cst_4 = arith.constant dense<44> : tensor<8xi32>
-        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
-        %23 = stablehlo.broadcast_in_dim %22, dims = [0] : (tensor<8xi1>) -> tensor<8x64xi1>
-        %from_elements_5 = tensor.from_elements %cst_1 : tensor<f32>
-        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<8x64xf32>
-        %25 = arith.select %23, %9, %24 : tensor<8x64xi1>, tensor<8x64xf32>
-        scf.yield %25 : tensor<8x64xf32>
-      } else {
-        scf.yield %9 : tensor<8x64xf32>
-      }
-      %16 = stablehlo.dot_general %12, %15, contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = f32, rhs_precision_type = f32, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 1, allow_imprecise_accumulation = false> : (tensor<64x8xf32>, tensor<8x64xf32>) -> tensor<64x64xf32>
-      %17 = arith.addf %arg5, %16 : tensor<64x64xf32>
-      scf.yield %17 : tensor<64x64xf32>
-    }
-    %1 = xla.apply_indexing #indexing_map3(%arg3, %arg3)
-    %2 = xla.apply_indexing #indexing_map4(%arg3, %arg3)
-    xtile.insert %0 into %arg2[%1, %2] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<100x192xf32>
-    xtile.return
-  }
-}
-
-// -----
-
-// C[128,192] = transpose(A[40,128]) * transpose(B[192,40]) with a 32x96
-// output tile, which XLA pads to 32x128. 192 is not a multiple of 128, so the
-// second tile along N reaches past the end of the rhs and of the output, and
-// nothing in the function says so but the offsets.
-
-#indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 4), domain: pid in [0, 7], tid in [0, 0], k_0 in [0, 9]">
-#indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 4) * 32), domain: pid in [0, 7], tid in [0, 0], k_0 in [0, 9]">
-#indexing_map2 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid / 4) * 128), domain: pid in [0, 7], tid in [0, 0], k_0 in [0, 9]">
-#indexing_map3 = #xla.indexing_map<"(pid, tid) -> ((pid mod 4) * 32), domain: pid in [0, 7], tid in [0, 0]">
-#indexing_map4 = #xla.indexing_map<"(pid, tid) -> ((pid / 4) * 128), domain: pid in [0, 7], tid in [0, 0]">
-module {
-  xtile.entry_func @triton_fn(%arg0: memref<40x128xf32>, %arg1: memref<192x40xf32>, %arg2: memref<128x192xf32>, %arg3: index {xla.range = [0 : index, 7 : index]}) {
-    %cst = arith.constant dense<0.000000e+00> : tensor<32x128xf32>
-    %c0 = arith.constant 0 : index
-    %c10 = arith.constant 10 : index
-    %c1 = arith.constant 1 : index
-    %0 = scf.for %arg4 = %c0 to %c10 step %c1 iter_args(%arg5 = %cst) -> (tensor<32x128xf32>) {
-      %3 = arith.index_cast %arg4 : index to i32
-      %4 = xla.apply_indexing #indexing_map(%arg3, %arg3)[%arg4]
-      %5 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
-      %6 = xtile.extract %arg0[%4, %5] [4, 32] [1, 1] : memref<40x128xf32> -> tensor<4x32xf32>
-      %7 = xla.apply_indexing #indexing_map2(%arg3, %arg3)[%arg4]
-      %8 = xla.apply_indexing #indexing_map(%arg3, %arg3)[%arg4]
-      // expected-error@+1 {{'xtile.extract' op may reach outside its buffer in dimension 0: a tile of 128 at offsets [0, 128] in a dimension of 192; the FlyDSL lowering does not support partial tiles}}
-      %9 = xtile.extract %arg1[%7, %8] [128, 4] [1, 1] : memref<192x40xf32> -> tensor<128x4xf32>
-      %cst_0 = arith.constant 0.000000e+00 : f32
-      %cst_1 = arith.constant 0.000000e+00 : f32
-      %10 = stablehlo.dot_general %6, %9, contracting_dims = [0] x [1], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = f32, rhs_precision_type = f32, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 1, allow_imprecise_accumulation = false> : (tensor<4x32xf32>, tensor<128x4xf32>) -> tensor<32x128xf32>
-      %11 = arith.addf %arg5, %10 : tensor<32x128xf32>
-      scf.yield %11 : tensor<32x128xf32>
-    }
-    %1 = xla.apply_indexing #indexing_map3(%arg3, %arg3)
-    %2 = xla.apply_indexing #indexing_map4(%arg3, %arg3)
-    xtile.insert %0 into %arg2[%1, %2] [32, 128] [1, 1] : tensor<32x128xf32> -> memref<128x192xf32>
-    xtile.return
-  }
-}
-
-// -----
-
 // C[128,192] = A[128,40] * B[40,192] with bf16 operands and an f32 result.
 
 #indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 4]">
@@ -647,7 +528,324 @@ xtile.entry_func @constant_offset_outside(%a: memref<128x40xf32>, %b: memref<40x
     %next = arith.addf %sum, %dot : tensor<64x64xf32>
     scf.yield %next : tensor<64x64xf32>
   }
-  // expected-error@+1 {{'xtile.insert' op may reach outside its buffer in dimension 1: a tile of 64 at offsets [129, 129] in a dimension of 192; the FlyDSL lowering does not support partial tiles}}
+  // expected-error@+1 {{'xtile.insert' op may reach outside its buffer in dimension 1: a tile of 64 at offsets [129, 129] in a dimension of 192. The FlyDSL lowering moves a tile back inside along M and along N}}
   xtile.insert %acc into %c[%c0, %c129] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<128x192xf32>
   xtile.return
+}
+
+// -----
+
+// From here on the functions are what XLA emits for
+// C[100,192] = A[100,44] * B[44,192] with a 64x64 output tile and 8 of the
+// contracted dimension per iteration, which the lowering supports (see
+// xtile_lower_to_fly_partial_tiles.mlir), changed in one place. 44 is not a
+// multiple of 8, so the function masks the last tile along K, and the kernel
+// leaves out what the masks zero without computing them. So the masks have to
+// be exactly the ones of a tile that sticks out.
+
+// The mask of the lhs zeroes the elements from 40 on, not from 44 on.
+
+#indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 8), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map2 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map3 = #xla.indexing_map<"(pid, tid) -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+#indexing_map4 = #xla.indexing_map<"(pid, tid) -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+module {
+  xtile.entry_func @mask_keeps_too_few(%arg0: memref<100x44xf32>, %arg1: memref<44x192xf32>, %arg2: memref<100x192xf32>, %arg3: index {xla.range = [0 : index, 5 : index]}) {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64x64xf32>
+    %c0 = arith.constant 0 : index
+    %c6 = arith.constant 6 : index
+    %c1 = arith.constant 1 : index
+    %0 = scf.for %arg4 = %c0 to %c6 step %c1 iter_args(%arg5 = %cst) -> (tensor<64x64xf32>) {
+      %3 = arith.index_cast %arg4 : index to i32
+      %4 = xla.apply_indexing #indexing_map(%arg3, %arg3)[%arg4]
+      %5 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %6 = xtile.extract %arg0[%4, %5] [64, 8] [1, 1] : memref<100x44xf32> -> tensor<64x8xf32>
+      %7 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %8 = xla.apply_indexing #indexing_map2(%arg3, %arg3)[%arg4]
+      %9 = xtile.extract %arg1[%7, %8] [8, 64] [1, 1] : memref<44x192xf32> -> tensor<8x64xf32>
+      %cst_0 = arith.constant 0.000000e+00 : f32
+      %c8_i32 = arith.constant 8 : i32
+      %c44_i32 = arith.constant 44 : i32
+      %10 = arith.divsi %c44_i32, %c8_i32 : i32
+      %11 = arith.cmpi sge, %3, %10 : i32
+      // expected-error@+1 {{'scf.if' op is not the mask of a tile that sticks out of its matrix along the contracted dimension: it does not keep the elements before the end of the matrix}}
+      %12 = scf.if %11 -> (tensor<64x8xf32>) {
+        %18 = arith.muli %3, %c8_i32 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<40> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [1] : (tensor<8xi1>) -> tensor<64x8xi1>
+        %from_elements_5 = tensor.from_elements %cst_0 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<64x8xf32>
+        %25 = arith.select %23, %6, %24 : tensor<64x8xi1>, tensor<64x8xf32>
+        scf.yield %25 : tensor<64x8xf32>
+      } else {
+        scf.yield %6 : tensor<64x8xf32>
+      }
+      %cst_1 = arith.constant 0.000000e+00 : f32
+      %c8_i32_2 = arith.constant 8 : i32
+      %c44_i32_3 = arith.constant 44 : i32
+      %13 = arith.divsi %c44_i32_3, %c8_i32_2 : i32
+      %14 = arith.cmpi sge, %3, %13 : i32
+      %15 = scf.if %14 -> (tensor<8x64xf32>) {
+        %18 = arith.muli %3, %c8_i32_2 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<44> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [0] : (tensor<8xi1>) -> tensor<8x64xi1>
+        %from_elements_5 = tensor.from_elements %cst_1 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<8x64xf32>
+        %25 = arith.select %23, %9, %24 : tensor<8x64xi1>, tensor<8x64xf32>
+        scf.yield %25 : tensor<8x64xf32>
+      } else {
+        scf.yield %9 : tensor<8x64xf32>
+      }
+      %16 = stablehlo.dot_general %12, %15, contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = f32, rhs_precision_type = f32, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 1, allow_imprecise_accumulation = false> : (tensor<64x8xf32>, tensor<8x64xf32>) -> tensor<64x64xf32>
+      %17 = arith.addf %arg5, %16 : tensor<64x64xf32>
+      scf.yield %17 : tensor<64x64xf32>
+    }
+    %1 = xla.apply_indexing #indexing_map3(%arg3, %arg3)
+    %2 = xla.apply_indexing #indexing_map4(%arg3, %arg3)
+    xtile.insert %0 into %arg2[%1, %2] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<100x192xf32>
+    xtile.return
+  }
+}
+
+// -----
+
+// The product takes the tile of the rhs without its mask.
+
+#indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 8), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map2 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map3 = #xla.indexing_map<"(pid, tid) -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+#indexing_map4 = #xla.indexing_map<"(pid, tid) -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+module {
+  xtile.entry_func @one_operand_masked(%arg0: memref<100x44xf32>, %arg1: memref<44x192xf32>, %arg2: memref<100x192xf32>, %arg3: index {xla.range = [0 : index, 5 : index]}) {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64x64xf32>
+    %c0 = arith.constant 0 : index
+    %c6 = arith.constant 6 : index
+    %c1 = arith.constant 1 : index
+    %0 = scf.for %arg4 = %c0 to %c6 step %c1 iter_args(%arg5 = %cst) -> (tensor<64x64xf32>) {
+      %3 = arith.index_cast %arg4 : index to i32
+      %4 = xla.apply_indexing #indexing_map(%arg3, %arg3)[%arg4]
+      %5 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %6 = xtile.extract %arg0[%4, %5] [64, 8] [1, 1] : memref<100x44xf32> -> tensor<64x8xf32>
+      %7 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %8 = xla.apply_indexing #indexing_map2(%arg3, %arg3)[%arg4]
+      %9 = xtile.extract %arg1[%7, %8] [8, 64] [1, 1] : memref<44x192xf32> -> tensor<8x64xf32>
+      %cst_0 = arith.constant 0.000000e+00 : f32
+      %c8_i32 = arith.constant 8 : i32
+      %c44_i32 = arith.constant 44 : i32
+      %10 = arith.divsi %c44_i32, %c8_i32 : i32
+      %11 = arith.cmpi sge, %3, %10 : i32
+      %12 = scf.if %11 -> (tensor<64x8xf32>) {
+        %18 = arith.muli %3, %c8_i32 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<44> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [1] : (tensor<8xi1>) -> tensor<64x8xi1>
+        %from_elements_5 = tensor.from_elements %cst_0 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<64x8xf32>
+        %25 = arith.select %23, %6, %24 : tensor<64x8xi1>, tensor<64x8xf32>
+        scf.yield %25 : tensor<64x8xf32>
+      } else {
+        scf.yield %6 : tensor<64x8xf32>
+      }
+      %cst_1 = arith.constant 0.000000e+00 : f32
+      %c8_i32_2 = arith.constant 8 : i32
+      %c44_i32_3 = arith.constant 44 : i32
+      %13 = arith.divsi %c44_i32_3, %c8_i32_2 : i32
+      %14 = arith.cmpi sge, %3, %13 : i32
+      %15 = scf.if %14 -> (tensor<8x64xf32>) {
+        %18 = arith.muli %3, %c8_i32_2 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<44> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [0] : (tensor<8xi1>) -> tensor<8x64xi1>
+        %from_elements_5 = tensor.from_elements %cst_1 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<8x64xf32>
+        %25 = arith.select %23, %9, %24 : tensor<8x64xi1>, tensor<8x64xf32>
+        scf.yield %25 : tensor<8x64xf32>
+      } else {
+        scf.yield %9 : tensor<8x64xf32>
+      }
+      // expected-error@+1 {{'stablehlo.dot_general' op must multiply two tiles that the loop reads with xtile.extract and uses for nothing else, both or neither masked along the contracted dimension}}
+      %16 = stablehlo.dot_general %12, %9, contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = f32, rhs_precision_type = f32, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 1, allow_imprecise_accumulation = false> : (tensor<64x8xf32>, tensor<8x64xf32>) -> tensor<64x64xf32>
+      %17 = arith.addf %arg5, %16 : tensor<64x64xf32>
+      scf.yield %17 : tensor<64x64xf32>
+    }
+    %1 = xla.apply_indexing #indexing_map3(%arg3, %arg3)
+    %2 = xla.apply_indexing #indexing_map4(%arg3, %arg3)
+    xtile.insert %0 into %arg2[%1, %2] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<100x192xf32>
+    xtile.return
+  }
+}
+
+// -----
+
+// The tiles along K start 4 apart, so they overlap, and the masks are about
+// other elements than the ones that stick out.
+
+#indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 4), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map2 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 5]">
+#indexing_map3 = #xla.indexing_map<"(pid, tid) -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+#indexing_map4 = #xla.indexing_map<"(pid, tid) -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+module {
+  xtile.entry_func @tiles_overlap_along_k(%arg0: memref<100x44xf32>, %arg1: memref<44x192xf32>, %arg2: memref<100x192xf32>, %arg3: index {xla.range = [0 : index, 5 : index]}) {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64x64xf32>
+    %c0 = arith.constant 0 : index
+    %c6 = arith.constant 6 : index
+    %c1 = arith.constant 1 : index
+    // expected-error@+1 {{'scf.for' op masks its tiles along the contracted dimension, which the FlyDSL lowering supports only for a loop that counts the tiles from 0 and reads tile i of both operands at i times the tile size}}
+    %0 = scf.for %arg4 = %c0 to %c6 step %c1 iter_args(%arg5 = %cst) -> (tensor<64x64xf32>) {
+      %3 = arith.index_cast %arg4 : index to i32
+      %4 = xla.apply_indexing #indexing_map(%arg3, %arg3)[%arg4]
+      %5 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %6 = xtile.extract %arg0[%4, %5] [64, 8] [1, 1] : memref<100x44xf32> -> tensor<64x8xf32>
+      %7 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %8 = xla.apply_indexing #indexing_map2(%arg3, %arg3)[%arg4]
+      %9 = xtile.extract %arg1[%7, %8] [8, 64] [1, 1] : memref<44x192xf32> -> tensor<8x64xf32>
+      %cst_0 = arith.constant 0.000000e+00 : f32
+      %c8_i32 = arith.constant 8 : i32
+      %c44_i32 = arith.constant 44 : i32
+      %10 = arith.divsi %c44_i32, %c8_i32 : i32
+      %11 = arith.cmpi sge, %3, %10 : i32
+      %12 = scf.if %11 -> (tensor<64x8xf32>) {
+        %18 = arith.muli %3, %c8_i32 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<44> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [1] : (tensor<8xi1>) -> tensor<64x8xi1>
+        %from_elements_5 = tensor.from_elements %cst_0 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<64x8xf32>
+        %25 = arith.select %23, %6, %24 : tensor<64x8xi1>, tensor<64x8xf32>
+        scf.yield %25 : tensor<64x8xf32>
+      } else {
+        scf.yield %6 : tensor<64x8xf32>
+      }
+      %cst_1 = arith.constant 0.000000e+00 : f32
+      %c8_i32_2 = arith.constant 8 : i32
+      %c44_i32_3 = arith.constant 44 : i32
+      %13 = arith.divsi %c44_i32_3, %c8_i32_2 : i32
+      %14 = arith.cmpi sge, %3, %13 : i32
+      %15 = scf.if %14 -> (tensor<8x64xf32>) {
+        %18 = arith.muli %3, %c8_i32_2 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<44> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [0] : (tensor<8xi1>) -> tensor<8x64xi1>
+        %from_elements_5 = tensor.from_elements %cst_1 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<8x64xf32>
+        %25 = arith.select %23, %9, %24 : tensor<8x64xi1>, tensor<8x64xf32>
+        scf.yield %25 : tensor<8x64xf32>
+      } else {
+        scf.yield %9 : tensor<8x64xf32>
+      }
+      %16 = stablehlo.dot_general %12, %15, contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = f32, rhs_precision_type = f32, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 1, allow_imprecise_accumulation = false> : (tensor<64x8xf32>, tensor<8x64xf32>) -> tensor<64x64xf32>
+      %17 = arith.addf %arg5, %16 : tensor<64x64xf32>
+      scf.yield %17 : tensor<64x64xf32>
+    }
+    %1 = xla.apply_indexing #indexing_map3(%arg3, %arg3)
+    %2 = xla.apply_indexing #indexing_map4(%arg3, %arg3)
+    xtile.insert %0 into %arg2[%1, %2] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<100x192xf32>
+    xtile.return
+  }
+}
+
+// -----
+
+// The loop has a seventh step, whose tiles lie outside of K altogether.
+
+#indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 6]">
+#indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 8), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 6]">
+#indexing_map2 = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 6]">
+#indexing_map3 = #xla.indexing_map<"(pid, tid) -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+#indexing_map4 = #xla.indexing_map<"(pid, tid) -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
+module {
+  xtile.entry_func @tile_outside_of_k(%arg0: memref<100x44xf32>, %arg1: memref<44x192xf32>, %arg2: memref<100x192xf32>, %arg3: index {xla.range = [0 : index, 5 : index]}) {
+    %cst = arith.constant dense<0.000000e+00> : tensor<64x64xf32>
+    %c0 = arith.constant 0 : index
+    %c6 = arith.constant 7 : index
+    %c1 = arith.constant 1 : index
+    // expected-error@+1 {{'scf.for' op has 7 steps of 8 along a contracted dimension of 44: a tile that lies outside of it altogether is not supported by the FlyDSL lowering}}
+    %0 = scf.for %arg4 = %c0 to %c6 step %c1 iter_args(%arg5 = %cst) -> (tensor<64x64xf32>) {
+      %3 = arith.index_cast %arg4 : index to i32
+      %4 = xla.apply_indexing #indexing_map(%arg3, %arg3)[%arg4]
+      %5 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %6 = xtile.extract %arg0[%4, %5] [64, 8] [1, 1] : memref<100x44xf32> -> tensor<64x8xf32>
+      %7 = xla.apply_indexing #indexing_map1(%arg3, %arg3)[%arg4]
+      %8 = xla.apply_indexing #indexing_map2(%arg3, %arg3)[%arg4]
+      %9 = xtile.extract %arg1[%7, %8] [8, 64] [1, 1] : memref<44x192xf32> -> tensor<8x64xf32>
+      %cst_0 = arith.constant 0.000000e+00 : f32
+      %c8_i32 = arith.constant 8 : i32
+      %c44_i32 = arith.constant 44 : i32
+      %10 = arith.divsi %c44_i32, %c8_i32 : i32
+      %11 = arith.cmpi sge, %3, %10 : i32
+      %12 = scf.if %11 -> (tensor<64x8xf32>) {
+        %18 = arith.muli %3, %c8_i32 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<44> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [1] : (tensor<8xi1>) -> tensor<64x8xi1>
+        %from_elements_5 = tensor.from_elements %cst_0 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<64x8xf32>
+        %25 = arith.select %23, %6, %24 : tensor<64x8xi1>, tensor<64x8xf32>
+        scf.yield %25 : tensor<64x8xf32>
+      } else {
+        scf.yield %6 : tensor<64x8xf32>
+      }
+      %cst_1 = arith.constant 0.000000e+00 : f32
+      %c8_i32_2 = arith.constant 8 : i32
+      %c44_i32_3 = arith.constant 44 : i32
+      %13 = arith.divsi %c44_i32_3, %c8_i32_2 : i32
+      %14 = arith.cmpi sge, %3, %13 : i32
+      %15 = scf.if %14 -> (tensor<8x64xf32>) {
+        %18 = arith.muli %3, %c8_i32_2 : i32
+        %19 = stablehlo.iota dim = 0 : tensor<8xi32>
+        %from_elements = tensor.from_elements %18 : tensor<i32>
+        %20 = stablehlo.broadcast_in_dim %from_elements, dims = [] : (tensor<i32>) -> tensor<8xi32>
+        %21 = arith.addi %19, %20 : tensor<8xi32>
+        %cst_4 = arith.constant dense<44> : tensor<8xi32>
+        %22 = arith.cmpi slt, %21, %cst_4 : tensor<8xi32>
+        %23 = stablehlo.broadcast_in_dim %22, dims = [0] : (tensor<8xi1>) -> tensor<8x64xi1>
+        %from_elements_5 = tensor.from_elements %cst_1 : tensor<f32>
+        %24 = stablehlo.broadcast_in_dim %from_elements_5, dims = [] : (tensor<f32>) -> tensor<8x64xf32>
+        %25 = arith.select %23, %9, %24 : tensor<8x64xi1>, tensor<8x64xf32>
+        scf.yield %25 : tensor<8x64xf32>
+      } else {
+        scf.yield %9 : tensor<8x64xf32>
+      }
+      %16 = stablehlo.dot_general %12, %15, contracting_dims = [1] x [0], precision = [DEFAULT, DEFAULT], algorithm = <lhs_precision_type = f32, rhs_precision_type = f32, accumulation_type = f32, lhs_component_count = 1, rhs_component_count = 1, num_primitive_operations = 1, allow_imprecise_accumulation = false> : (tensor<64x8xf32>, tensor<8x64xf32>) -> tensor<64x64xf32>
+      %17 = arith.addf %arg5, %16 : tensor<64x64xf32>
+      scf.yield %17 : tensor<64x64xf32>
+    }
+    %1 = xla.apply_indexing #indexing_map3(%arg3, %arg3)
+    %2 = xla.apply_indexing #indexing_map4(%arg3, %arg3)
+    xtile.insert %0 into %arg2[%1, %2] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<100x192xf32>
+    xtile.return
+  }
 }

@@ -58,10 +58,8 @@
 // CHECK: %[[ZERO:.*]] = arith.constant dense<0.000000e+00> : vector<16xf32>
 // CHECK: fly.memref.store_vec(%[[ZERO]], %[[C_REGS]])
 // CHECK: scf.for
-// CHECK: %[[A_PTR:.*]] = fly.add_offset(%[[A]], %{{.*}})
-// CHECK: fly.make_view(%[[A_PTR]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,8):(40,1)>
-// CHECK: %[[B_PTR:.*]] = fly.add_offset(%[[B]], %{{.*}})
-// CHECK: fly.make_view(%[[B_PTR]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,8):(1,192)>
+// CHECK: fly.make_view(%{{.*}}, %{{.*}}) : {{.*}} -> !fly.memref<f32, #fly_rocdl.buffer_desc, (64,8):(40,1)>
+// CHECK: fly.make_view(%{{.*}}, %{{.*}}) : {{.*}} -> !fly.memref<f32, #fly_rocdl.buffer_desc, (64,8):(1,192)>
 // CHECK: fly.gemm
 // CHECK: }
 // CHECK: %[[C_PTR:.*]] = fly.add_offset(%[[C]], %{{.*}})

@@ -27,6 +27,7 @@ limitations under the License.
 #include "xla/backends/gpu/core/launch_dimensions.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/hlo/ir/hlo_instructions.h"
+#include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/stream_executor/device_description.h"
 
 namespace xla::gpu {
@@ -51,7 +52,8 @@ struct FlyDslKernel {
 //
 // The first step is the one the Triton emitter uses, with the tiling that
 // `block_level_parameters` describes; the fields that configure Triton's
-// compiler are not read. Only what the lowering to Fly IR supports compiles.
+// compiler are not read. The second step makes the kernel load its tiles the
+// way `load_path` says. Only what the lowering to Fly IR supports compiles.
 // For anything else the status is Unimplemented and its message names the
 // operation that is in the way.
 //
@@ -61,20 +63,23 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion, absl::string_view kernel_name,
-    const xtile::BlockLevelParameters& block_level_parameters);
+    const xtile::BlockLevelParameters& block_level_parameters,
+    FlyDslGemmConfig::LoadPath load_path);
 
 // Tells whether CompileFlyDslFusion() can generate the kernel of `fusion`
-// with this tiling, without generating device code: it takes the steps up to
-// and including the lowering to Fly IR, which is where a fusion that is not
-// supported is refused. Returns the status that CompileFlyDslFusion() would
-// fail with, Unimplemented for a fusion that the lowering does not support.
+// with this tiling and load path, without generating device code: it takes
+// the steps up to and including the lowering to Fly IR, which is where a
+// fusion that is not supported is refused. Returns the status that
+// CompileFlyDslFusion() would fail with, Unimplemented for a fusion that the
+// lowering does not support.
 //
 // This is how the autotuner finds out which fusions it can offer to FlyDSL.
 absl::Status CanLowerFlyDslFusion(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
     const HloFusionInstruction& fusion,
-    const xtile::BlockLevelParameters& block_level_parameters);
+    const xtile::BlockLevelParameters& block_level_parameters,
+    FlyDslGemmConfig::LoadPath load_path);
 
 }  // namespace xla::gpu
 

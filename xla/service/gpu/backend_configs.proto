@@ -295,7 +295,7 @@ message DynamicSliceConfig {
   }
 }
 
-// Next id: 9
+// Next id: 10
 message FusionBackendConfig {
   // kLoop, kInput, or kOutput (from HloInstruction::FusionKind), or your own
   // custom string.
@@ -330,6 +330,12 @@ message FusionBackendConfig {
   // will fail if this field is not set.
   TensorIrFusionConfig tensor_ir_fusion_config = 8;
 
+  // Only valid when kind == "__flydsl": the kernel that the autotuner picked.
+  // Its tiling is the one of the block_level_fusion_config; the fusion reads
+  // from here what that has no field for. Without it, the fusion takes the
+  // defaults of FlyDslGemmConfig.
+  FlyDslGemmConfig flydsl_gemm_config = 9;
+
   reserved 3, 7;
   reserved "dynamic_memcpy_config";
 }
@@ -345,11 +351,12 @@ message TensorIrFusionConfig {
   int64 reduction_tile_size = 2;
 }
 
-// How a kernel that FlyDSL generates tiles a matrix product C[M,N] = A * B
-// over K. The autotuner picks one of these for a GEMM fusion and turns the
-// fusion into one of kind "__flydsl", which stores the tiling in its
-// block_level_fusion_config: M and N as the output tile, K as the sequential
-// tile size.
+// The kernel that FlyDSL generates for a matrix product C[M,N] = A * B over K:
+// how it tiles the product, and how the tiles get from memory to the matrix
+// instructions. The autotuner picks one of these for a GEMM fusion and turns
+// the fusion into one of kind "__flydsl", which stores the tiling in its
+// block_level_fusion_config (M and N as the output tile, K as the sequential
+// tile size) and the whole config in its flydsl_gemm_config.
 message FlyDslGemmConfig {
   // One block of threads computes a tile_m x tile_n tile of C.
   int64 tile_m = 1;
@@ -357,6 +364,26 @@ message FlyDslGemmConfig {
 
   // How much of K the block multiplies per iteration of its loop.
   int64 tile_k = 3;
+
+  // How a tile of an operand whose K is contiguous in memory (A, and a B that
+  // is stored [N,K]) gets to the registers of the matrix instructions. None
+  // is the fastest for every product, so the autotuner times them.
+  enum LoadPath {
+    // Each thread loads the elements that its matrix instructions want from
+    // it. Neighbouring threads then read from different rows of the matrix.
+    LOAD_PATH_DIRECT = 0;
+
+    // Each wave fetches its share of the tile in the order of memory, stores
+    // it to shared memory, and the threads read from there what their matrix
+    // instructions want. All memory instructions of an iteration come before
+    // its matrix instructions.
+    LOAD_PATH_SHARED_MEMORY = 1;
+
+    // As LOAD_PATH_SHARED_MEMORY, but the memory instructions of an iteration
+    // are issued one by one among its matrix instructions.
+    LOAD_PATH_SHARED_MEMORY_INTERLEAVED = 2;
+  }
+  LoadPath load_path = 4;
 }
 
 // Backed config for norm executed by cuDNN.

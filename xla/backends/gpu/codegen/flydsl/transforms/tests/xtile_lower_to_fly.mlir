@@ -50,20 +50,37 @@
 // CHECK: %[[TID32:.*]] = arith.index_cast %[[TID]] : index to i32
 // CHECK: %[[THREAD:.*]] = fly.make_int_tuple(%[[TID32]])
 
-// The matrix instruction, repeated 2 by 2, and who copies what for it.
+// The matrix instruction, repeated 2 by 2 over the four waves of a block. A
+// 64x64 tile takes 2 instructions per wave along N, and a step of 8 takes 2
+// along K: a thread holds what it loads for both next to each other.
 // CHECK: %[[MMA_ATOM:.*]] = fly.make_mma_atom : !fly.mma_atom<!fly_rocdl.cdna3.mfma<16x16x4, (f32, f32) -> f32>>
-// CHECK: %[[TILED_MMA:.*]] = fly.make_tiled_mma(%[[MMA_ATOM]], %{{.*}}) : ({{.*}}, !fly.layout<(2,2,1):(1,2,0)>) ->
-// CHECK: %[[COPY_ATOM:.*]] = fly.make_copy_atom {valBits = 32 : i32}
-// CHECK: %[[COPY_A:.*]] = fly.make_tiled_copy(%[[COPY_ATOM]], %{{.*}}, %{{.*}}) : ({{.*}}, !fly.layout<((16,4,2,2),(1,(1,1))):((1,32,16,0),(32,(0,0)))>, !fly.tile<[32:1|4:1]>) ->
-// CHECK: %[[COPY_B:.*]] = fly.make_tiled_copy(%[[COPY_ATOM]], %{{.*}}, %{{.*}}) : ({{.*}}, !fly.layout<((16,4,2,2),(1,(1,1))):((1,32,0,16),(32,(0,0)))>, !fly.tile<[32:1|4:1]>) ->
-// CHECK: %[[COPY_C:.*]] = fly.make_tiled_copy(%[[COPY_ATOM]], %{{.*}}, %{{.*}}) : ({{.*}}, !fly.layout<((16,8,2),((4,1),(1,1))):((32,4,512),((1,32),(0,0)))>, !fly.tile<[32:1|32:1]>) ->
+// CHECK: %[[TILED_MMA:.*]] = fly.make_tiled_mma(%[[MMA_ATOM]], %{{.*}}, %{{.*}}) : ({{.*}}, !fly.layout<(2,2,1):(1,2,0)>, !fly.tile<[*|(16,2,2):(2,32,1)|(4,2):(2,1)]>) ->
+
+// A and B are read through buffer descriptors, which say how many bytes each
+// buffer has: 128 * 40 and 40 * 192 f32. A read past the end reads zero.
+// CHECK: %[[A_BYTES:.*]] = arith.constant 20480 : i64
+// CHECK: %[[A_DESC:.*]] = fly.make_ptr(%[[A]], %{{.*}}, %[[A_BYTES]], %{{.*}}) : {{.*}} -> !fly.ptr<f32, #fly_rocdl.buffer_desc>
+// CHECK: %[[B_BYTES:.*]] = arith.constant 30720 : i64
+// CHECK: %[[B_DESC:.*]] = fly.make_ptr(%[[B]], %{{.*}}, %[[B_BYTES]], %{{.*}}) : {{.*}} -> !fly.ptr<f32, #fly_rocdl.buffer_desc>
+
+// Who copies what. A load takes the 2 values that lie next to each other in
+// the buffer at once: along K for A, along N for B.
+// CHECK: %[[STORE_ATOM:.*]] = fly.make_copy_atom {valBits = 32 : i32} : !fly.copy_atom<!fly.universal_copy<32>, 32>
+// CHECK: %[[LOAD_A_ATOM:.*]] = fly.make_copy_atom {valBits = 32 : i32} : !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy<64>, 32>
+// CHECK: %[[LOAD_B_ATOM:.*]] = fly.make_copy_atom {valBits = 32 : i32} : !fly.copy_atom<!fly_rocdl.cdna3.buffer_copy<64>, 32>
+// CHECK: %[[COPY_A:.*]] = fly.make_tiled_copy(%[[LOAD_A_ATOM]], %{{.*}}, %{{.*}}) : ({{.*}}, !fly.tile<[32:1|8:1]>) ->
+// CHECK: %[[COPY_B:.*]] = fly.make_tiled_copy(%[[LOAD_B_ATOM]], %{{.*}}, %{{.*}}) : ({{.*}}, !fly.tile<[64:1|8:1]>) ->
+// CHECK: %[[COPY_C:.*]] = fly.make_tiled_copy(%[[STORE_ATOM]], %{{.*}}, %{{.*}}) : ({{.*}}, !fly.tile<[32:1|64:1]>) ->
 
 // The registers of a thread. A tile of A is (M, K), of B (N, K) and of C
-// (M, N), whatever the order of the dimensions in the buffers is.
+// (M, N), whatever the order of the dimensions in the buffers is. A and B
+// have two sets: one is multiplied while the other one is loaded.
 // CHECK: %[[A_FIRST:.*]] = fly.make_view(%[[A]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,8):(40,1)>
-// CHECK: %[[A_REGS:.*]] = fly.mma.make_fragment(a, %[[TILED_MMA]], %[[A_FIRST]])
+// CHECK: %[[A_REGS_ODD:.*]] = fly.mma.make_fragment(a, %[[TILED_MMA]], %[[A_FIRST]])
 // CHECK: %[[B_FIRST:.*]] = fly.make_view(%[[B]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,8):(1,192)>
-// CHECK: %[[B_REGS:.*]] = fly.mma.make_fragment(b, %[[TILED_MMA]], %[[B_FIRST]])
+// CHECK: %[[B_REGS_ODD:.*]] = fly.mma.make_fragment(b, %[[TILED_MMA]], %[[B_FIRST]])
+// CHECK: %[[A_REGS_EVEN:.*]] = fly.mma.make_fragment(a, %[[TILED_MMA]], %{{.*}})
+// CHECK: %[[B_REGS_EVEN:.*]] = fly.mma.make_fragment(b, %[[TILED_MMA]], %{{.*}})
 // CHECK: %[[C_FIRST:.*]] = fly.make_view(%[[C]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,64):(192,1)>
 // CHECK: %[[C_REGS:.*]] = fly.mma.make_fragment(c, %[[TILED_MMA]], %[[C_FIRST]])
 
@@ -72,35 +89,61 @@
 // CHECK: %[[ZERO:.*]] = arith.constant dense<0.000000e+00> : vector<16xf32>
 // CHECK: fly.memref.store_vec(%[[ZERO]], %[[C_REGS]])
 
-// The loop over the contracted dimension loads a tile of A and of B and
-// multiplies them into the accumulator.
-// CHECK: scf.for %[[K:.*]] = %{{.*}} to %{{.*}} step %{{.*}} {
-// CHECK: %[[A_ROW:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[K]]{{\]}}
-// CHECK: %[[A_COLUMN:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[K]]{{\]}}
+// The tiles of step 0 are loaded before the loop. Where a tile starts goes
+// to the load as an offset into the buffer descriptor.
+// CHECK: %[[C0:.*]] = arith.constant 0 : index
+// CHECK: %[[A_ROW:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[C0]]{{\]}}
+// CHECK: %[[A_COLUMN:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[C0]]{{\]}}
 // CHECK: %[[A_COLUMNS:.*]] = arith.constant 40 : index
 // CHECK: %[[A_ROW_START:.*]] = arith.muli %[[A_ROW]], %[[A_COLUMNS]]
 // CHECK: %[[A_INDEX:.*]] = arith.addi %[[A_ROW_START]], %[[A_COLUMN]]
-// CHECK: %[[A_INDEX64:.*]] = arith.index_cast %[[A_INDEX]] : index to i64
-// CHECK: %[[A_OFFSET:.*]] = fly.make_int_tuple(%[[A_INDEX64]]) : (i64) -> !fly.int_tuple<?{i64}>
-// CHECK: %[[A_PTR:.*]] = fly.add_offset(%[[A]], %[[A_OFFSET]])
-// CHECK: %[[A_TILE:.*]] = fly.make_view(%[[A_PTR]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,8):(40,1)>
-// CHECK: %[[B_ROW:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[K]]{{\]}}
-// CHECK: %[[B_COLUMN:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[K]]{{\]}}
+// CHECK: %[[A_INDEX32:.*]] = arith.index_cast %[[A_INDEX]] : index to i32
+// CHECK: %[[LOAD_A:.*]] = fly.atom.set_value(%[[LOAD_A_ATOM]], "soffset", %[[A_INDEX32]])
+// CHECK: %[[A_TILE:.*]] = fly.make_view(%[[A_DESC]], %{{.*}}) : {{.*}} -> !fly.memref<f32, #fly_rocdl.buffer_desc, (64,8):(40,1)>
+// CHECK: %[[A_FROM:.*]] = fly.tiled_copy.partition_src(%[[COPY_A]], %[[A_TILE]], %[[THREAD]])
+// CHECK: %[[A_TO:.*]] = fly.tiled_copy.retile(%[[COPY_A]], %[[A_REGS_EVEN]])
+// CHECK: fly.copy(%[[LOAD_A]], %[[A_FROM]], %[[A_TO]])
+// CHECK: %[[B_ROW:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[C0]]{{\]}}
+// CHECK: %[[B_COLUMN:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[C0]]{{\]}}
 // CHECK: %[[B_COLUMNS:.*]] = arith.constant 192 : index
 // CHECK: %[[B_ROW_START:.*]] = arith.muli %[[B_ROW]], %[[B_COLUMNS]]
 // CHECK: %[[B_INDEX:.*]] = arith.addi %[[B_ROW_START]], %[[B_COLUMN]]
-// CHECK: %[[B_INDEX64:.*]] = arith.index_cast %[[B_INDEX]] : index to i64
-// CHECK: %[[B_OFFSET:.*]] = fly.make_int_tuple(%[[B_INDEX64]]) : (i64) -> !fly.int_tuple<?{i64}>
-// CHECK: %[[B_PTR:.*]] = fly.add_offset(%[[B]], %[[B_OFFSET]])
-// CHECK: %[[B_TILE:.*]] = fly.make_view(%[[B_PTR]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,8):(1,192)>
-// CHECK: %[[A_FROM:.*]] = fly.tiled_copy.partition_src(%[[COPY_A]], %[[A_TILE]], %[[THREAD]])
-// CHECK: %[[A_TO:.*]] = fly.tiled_copy.retile(%[[COPY_A]], %[[A_REGS]])
-// CHECK: fly.copy(%[[COPY_ATOM]], %[[A_FROM]], %[[A_TO]])
+// CHECK: %[[B_INDEX32:.*]] = arith.index_cast %[[B_INDEX]] : index to i32
+// CHECK: %[[LOAD_B:.*]] = fly.atom.set_value(%[[LOAD_B_ATOM]], "soffset", %[[B_INDEX32]])
+// CHECK: %[[B_TILE:.*]] = fly.make_view(%[[B_DESC]], %{{.*}}) : {{.*}} -> !fly.memref<f32, #fly_rocdl.buffer_desc, (64,8):(1,192)>
 // CHECK: %[[B_FROM:.*]] = fly.tiled_copy.partition_src(%[[COPY_B]], %[[B_TILE]], %[[THREAD]])
-// CHECK: %[[B_TO:.*]] = fly.tiled_copy.retile(%[[COPY_B]], %[[B_REGS]])
-// CHECK: fly.copy(%[[COPY_ATOM]], %[[B_FROM]], %[[B_TO]])
-// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_REGS]], %[[B_REGS]], %[[C_REGS]])
+// CHECK: %[[B_TO:.*]] = fly.tiled_copy.retile(%[[COPY_B]], %[[B_REGS_EVEN]])
+// CHECK: fly.copy(%[[LOAD_B]], %[[B_FROM]], %[[B_TO]])
+
+// The loop over the contracted dimension takes two of the five steps per
+// iteration. Each issues the loads of the step after it, into the registers
+// that are not being multiplied, and then multiplies its own tiles.
+// CHECK: %[[C2:.*]] = arith.constant 2 : index
+// CHECK: %[[C4:.*]] = arith.constant 4 : index
+// CHECK: scf.for %[[K:.*]] = %[[C0]] to %[[C4]] step %[[C2]] {
+// CHECK: %[[K1:.*]] = arith.addi %[[K]], %{{.*}} : index
+// CHECK: xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[K1]]{{\]}}
+// CHECK: %[[A_TO_ODD:.*]] = fly.tiled_copy.retile(%[[COPY_A]], %[[A_REGS_ODD]])
+// CHECK: fly.copy(%{{.*}}, %{{.*}}, %[[A_TO_ODD]])
+// CHECK: %[[B_TO_ODD:.*]] = fly.tiled_copy.retile(%[[COPY_B]], %[[B_REGS_ODD]])
+// CHECK: fly.copy(%{{.*}}, %{{.*}}, %[[B_TO_ODD]])
+// CHECK: rocdl.sched.barrier
+// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_REGS_EVEN]], %[[B_REGS_EVEN]], %[[C_REGS]])
+// CHECK: rocdl.sched.barrier
+// CHECK: %[[K2:.*]] = arith.addi %[[K]], %[[C2]] : index
+// CHECK: xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[K2]]{{\]}}
+// CHECK: %[[A_TO_EVEN:.*]] = fly.tiled_copy.retile(%[[COPY_A]], %[[A_REGS_EVEN]])
+// CHECK: fly.copy(%{{.*}}, %{{.*}}, %[[A_TO_EVEN]])
+// CHECK: %[[B_TO_EVEN:.*]] = fly.tiled_copy.retile(%[[COPY_B]], %[[B_REGS_EVEN]])
+// CHECK: fly.copy(%{{.*}}, %{{.*}}, %[[B_TO_EVEN]])
+// CHECK: rocdl.sched.barrier
+// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_REGS_ODD]], %[[B_REGS_ODD]], %[[C_REGS]])
+// CHECK: rocdl.sched.barrier
 // CHECK: }
+
+// The last step has no step after it to load for.
+// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_REGS_EVEN]], %[[B_REGS_EVEN]], %[[C_REGS]])
+// CHECK-NOT: fly.gemm
 
 // The accumulator goes to the tile of C.
 // CHECK: %[[C_ROW:.*]] = xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]])
@@ -114,13 +157,14 @@
 // CHECK: %[[C_TILE:.*]] = fly.make_view(%[[C_PTR]], %{{.*}}) : {{.*}} -> !fly.memref<f32, global, (64,64):(192,1)>
 // CHECK: %[[C_FROM:.*]] = fly.tiled_copy.retile(%[[COPY_C]], %[[C_REGS]])
 // CHECK: %[[C_TO:.*]] = fly.tiled_copy.partition_dst(%[[COPY_C]], %[[C_TILE]], %[[THREAD]])
-// CHECK: fly.copy(%[[COPY_ATOM]], %[[C_FROM]], %[[C_TO]])
+// CHECK: fly.copy(%[[STORE_ATOM]], %[[C_FROM]], %[[C_TO]])
 // CHECK: gpu.return
 
 // After `xla-simplify-affine`, where a tile starts is plain arithmetic on the
-// block id and the loop counter. Block `pid` computes the tile `pid mod 2`
-// along M and `pid / 2` along N.
+// block id and the step. Block `pid` computes the tile `pid mod 2` along M
+// and `pid / 2` along N.
 // AFFINE: gpu.func @triton_fn(%[[A:[a-z0-9_]+]]: !fly.ptr<f32, global>, %[[B:[a-z0-9_]+]]: !fly.ptr<f32, global>, %[[C:[a-z0-9_]+]]: !fly.ptr<f32, global>) kernel
+// AFFINE-DAG: %[[C1:.*]] = arith.constant 1 : index
 // AFFINE-DAG: %[[C2:.*]] = arith.constant 2 : index
 // AFFINE-DAG: %[[C8:.*]] = arith.constant 8 : index
 // AFFINE-DAG: %[[C40:.*]] = arith.constant 40 : index
@@ -128,24 +172,23 @@
 // AFFINE-DAG: %[[C192:.*]] = arith.constant 192 : index
 // AFFINE: %[[PID:.*]] = gpu.block_id x
 // AFFINE: scf.for %[[K:.*]] = %{{.*}} to %{{.*}} step %{{.*}} {
-// A[(pid mod 2) * 64, k * 8]
+// AFFINE: %[[STEP:.*]] = arith.addi %[[K]], %[[C1]]
+// A[(pid mod 2) * 64, step * 8]
 // AFFINE: %[[M_TILE:.*]] = arith.remui %[[PID]], %[[C2]]
 // AFFINE: %[[A_ROW:.*]] = arith.muli %[[M_TILE]], %[[C64]]
-// AFFINE: %[[A_COLUMN:.*]] = arith.muli %[[K]], %[[C8]]
+// AFFINE: %[[A_COLUMN:.*]] = arith.muli %[[STEP]], %[[C8]]
 // AFFINE: %[[A_ROW_START:.*]] = arith.muli %[[A_ROW]], %[[C40]]
 // AFFINE: %[[A_INDEX:.*]] = arith.addi %[[A_ROW_START]], %[[A_COLUMN]]
-// AFFINE: %[[A_INDEX64:.*]] = arith.index_cast %[[A_INDEX]] : index to i64
-// AFFINE: %[[A_OFFSET:.*]] = fly.make_int_tuple(%[[A_INDEX64]])
-// AFFINE: fly.add_offset(%[[A]], %[[A_OFFSET]])
-// B[k * 8, (pid / 2) * 64]
-// AFFINE: %[[B_ROW:.*]] = arith.muli %[[K]], %[[C8]]
+// AFFINE: %[[A_INDEX32:.*]] = arith.index_cast %[[A_INDEX]] : index to i32
+// AFFINE: fly.atom.set_value(%{{.*}}, "soffset", %[[A_INDEX32]])
+// B[step * 8, (pid / 2) * 64]
+// AFFINE: %[[B_ROW:.*]] = arith.muli %[[STEP]], %[[C8]]
 // AFFINE: %[[N_TILE:.*]] = arith.divui %[[PID]], %[[C2]]
 // AFFINE: %[[B_COLUMN:.*]] = arith.muli %[[N_TILE]], %[[C64]]
 // AFFINE: %[[B_ROW_START:.*]] = arith.muli %[[B_ROW]], %[[C192]]
 // AFFINE: %[[B_INDEX:.*]] = arith.addi %[[B_ROW_START]], %[[B_COLUMN]]
-// AFFINE: %[[B_INDEX64:.*]] = arith.index_cast %[[B_INDEX]] : index to i64
-// AFFINE: %[[B_OFFSET:.*]] = fly.make_int_tuple(%[[B_INDEX64]])
-// AFFINE: fly.add_offset(%[[B]], %[[B_OFFSET]])
+// AFFINE: %[[B_INDEX32:.*]] = arith.index_cast %[[B_INDEX]] : index to i32
+// AFFINE: fly.atom.set_value(%{{.*}}, "soffset", %[[B_INDEX32]])
 // AFFINE: fly.gemm
 // AFFINE: }
 // C[(pid mod 2) * 64, (pid / 2) * 64]

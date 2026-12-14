@@ -55,6 +55,13 @@ def XTileLowerToFlyPass : Pass<"xtile-lower-to-fly", "mlir::ModuleOp"> {
   let options = [
     Option<"gfx_version_", "gfx_version", "std::string", "\"\"",
            "The AMD GPU chip to generate the kernel for, e.g. gfx950.">,
+    Option<"load_path_", "load_path", "std::string", "\"direct\"",
+           "How a tile of an operand whose K is contiguous in memory gets to "
+           "the registers of the matrix instructions: direct (each thread "
+           "loads what its instructions want), shared_memory (each wave "
+           "fetches in the order of memory and passes the tile through shared "
+           "memory), or shared_memory_interleaved (the same, with the memory "
+           "instructions issued among the matrix instructions).">,
   ];
 }
 

@@ -18,6 +18,7 @@ limitations under the License.
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -50,11 +51,30 @@ void RegisterXTileDialects(mlir::DialectRegistry& registry) {
                   mlir::scf::SCFDialect, mlir::tensor::TensorDialect>();
 }
 
+namespace {
+
+// The value of the pass option for `load_path`.
+std::string ToPassOption(FlyLoadPath load_path) {
+  switch (load_path) {
+    case FlyLoadPath::kDirect:
+      return "direct";
+    case FlyLoadPath::kSharedMemory:
+      return "shared_memory";
+    case FlyLoadPath::kSharedMemoryInterleaved:
+      return "shared_memory_interleaved";
+  }
+  return "direct";
+}
+
+}  // namespace
+
 void CreateXTileToFlyPipeline(
     mlir::OpPassManager* pm,
-    const stream_executor::RocmComputeCapability& rocm_cc) {
+    const stream_executor::RocmComputeCapability& rocm_cc,
+    FlyLoadPath load_path) {
   XTileLowerToFlyPassOptions options;
   options.gfx_version_ = rocm_cc.gfx_version();
+  options.load_path_ = ToPassOption(load_path);
   pm->addPass(createXTileLowerToFlyPass(options));
   // The kernel keeps XTile's `xla.apply_indexing` ops, which say where a tile
   // starts. This turns them into plain arithmetic.
@@ -63,7 +83,8 @@ void CreateXTileToFlyPipeline(
 
 absl::StatusOr<FlyKernelLaunch> LowerXTileToFly(
     mlir::ModuleOp module,
-    const stream_executor::RocmComputeCapability& rocm_cc) {
+    const stream_executor::RocmComputeCapability& rocm_cc,
+    FlyLoadPath load_path) {
   auto entries = module.getOps<xtile::EntryFuncOp>();
   if (std::distance(entries.begin(), entries.end()) != 1) {
     return absl::InvalidArgumentError(
@@ -71,7 +92,7 @@ absl::StatusOr<FlyKernelLaunch> LowerXTileToFly(
   }
 
   mlir::PassManager pm(module->getContext());
-  CreateXTileToFlyPipeline(&pm, rocm_cc);
+  CreateXTileToFlyPipeline(&pm, rocm_cc, load_path);
   tsl::StatusScopedDiagnosticHandler diagnostic_handler(module->getContext());
   if (absl::Status status = diagnostic_handler.consumeStatus(pm.run(module));
       !status.ok()) {
