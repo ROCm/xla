@@ -15,15 +15,16 @@ limitations under the License.
 
 #include "xla/backends/gpu/runtime/gpu_aot_compilation_result.h"
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
-
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
@@ -38,6 +39,7 @@ limitations under the License.
 #include "xla/backends/gpu/runtime/gpu_executable.h"
 #include "xla/backends/gpu/runtime/kernel_thunk.h"
 #include "xla/backends/gpu/runtime/thunk.h"
+#include "xla/backends/gpu/runtime/thunk.pb.h"
 #include "xla/backends/gpu/runtime/thunk_executor.h"
 #include "xla/codegen/emitters/kernel_arguments.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -54,6 +56,7 @@ limitations under the License.
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/tma_metadata.h"
+#include "xla/stream_executor/kernel_spec.h"
 #include "xla/stream_executor/kernel_symbol_registry.h"
 #include "xla/stream_executor/launch_dim.h"
 #include "xla/stream_executor/mock_platform.h"
@@ -63,6 +66,7 @@ limitations under the License.
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/tsl/lib/core/status_test_util.h"
+#include "xla/tsl/lib/strings/proto_serialization.h"
 #include "xla/tsl/util/proto/parse_text_proto.h"
 #include "xla/tsl/util/proto/proto_matchers.h"
 #include "xla/util/split_proto/split_proto_reader.h"
@@ -78,8 +82,12 @@ using ::stream_executor::GpuComputeCapability;
 using ::stream_executor::MockPlatform;
 using ::stream_executor::MockStreamExecutor;
 using ::testing::AnyOf;
+using ::testing::Each;
+using ::testing::Eq;
+using ::testing::Key;
 using ::testing::Return;
 using ::testing::ReturnRef;
+using ::testing::UnorderedElementsAre;
 using ::tsl::proto_testing::EqualsProto;
 
 PLATFORM_DEFINE_ID(kDummyPlatformId, dummy_platform);
@@ -109,8 +117,16 @@ class GpuAotCompilationResultTest : public ::testing::Test {
   // Creates a dummy GpuExecutableProto, the actual values don't matter much.
   // If `embed_hlo_module` is false, the executable is created without an HLO
   // module, so the proto won't contain `hlo_module_with_config`.
+  //
+  // `num_custom_kernels` custom kernel thunks are emitted, all of them running
+  // the same kernel, which is what deduplication is meant to collapse.
+  //
+  // If `custom_kernel_specs` is not empty, it is used instead: one custom
+  // kernel thunk is emitted per spec, in order, and `num_custom_kernels` is
+  // ignored.
   absl::StatusOr<GpuExecutableProto> CreateGpuExecutableProto(
-      bool embed_hlo_module = true) {
+      bool embed_hlo_module = true, int num_custom_kernels = 1,
+      std::vector<stream_executor::KernelLoaderSpec> custom_kernel_specs = {}) {
     Thunk::ThunkInfo thunk_info;
     thunk_info.thunk_id = 123;
 
@@ -127,14 +143,21 @@ class GpuAotCompilationResultTest : public ::testing::Test {
         gpu_topology.num_devices_per_host());
     GpuKernelSpec spec{"custom_kernel_name", LaunchDimensions{},
                        emitters::KernelArguments({}), 23};
-    CustomKernel custom_kernel{spec, stream_executor::KernelLoaderSpec::
-                                         CreateSerializableInProcessSymbolSpec(
-                                             "persistent_kernel_name",
-                                             kCudaSymbol, "test_custom_kernel",
-                                             /*arity=*/42)};
-    thunk_sequence.Emplace<CustomKernelThunk>(
-        thunk_info, custom_kernel, emitters::KernelArguments({}),
-        gpu_topology.num_devices_per_process());
+    if (custom_kernel_specs.empty()) {
+      custom_kernel_specs.assign(
+          num_custom_kernels,
+          stream_executor::KernelLoaderSpec::
+              CreateSerializableInProcessSymbolSpec(
+                  "persistent_kernel_name", kCudaSymbol, "test_custom_kernel",
+                  /*arity=*/42));
+    }
+    for (const stream_executor::KernelLoaderSpec& kernel_loader_spec :
+         custom_kernel_specs) {
+      thunk_sequence.Emplace<CustomKernelThunk>(
+          thunk_info, CustomKernel{spec, kernel_loader_spec},
+          emitters::KernelArguments({}),
+          gpu_topology.num_devices_per_process());
+    }
 
     auto hlo_module = std::make_unique<HloModule>("test_module_with_shape",
                                                   HloModuleConfig());
@@ -283,6 +306,74 @@ TEST_F(GpuAotCompilationResultTest, LoadExecutable) {
       ->mutable_hlo_module()
       ->clear_id();
   EXPECT_THAT(executable_proto, EqualsProto(reference_executable));
+}
+
+// Kernels that are launched from many thunks must not end up with one cubin
+// buffer per thunk after deserialization: the stream executor identifies a
+// loaded module by the address of its cubin buffer, so every thunk with its own
+// copy of the same cubin would load its own module on the device.
+TEST_F(GpuAotCompilationResultTest, LoadedExecutableSharesIdenticalCubins) {
+  const std::vector<uint8_t> cubin_a = {'c', 'u', 'b', 'i', 'n', '_', 'a'};
+  const std::vector<uint8_t> cubin_b = {'c', 'u', 'b', 'i', 'n', '_', 'b', 'b'};
+  constexpr int kNumThunksA = 3;
+  constexpr int kNumThunksB = 2;
+
+  std::vector<stream_executor::KernelLoaderSpec> specs;
+  for (int i = 0; i < kNumThunksA; ++i) {
+    specs.push_back(
+        stream_executor::KernelLoaderSpec::CreateOwningCudaCubinInMemorySpec(
+            cubin_a, "kernel_a", /*arity=*/1));
+  }
+  for (int i = 0; i < kNumThunksB; ++i) {
+    specs.push_back(
+        stream_executor::KernelLoaderSpec::CreateOwningCudaCubinInMemorySpec(
+            cubin_b, "kernel_b", /*arity=*/1));
+  }
+
+  ASSERT_OK_AND_ASSIGN(
+      GpuExecutableProto reference_executable,
+      CreateGpuExecutableProto(/*embed_hlo_module=*/true,
+                               /*num_custom_kernels=*/0, std::move(specs)));
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<GpuAotCompilationResult> result,
+      GpuAotCompilationResult::FromProto(reference_executable));
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Executable> executable,
+      std::move(*result).LoadExecutable(platform_.id(), GetDeviceDescription(),
+                                        DebugOptions()));
+  auto* gpu_executable = dynamic_cast<GpuExecutable*>(executable.get());
+  ASSERT_NE(gpu_executable, nullptr) << "Executable is not a GpuExecutable.";
+
+  // The cubin buffer address of every custom kernel thunk, by kernel name.
+  absl::flat_hash_map<std::string, std::vector<const uint8_t*>> buffers;
+  for (const std::unique_ptr<Thunk>& thunk :
+       gpu_executable->thunk_executor().thunks()) {
+    thunk->Walk([&](const Thunk* nested) {
+      const auto* custom_kernel_thunk =
+          dynamic_cast<const CustomKernelThunk*>(nested);
+      if (custom_kernel_thunk == nullptr) {
+        return;
+      }
+      const stream_executor::KernelLoaderSpec& spec =
+          custom_kernel_thunk->custom_kernel().kernel_loader_spec();
+      ASSERT_TRUE(spec.has_cuda_cubin_in_memory())
+          << "Kernel " << spec.kernel_name() << " lost its cubin payload.";
+      buffers[spec.kernel_name()].push_back(
+          spec.cuda_cubin_in_memory()->cubin_bytes.data());
+    });
+  }
+
+  ASSERT_THAT(buffers, UnorderedElementsAre(Key("kernel_a"), Key("kernel_b")));
+  const std::vector<const uint8_t*>& buffers_a = buffers.at("kernel_a");
+  const std::vector<const uint8_t*>& buffers_b = buffers.at("kernel_b");
+  ASSERT_EQ(buffers_a.size(), kNumThunksA);
+  ASSERT_EQ(buffers_b.size(), kNumThunksB);
+
+  // Thunks running the same kernel share one cubin buffer...
+  EXPECT_THAT(buffers_a, Each(Eq(buffers_a.front())));
+  EXPECT_THAT(buffers_b, Each(Eq(buffers_b.front())));
+  // ...and different cubins are not merged.
+  EXPECT_NE(buffers_a.front(), buffers_b.front());
 }
 
 TEST_F(GpuAotCompilationResultTest, GetCompiledMemoryStats) {

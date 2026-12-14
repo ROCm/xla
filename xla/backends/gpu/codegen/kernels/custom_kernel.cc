@@ -20,6 +20,7 @@ limitations under the License.
 #include <string>
 #include <utility>
 
+#include "absl/base/nullability.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
@@ -28,6 +29,7 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/gpu_kernel_spec.h"
 #include "xla/backends/gpu/codegen/kernels/custom_kernel.pb.h"
 #include "xla/backends/gpu/core/launch_dimensions.h"
+#include "xla/backends/gpu/runtime/kernel_spec_table.h"
 #include "xla/codegen/emitters/kernel_arguments.h"
 #include "xla/service/buffer_assignment.h"
 #include "xla/stream_executor/kernel_spec.h"
@@ -83,11 +85,21 @@ absl::StatusOr<CustomKernelProto> CustomKernel::ToProto() const {
 absl::StatusOr<CustomKernel> CustomKernel::FromProto(
     const CustomKernelProto& proto,
     absl::Span<const BufferAllocation> buffer_allocations,
-    const std::optional<se::KernelLoaderSpec::SymbolResolver>&
-        symbol_resolver) {
+    const std::optional<se::KernelLoaderSpec::SymbolResolver>& symbol_resolver,
+    KernelSpecTable* absl_nullable kernel_spec_table) {
   ABSL_ASSIGN_OR_RETURN(
       se::KernelLoaderSpec kernel_spec,
-      se::KernelLoaderSpec::FromProto(proto.kernel_spec(), symbol_resolver));
+      [&]() -> absl::StatusOr<se::KernelLoaderSpec> {
+        ABSL_ASSIGN_OR_RETURN(se::KernelLoaderSpec raw_spec,
+                              se::KernelLoaderSpec::FromProto(
+                                  proto.kernel_spec(), symbol_resolver));
+        if (kernel_spec_table == nullptr) {
+          return std::move(raw_spec);
+        }
+        ABSL_ASSIGN_OR_RETURN(int32_t index,
+                              kernel_spec_table->Intern(std::move(raw_spec)));
+        return kernel_spec_table->Get(index);
+      }());
   if (proto.has_spec()) {
     ABSL_ASSIGN_OR_RETURN(
         GpuKernelSpec spec,
