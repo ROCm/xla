@@ -41,6 +41,9 @@ inline constexpr int64_t kMaxTopKInputTileNumElements = 16384;
 // tile sizes without requiring construction of concrete tiled HLO instructions.
 // This allows us to prune invalid tiling candidates early, but doesn't replace
 // the full verification in `VerifyTritonConstraints`.
+//
+// `padded_tile_sizes` must match the ordering produced by
+// `TilingSpace::GetCandidateTilings` (excluding `kReplica` dimensions).
 Decision VerifySubsetOfTritonConstraints(
     absl::Span<const int64_t> padded_tile_sizes,
     const TilingSpace& tiling_space, const se::DeviceDescription& device_info);
