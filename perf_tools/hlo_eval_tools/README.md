@@ -60,7 +60,7 @@ optimizer step) and once in an inference/serving configuration (forward only) �
 and store the resulting modules under the model's `training/` and `inference/`
 subdirectories respectively.
 
-> **Training HLO is dumped from a single node with 8 GPUs.** This is intentional
+> **Training HLO is dumped from a single node.** This is intentional
 > and does not limit the tool's validity: the number of *nodes* does not change
 > the per-submodule compute kernels, so the performance numbers this tool
 > verifies hold regardless of how many nodes a real training run uses. For a
@@ -68,6 +68,42 @@ subdirectories respectively.
 > node counts — the only real difference is how the collectives are implemented
 > and mapped onto the network fabric, not the compute modules being benchmarked
 > here.
+
+Every training module in the tree now has a checked-in dumper, under
+[`dumpers/`](dumpers/):
+
+| script | models |
+| --- | --- |
+| `af3_train_dump.py`, `colabfold_train_dump.py` | `science/` |
+| `hf_llm_train_dump.py` | `gpt_j_6b`, `flan_t5_large` |
+| `maxtext_train_dump.sh` | the six MaxText LLMs + three FP8 variants (training) |
+| `maxtext_decode_dump.sh` | the MaxText LLMs' prefill + generate (inference) |
+| `bv_train_dump.py` | the eight big_vision models |
+| `sd_train_dump.py` | `stable_diffusion_1_5`, `sdxl` |
+| `ssm_train_dump.py` | `lgssm_sgd` |
+| `ssm_infer_dump.py` | the four `*_parallel` state-estimation algorithms |
+| `bespoke_train_dump.py` | `imagenette`, `dit`, `efficientnet`, `detr` |
+
+Each was calibrated against that model's committed module by comparing entry
+signature and opcode histogram; the header of each script records the shapes it
+recovered and any non-obvious setting that calibration forced (momentum SGD for
+`resnet50`, bf16 compute for `stable_diffusion_1_5`, a locked image tower for
+`lit`, `sparse_matmul=false` for the MoE LLMs, and so on). They double as worked
+examples:
+
+```bash
+python3 dumpers/af3_train_dump.py       8 /tmp/af3_8        # alphafold3
+python3 dumpers/colabfold_train_dump.py 8 /tmp/colabfold_8  # colabfold
+python3 dumpers/hf_llm_train_dump.py gpt_j_6b 1 /tmp/gptj   # HF Flax LLMs
+dumpers/maxtext_train_dump.sh <maxtext> <python> llama3.1-8b 1 /tmp/llama_1gpu
+```
+
+The Python ones take a device count and an output directory, lower the training
+step under an `fsdp` mesh of that many devices, and report the resulting
+module's partition count and any non-Shardy custom calls. Copy the
+`*.before_optimizations.txt` out of the dump directory — XLA writes thousands
+of other files beside it. Each script's docstring/header records the exact
+package versions it needs; all of them pin `jax` 0.10.2 to match the corpus.
 
 ## Directory layout
 
@@ -85,6 +121,11 @@ hlo_eval_tools/
         1gpu/                 # single-device inference (no sharding)
         2gpu/  4gpu/  8gpu/   # multi-GPU inference (see "Multi-GPU inference")
 ```
+
+`training/` is split by device count exactly like `inference/`: every model is
+dumped at 1, 2, 4 and 8 GPUs under `training/<N>gpu/`. The four
+`state_space_models/` algorithms with no training workload are the only
+exception, and they have no `training/` leaf at all.
 
 The intended set of model directories is:
 
@@ -119,14 +160,14 @@ hlo_eval_tools/
     lit/{training,inference}/
     cappa/{training,inference}/
   science/
-    alphafold3/{training,inference}/
-    colabfold/{training,inference}/
+    alphafold3/{training,inference}/   # both split 1/2/4/8gpu
+    colabfold/{training,inference}/    # both split 1/2/4/8gpu
   state_space_models/
-    hmm_filter_parallel/{inference}/
-    hmm_smoother_parallel/{inference}/
-    lgssm_filter_parallel/{inference}/
+    hmm_filter_parallel/inference/
+    hmm_smoother_parallel/inference/
+    lgssm_filter_parallel/inference/
     lgssm_sgd/{training}/
-    lgssm_smoother_parallel/{inference}/
+    lgssm_smoother_parallel/inference/
 ```
 
 Each leaf directory holds the `*.hlo` (or `*.txt` / proto) modules dumped from
@@ -159,6 +200,16 @@ A workaround is to, instead of JAX custom calls, use XLA native ops. Do note tha
   | `lgssm_filter_parallel` | 2.30x |
   | `lgssm_smoother_parallel` | 3.21x |
 
+> **These slowdowns predate the current modules.** They were measured against
+> the original native-op substitution, which expanded LU by hand. All three
+> models were later re-dumped at 1/2/4/8 GPUs by `dumpers/ssm_train_dump.py`
+> and `dumpers/ssm_infer_dump.py`, which substitute Cholesky for
+> `jnp.linalg.slogdet` / `jnp.linalg.solve` instead. That is still native ops
+> and still custom-call free, but it is a much cheaper substitution: the
+> current `lgssm_filter_parallel` module is 4751 ops against the original's
+> 16929, and `lgssm_smoother_parallel` 5275 against 17453. Re-measure before
+> quoting these ratios.
+
 The Vision-language / multimodal models (plus `vit` and `mlp_mixer`) are drawn
 from Google Research's [`big_vision`](https://github.com/google-research/big_vision)
 codebase, which covers a range of complementary op mixes: `vit` (pure attention +
@@ -175,9 +226,8 @@ module is the fused training step (forward + backward + optimizer); *inference*
 modules are the forward/serving step.
 
 The **Training** and **Inference** columns give the **GPU counts** each workload
-was dumped at (not module counts). Training is dumped once per model at the count
-shown; inference is dumped separately at each listed count under
-`inference/<N>gpu/`.
+was dumped at (not module counts). Both workloads are dumped separately at each
+listed count, under `training/<N>gpu/` and `inference/<N>gpu/`.
 
 Provenance: dumped with a from-source build of ROCm JAX/XLA (`jax 0.10.2` built
 against the `rocm-jaxlib-v0.10.2` XLA branch) on a gfx950 node; the three FP8
@@ -185,65 +235,158 @@ variants were dumped later, with the released `jax` 0.10.2 wheels (see
 [FP8 training modules](#fp8-training-modules)). Scope is
 compilation-only — synthetic inputs and randomly-initialized weights are enough to
 emit the `before_optimizations` HLO, so no trained checkpoints or datasets are
-needed. The training of the six MaxText LLMs and of the three FP8 variants is
-dumped on 8 GPUs (FSDP, `num_partitions=8`); all other training is single-GPU.
+needed. All training is dumped at 1, 2, 4 and 8 GPUs with FSDP sharding.
+
+The 1-GPU LLM training modules were added later than the 8-GPU ones, from the
+same MaxText `87331f618a`, lowered on the CPU backend with
+`--xla_force_host_platform_device_count=1` (plus
+`skip_jax_distributed_system=true`, since MaxText's `hardware=cpu` path
+otherwise expects XPK's `JOB_INDEX` / `PROCESSES_IN_JOB`). Each one was checked
+against its 8-GPU sibling and has an **identical opcode histogram** — at
+`before_optimizations` the collectives have not been inserted yet, so the pair
+differs only in the Shardy mesh (`"fsdp"=8` vs `"fsdp"=1`) and the per-operand
+shardings (`devices=[...]` giving way to `{replicated}`). The MoE models need
+`sparse_matmul=false`: MaxText's default MoE path is a Pallas megablox kernel
+that lowers only in interpret mode on CPU, and the committed 8-GPU modules do
+not use it either — they carry no Pallas custom call and no `ragged-dot`, only
+plain `dot`.
 The MaxText training modules of `llama3_8b`, `qwen3_14b` and `mixtral_8x7b` are
 reproduced byte for byte by MaxText `87331f618a` (see
 [FP8 training modules](#fp8-training-modules)). Multi-GPU inference uses
 tensor-parallel for the MaxText LLMs and FSDP for everything else (see
 [Multi-GPU inference](#multi-gpu-inference)).
 
+`alphafold3` and `colabfold` training is the one part of the corpus not dumped
+from a published training pipeline — neither model has one. Their training step
+is `jax.grad` over the same public `apply_fn` the inference modules come from,
+plus an optax Adam update, so the backward pass and the optimizer update are
+real and only the loss is a surrogate. The dumpers are checked in under
+[`dumpers/`](dumpers/) (the scripts behind every other model's modules were
+not). Both were lowered with `jax` 0.10.2 — the corpus version, and the version
+AlphaFold3 v3.0.5 itself pins — on the **CPU** backend with
+`--xla_force_host_platform_device_count=N`, because the released ROCm plugin
+needs a ROCm 7 userspace that the dumping host did not have. Pre-optimization
+HLO is backend-independent apart from `entry_computation_layout`, and lowering
+on CPU additionally forces AlphaFold3's `tokamax` attention and gated-linear-unit
+kernels onto their XLA fallbacks, which is what the checked-in inference modules
+use: no module in `science/` carries a non-Shardy custom call.
+
 | Model | Training (GPUs) | Inference (GPUs) | Source / notes |
 | --- | :---: | :---: | --- |
-| `llama3_8b` | 8 | 1 / 2 / 4 / 8 | MaxText; tensor-parallel; prefill + generate |
-| `deepseek2_16b` | 8 | 1 / 2 / 4 / 8 | MaxText MLA; decode needs `mla_naive_kvcache=False` |
-| `gemma3_4b` | 8 | 1 / 2 / 4 | MaxText; no 8-GPU (only 4 KV heads to shard) |
-| `gp3_oss_20b` | 8 | 1 / 2 / 4 / 8 | MaxText (gpt-oss-20b) |
-| `mixtral_8x7b` | 8 | 1 / 2 / 4 / 8 | MaxText; 1-GPU leaf has 2 prefill buckets + generate |
-| `qwen3_14b` | 8 | 1 / 2 / 4 / 8 | MaxText |
-| `llama3_8b_fp8` | 8 | — | MaxText `quantization=fp8`; see [FP8 training modules](#fp8-training-modules) |
-| `mixtral_8x7b_fp8` | 8 | — | MaxText `quantization=fp8` |
-| `qwen3_14b_fp8` | 8 | — | MaxText `quantization=fp8` |
-| `gpt_j_6b` | 1 | 1 / 2 / 4 / 8 | HF `FlaxGPTJForCausalLM`; multi-GPU = FSDP |
-| `flan_t5_large` | 1 | 1 / 2 / 4 / 8 | HF `FlaxT5ForConditionalGeneration`; multi-GPU = FSDP |
-| `resnet50` | 1 | 1 / 2 / 4 / 8 | big_vision BiT ResNetV2-50 |
-| `imagenette` | 1 | 1 / 2 / 4 / 8 | flax ResNet-18 (10-class); added beyond the canonical set |
-| `efficientnet` | 1 | 1 / 2 / 4 / 8 | EfficientNet-B0 (flax implementation) |
-| `vit` | 1 | 1 / 2 / 4 / 8 | big_vision ViT-B/16 |
-| `mlp_mixer` | 1 | 1 / 2 / 4 / 8 | big_vision Mixer-B/16 |
-| `clip` | 1 | 1 / 2 / 4 / 8 | big_vision `two_towers` (softmax contrastive) |
-| `detr` | 1 | 1 / 2 / 4 / 8 | DETR (flax impl); Hungarian matching runs host-side |
-| `stable_diffusion_1_5` | 1 | 1 / 2 / 4 / 8 | diffusers Flax SD v1.x UNet + pipeline |
-| `sdxl` | 1 | 1 / 2 / 4 / 8 | diffusers Flax SDXL UNet |
-| `dit` | 1 | 1 / 2 / 4 / 8 | DiT-B/2 (flax implementation) |
-| `paligemma` | 1 | 1 / 2 / 4 / 8 | big_vision PaliGemma (ViT + Gemma-2B) |
-| `siglip` | 1 | 1 / 2 / 4 / 8 | big_vision `two_towers` (sigmoid loss) |
-| `lit` | 1 | 1 / 2 / 4 / 8 | big_vision `two_towers` (image tower locked) |
-| `cappa` | 1 | 1 / 2 / 4 / 8 | big_vision CapPa (ViT encoder + AR decoder) |
-| `alphafold3` | — | 1 / 2 / 4 / 8 | inference-only (no public training path) |
-| `colabfold` | — | 1 / 2 / 4 / 8 | inference-only; AlphaFold2 single-sequence |
-| `hmm_filter_parallel` | — | 1 | dynamax; associative-scan HMM forward filter |
-| `hmm_smoother_parallel` | — | 1 | dynamax; associative-scan HMM smoother |
-| `lgssm_filter_parallel` | — | 1 | dynamax; associative-scan Kalman filter |
-| `lgssm_smoother_parallel` | — | 1 | dynamax; associative-scan RTS smoother |
-| `lgssm_sgd` | 1 | — | dynamax; one SGD step on the LGSSM marginal log-likelihood |
+| `llama3_8b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText; tensor-parallel; prefill + generate |
+| `deepseek2_16b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText MLA; decode needs `mla_naive_kvcache=False` |
+| `gemma3_4b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8† | MaxText. **† the 8-GPU inference modules are a modified gemma3-4b** (`base_num_kv_heads=8`, i.e. MHA) — stock gemma3-4b has 4 KV heads, which 8-way tensor-parallel cannot shard. Not comparable with its own 1/2/4-GPU modules. |
+| `gp3_oss_20b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText (gpt-oss-20b); 1-GPU training too large to replay on one GPU |
+| `mixtral_8x7b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText; 1-GPU inference leaf has 2 prefill buckets + generate; 1-GPU training too large to replay on one GPU |
+| `qwen3_14b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText |
+| `llama3_8b_fp8` | 1 / 2 / 4 / 8 | — | MaxText `quantization=fp8`; see [FP8 training modules](#fp8-training-modules) |
+| `mixtral_8x7b_fp8` | 1 / 2 / 4 / 8 | — | MaxText `quantization=fp8`; 1-GPU too large to replay on one GPU |
+| `qwen3_14b_fp8` | 1 / 2 / 4 / 8 | — | MaxText `quantization=fp8` |
+| `gpt_j_6b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | HF `FlaxGPTJForCausalLM`; multi-GPU = FSDP |
+| `flan_t5_large` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | HF `FlaxT5ForConditionalGeneration`; multi-GPU = FSDP |
+| `resnet50` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision BiT ResNetV2-50 |
+| `imagenette` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | flax ResNet-18 (10-class); added beyond the canonical set |
+| `efficientnet` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | EfficientNet-B0 (flax implementation) |
+| `vit` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision ViT-B/16 |
+| `mlp_mixer` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision Mixer-B/16 |
+| `clip` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision `two_towers` (softmax contrastive) |
+| `detr` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | DETR (flax impl); Hungarian matching runs host-side |
+| `stable_diffusion_1_5` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | diffusers Flax SD v1.x UNet + pipeline |
+| `sdxl` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | diffusers Flax SDXL UNet |
+| `dit` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | DiT-B/2 (flax implementation) |
+| `paligemma` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision PaliGemma (ViT + Gemma-2B) |
+| `siglip` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision `two_towers` (sigmoid loss) |
+| `lit` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision `two_towers` (image tower locked) |
+| `cappa` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | big_vision CapPa (ViT encoder + AR decoder) |
+| `alphafold3` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | training is a surrogate-loss step (no public training path); 150 tokens, 16384 MSA rows, 4 templates |
+| `colabfold` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | AlphaFold2 single-sequence; training is a surrogate-loss step (no public training path); 50 residues |
+| `hmm_filter_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan HMM forward filter |
+| `hmm_smoother_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan HMM smoother |
+| `lgssm_filter_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan Kalman filter |
+| `lgssm_smoother_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan RTS smoother |
+| `lgssm_sgd` | 1 / 2 / 4 / 8 | — | dynamax; one SGD step on the LGSSM marginal log-likelihood |
 
-`—` in Training means the model has no public training path (dumped
-inference-only); in Inference, that the FP8 variants are training-only. or the 5 `state_space_models/` rows, `—` instead means this
+`—` in Inference means the FP8 variants are training-only. For the 5
+`state_space_models/` rows, `—` instead means this
 dynamax *algorithm* has no corresponding workload at all - each directory there
 is a single algorithm, not a model with both a training and an inference form. In total
-the tree holds 145 HLO modules across 29 models and the FP8 variants of three of
-them: 25 training + 119 inference (summed over the 1/2/4/8-GPU inference
-leaves). Each LLM inference leaf holds its `prefill` + `generate` modules
+the tree holds 247 HLO modules across 29 models and the FP8 variants of three of
+them: 112 training + 135 inference (each summed over its per-device-count leaves).
+Each LLM inference leaf holds its `prefill` + `generate` modules
 (mixtral's 1-GPU leaf: 2 prefill buckets + generate); every other inference leaf
 holds one forward module.
 
-Known gaps: `alphafold3` / `colabfold` have no public training path (scoped
-inference-only).
-`efficientnet`, `dit`, and `detr` have no canonical JAX/Flax reference in the
-source stack, so they use compact, architecturally-faithful flax implementations
-(representative op mixes for benchmarking, not weight-identical to reference
-checkpoints).
+Known gaps and caveats:
+
+- `alphafold3` / `colabfold` have no public training path, so their training
+  modules use a surrogate loss (see above).
+- `imagenette`, `dit`, `efficientnet` and `detr` have no canonical JAX/Flax
+  reference in the source stack. Their original implementations were never
+  checked in, so `dumpers/bespoke_train_dump.py` reconstructs each from its
+  committed module's parameter shapes: ResNet-18, DiT-B/2, EfficientNet-B0, and
+  a 5-conv backbone + 6+6 transformer with 100 queries. All four match the
+  committed module on parameter count; `imagenette` and `dit` also match its
+  opcode histogram exactly, `efficientnet` to 0.2% and `detr` to 0.5%.
+- `gp3_oss_20b` and `mixtral_8x7b` (and its FP8 variant) have 1-GPU training
+  modules that are too large to replay on a single GPU. They are dumped for
+  completeness.
+- The 2/4/8-GPU training modules were added after the 1-GPU ones and are
+  lowered on the CPU backend; they are structurally exact but not byte-identical
+  to a GPU lowering. `lgssm_sgd` is lowered through JAX's platform-agnostic path
+  so its Cholesky and triangular solves stay native HLO ops: the CPU and ROCm
+  paths emit `lapack_spotrf_ffi` / `hipsolver_potrf_ffi` custom calls, which
+  neither convert to StableHLO nor replay.
+- `flan_t5_large`, `lgssm_sgd` and the two `lgssm_*_parallel` algorithms have
+  their 1-GPU module regenerated from the same dumper as their 2/4/8 siblings,
+  so all four device counts of each are directly comparable. For the two
+  `lgssm_*_parallel` ones this replaced a markedly heavier module -- see the
+  note under the native-op table above.
+- **`gemma3_4b`'s 8-GPU inference modules describe a different network from its
+  1/2/4-GPU ones.** Stock gemma3-4b is GQA with 8 query heads over
+  `base_num_kv_heads: 4`, and inference for the MaxText LLMs is tensor-parallel,
+  so 8 devices cannot shard 4 KV heads. The 8-GPU modules were therefore dumped
+  with `override_model_config=True base_num_kv_heads=8`, making the model full
+  MHA: the KV projections go from `f32[2560,5,4,256]` to `f32[2560,5,8,256]`
+  and the cache from `bf16[5,1984,4,1,256]` to `bf16[5,1984,8,1,256]`, roughly
+  doubling the KV parameters and cache traffic. Op counts drop slightly
+  (prefill 3841 vs 3854, generate 4786 vs 4819) because MHA needs none of GQA's
+  head-broadcast ops. **Do not read this model's inference timings as a 1->8
+  scaling series**; the 8-GPU point is a different architecture.
+- The three FP8 variants are **training-only by choice, not because fp8
+  inference is impossible**. `maxtext.inference.decode` — the entry point every
+  committed BF16 inference module came from — refuses it outright:
+
+  ```python
+  assert config.quantization != "fp8",       "fp8 on NVIDIA GPUs is not supported in decode.py yet"
+  assert config.quantization != "nanoo_fp8", "NANOO fp8 on AMD MI300/MI325 GPUs is not supported in decode.py yet"
+  ```
+
+  That guard is `decode.py`'s alone: of MaxText's five inference entry points
+  only it has the assert. Running `maxtext.inference.decode_multi` (same
+  `maxengine.MaxEngine`, no guard) with `quantization=fp8` produces genuinely
+  quantized modules — 7 distinct `Fp8DirectDotGeneralOp`s and 14 `f8e4m3fn`
+  values in prefill, against 7 and 28 in the fp8 training module and zero of
+  either in the BF16 inference module. The absent `f8e5m2` is correct: that is
+  the gradient dtype, and inference has no backward pass.
+
+  What stops it being checked in is shape, not capability: `decode_multi`
+  hardcodes `_NUM_STREAMS = 5` and asserts streams <= batch, forcing
+  `per_device_batch_size=5` where every other inference module is batch 1, so
+  the fp8 modules would not be diffable against their BF16 siblings. Getting
+  batch-1 fp8 inference means patching out `decode.py`'s one-line assert.
+  Revisit if a later MaxText lifts it.
+
+  Note when measuring: at `before_optimizations` an fp8 module has **no dots
+  with fp8 operands** — Flax emits quantize/dequantize converts around a
+  bf16 dot, and XLA fuses them into an fp8 dot later. The "dots with FP8
+  operands" counts in [FP8 training modules](#fp8-training-modules) are
+  post-optimization figures; counting them in the checked-in HLO gives zero
+  for every model, fp8 or not.
+- `lgssm_sgd` is the parameter-estimation entry whose inference counterparts
+  are the four `*_parallel` algorithms, so it has no inference leaf.
+- Multi-GPU sharding for the `state_space_models/` algorithms is over the
+  **time** axis (4096 steps), the only axis large enough to split; their small
+  model parameters stay replicated.
 
 ## FP8 training modules
 
@@ -339,6 +482,9 @@ inserted by XLA at replay time inside `multihost_hlo_runner` — which is why
 replaying them requires `--num_partitions=N --use_spmd_partitioning
 --use_shardy_partitioner` (see [Usage](#usage)); the checked-in module holds the
 shardings and `num_partitions=N` that drive that partitioning.
+
+`alphafold3` and `colabfold` training is dumped the same way, under
+`<model>/training/{1gpu,2gpu,4gpu,8gpu}/`, and replays under the same flags.
 
 Sharding strategy by model family:
 
@@ -472,6 +618,46 @@ Behavior is tunable with environment variables:
 | `INPUT_FORMAT` | `hlo` | `hlo` profiles the `*.txt`/`*.hlo` modules; `stablehlo` profiles the `*.mlirbc` artifacts written by `convert_hlo_to_stablehlo.py` (see below). |
 | `XLA_TRANSLATE`, `STABLEHLO_TRANSLATE` | next to the runner in the same `bazel-bin` | Tools used to lower `*.mlirbc` to HLO when the runner lacks `--input_format=stablehlo`. Build them at the runner's revision. |
 
+### Whole-corpus passes by device count
+
+Wrappers that walk every model at one device count and summarise the result,
+rather than being pointed at a single leaf.
+
+| Script | Leaves |
+| --- | --- |
+| `run_inference.sh <gpus> <runner> <out> [repeats]` | `*/*/inference/<gpus>gpu` |
+| `run_training.sh <gpus> <runner> <out> [repeats]` | `*/*/training/<gpus>gpu` (at `<gpus>=1`, any flat `*/*/training` too) |
+| `run_perf.sh <gpus> <runner> <results-dir> [repeats]` | both of the above, plus a tar and a TSV summary |
+
+All three take the device count as their first argument — `1`, `2`, `4` or
+`8` — so one pass per count:
+
+```bash
+./run_perf.sh 1 …/hlo_runner_main results-1gpu
+./run_perf.sh 2 …/hlo_runner_main results-2gpu
+./run_perf.sh 4 …/hlo_runner_main results-4gpu
+./run_perf.sh 8 …/hlo_runner_main results-8gpu
+```
+
+The nightly runs all four counts, once each, through `run_perf_under.sh` — a
+`bazel run --run_under` shim that reorders Bazel's arguments and reads
+`HLO_EVAL_GPUS` / `HLO_EVAL_OUT` / `HLO_EVAL_REPEATS` from the environment. It
+measures on BuildBarn's `linux_x64_multigpu_8` pool, including the 1-GPU
+leaves: a benchmark only compares with the runs before it when the same kind
+of worker measured it, and the 8-GPU leaves need eight devices on one worker
+regardless.
+
+All of them delegate to `run_hlo_eval.sh`, which reads the partition count out
+of each module and supplies `--num_partitions=N --use_spmd_partitioning
+--use_shardy_partitioner` and `HIP_VISIBLE_DEVICES=0..N-1` itself; the wrappers
+only choose the leaves. They honour the same `RESUME=1` default, so a partial
+pass can be re-run, and they order leaves smallest-HLO-first so SDXL and SD1.5
+land last.
+
+`run_training.sh` skips any leaf whose modules do not actually carry
+`num_partitions=<gpus>` rather than running it at the wrong device count, and
+both warn up front if fewer GPUs are visible than asked for.
+
 ### On ROCm RBE: `rbe_hlo_eval.sh`
 
 `rbe_hlo_eval.sh` runs `run_hlo_eval.sh` on the ROCm RBE GPU pools (Buildbarn,
@@ -585,11 +771,14 @@ bazel build -c opt //xla/hlo/translate:xla-translate //xla/mlir_hlo:mlir-hlo-opt
 python3 convert_hlo_to_stablehlo.py hlo_eval_tools \
   --xla-translate "$XLA/bazel-bin/xla/hlo/translate/xla-translate" \
   --mlir-hlo-opt "$XLA/bazel-bin/xla/mlir_hlo/mlir-hlo-opt" \
-  --stablehlo-translate "$XLA/bazel-bin/external/stablehlo/stablehlo-translate"
+  --stablehlo-translate "$XLA/bazel-bin/external/+third_party_ext+stablehlo/stablehlo-translate"
 ```
 
 (Under bzlmod the last tool lives in
-`bazel-bin/external/+third_party_ext+stablehlo/`.)
+`bazel-bin/external/+third_party_ext+stablehlo/`. Building these on RBE through
+`dev_tools/run_test.sh` needs `--remote_download_toplevel`: the script passes
+`--remote_download_minimal`, which leaves the linked binaries on the remote and
+only `_objs/` locally.)
 
 For every `<stem>.txt` / `<stem>.hlo` module it writes, next to it:
 
@@ -955,33 +1144,23 @@ verdict detail` — so the measurement behind every verdict stays auditable.
 
 ## Collected results
 
-Profiling results for a given build are checked in under each model's
-`results/` folder, one CSV per workload
-(`<category>/<model>/results/{inference_1gpu,…,inference_8gpu,training}.csv`).
-Every CSV starts with a provenance header recording the build it came from.
+Profiling results are **not checked in**. Produce them with `run_hlo_eval.sh`
+(or `rbe_hlo_eval.sh` on RBE), which writes one CSV per model+workload leaf
+named after its path, e.g.
+`large_language_models_llama3_8b_inference_8gpu.csv`, with a provenance header
+recording the build.
 
-The currently checked-in results were produced on:
+Two findings from the previous checked-in run are worth carrying forward:
 
-- **XLA build:** `rocm-jaxlib-v0.10.2` — [ROCm/xla @ `7b5ecf1c`](https://github.com/ROCm/xla/commit/7b5ecf1c9282fdf1039211e0d45216980058beda)
-- **GPU:** MI350
-- **Docker image:** `ghcr.io/rocm/jax-ubu22.rocm7.2.4`
-- **Runner flags:** `--hlo_argument_mode=uninitialized --num_repeats=2`, HIP command buffers disabled
-
-105 of the 117 leaves of that run are present; the 12 missing are the failures
-below.
-
-Those runs passed `--num_partitions=N --use_shardy_partitioner` without
-`--use_spmd_partitioning`, so the multi-GPU results (`inference_2gpu.csv`,
-`inference_4gpu.csv`, `inference_8gpu.csv`) are of unpartitioned runs, in which each
-device ran the whole module (see [Usage](#usage)), and need to be measured again.
-On this build, `llama3_8b` 8-GPU inference (prefill / generate) measures
-28.96 / 34.85 ms unpartitioned, against the checked-in 25.77 / 31.87 ms, and
-16.05 / 13.77 ms partitioned.
-
-The `training.csv` files of the MaxText LLMs and of the FP8 variants were
-measured on the same build, partitioned (`--num_partitions=8
---use_spmd_partitioning --use_shardy_partitioner`, `--num_repeats=5`), on MI350X
-on 2026-12-02; time per step:
+- **Pass `--use_spmd_partitioning`.** That run passed `--num_partitions=N
+  --use_shardy_partitioner` without it, so its multi-GPU numbers were
+  unpartitioned — every device ran the whole module. On `llama3_8b` 8-GPU
+  inference that was 28.96 / 34.85 ms (prefill / generate) unpartitioned
+  against 16.05 / 13.77 ms partitioned. `run_hlo_eval.sh` passes all three
+  flags; see [Usage](#usage).
+- **Training-step time per model**, measured partitioned on MI350X
+  (`--num_partitions=8 --use_spmd_partitioning --use_shardy_partitioner`,
+  `--num_repeats=5`), ROCm 7.2.4 / `rocm-jaxlib-v0.10.2`:
 
 | Model | BF16 | FP8 |
 | --- | ---: | ---: |
@@ -992,8 +1171,8 @@ on 2026-12-02; time per step:
 | `gemma3_4b` | 1076 ms | |
 | `gp3_oss_20b` | 5811 ms | |
 
-The BF16 `mixtral_8x7b` time comes from a run with `NCCL_DEBUG=INFO` set; all the
-other times, the FP8 `mixtral_8x7b` one included, were measured without it.
+Those numbers predate the 1/2/4/8 re-dump of the whole corpus, so treat them as
+historical reference rather than a baseline for the current modules.
 
 ## Known build limitations (ROCm 7.2.4 / rocm-jaxlib-v0.10.2)
 
