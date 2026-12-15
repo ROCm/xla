@@ -141,8 +141,14 @@
 // CHECK: rocdl.sched.barrier
 // CHECK: }
 
-// The last step has no step after it to load for.
-// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_REGS_EVEN]], %[[B_REGS_EVEN]], %[[C_REGS]])
+// The last step has no step after it to load for. It completes the
+// accumulator, and runs its matrix instructions in an order that completes it
+// bit by bit, so that the stores of the tile of C can start meanwhile: the two
+// places along N that a thread stores together, each twice along K, and then
+// the same at the other place along M. The layout maps the position in that
+// order to the place, counted M first, then N, then K.
+// CHECK: %[[LAST_ORDER:.*]] = fly.static : !fly.layout<(2,2,1,2):(2,4,4,1)>
+// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_REGS_EVEN]], %[[B_REGS_EVEN]], %[[C_REGS]]) traversalLayout = %[[LAST_ORDER]]
 // CHECK-NOT: fly.gemm
 
 // The accumulator goes to the tile of C.
@@ -158,6 +164,9 @@
 // CHECK: %[[C_FROM:.*]] = fly.tiled_copy.retile(%[[COPY_C]], %[[C_REGS]])
 // CHECK: %[[C_TO:.*]] = fly.tiled_copy.partition_dst(%[[COPY_C]], %[[C_TILE]], %[[THREAD]])
 // CHECK: fly.copy(%[[STORE_ATOM]], %[[C_FROM]], %[[C_TO]])
+// Where the stores go among the last matrix instructions is left to the
+// compiler: the kernel has no epilogue.
+// CHECK-NOT: rocdl.sched.group.barrier
 // CHECK: gpu.return
 
 // After `xla-simplify-affine`, where a tile starts is plain arithmetic on the

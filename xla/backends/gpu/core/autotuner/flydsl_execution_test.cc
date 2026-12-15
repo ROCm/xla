@@ -553,27 +553,28 @@ TEST_F(FlyDslExecutionTest, LeavesWhatItCannotCompileToTheOtherBackends) {
   };
   const Case cases[] = {
       {"an output that is smaller than the smallest tile", Matmul(16, 40, 100)},
-      {"an operand that is computed first", R"(
-HloModule negated_operand
+      // An operation that is not plain arithmetic. The kernel would have to
+      // be linked with its function.
+      {"an operand that goes through a function first", R"(
+HloModule floor_of_operand
 
 ENTRY main {
   lhs = f32[128,40] parameter(0)
   rhs = f32[40,192] parameter(1)
-  negated = f32[128,40] negate(lhs)
-  ROOT product = f32[128,192] dot(negated, rhs),
+  floor = f32[128,40] floor(lhs)
+  ROOT product = f32[128,192] dot(floor, rhs),
     lhs_contracting_dims={1}, rhs_contracting_dims={0}
 })"},
-      {"a result that is used before it leaves the fusion", R"(
-HloModule relu_of_product
+      {"a result that goes through a function before it leaves the fusion",
+       R"(
+HloModule floor_of_product
 
 ENTRY main {
   lhs = f32[128,40] parameter(0)
   rhs = f32[40,192] parameter(1)
-  zero = f32[] constant(0)
-  zeros = f32[128,192] broadcast(zero), dimensions={}
   product = f32[128,192] dot(lhs, rhs),
     lhs_contracting_dims={1}, rhs_contracting_dims={0}
-  ROOT relu = f32[128,192] maximum(product, zeros)
+  ROOT floor = f32[128,192] floor(product)
 })"},
       {"a batch of products", R"(
 HloModule batch
@@ -628,10 +629,97 @@ ENTRY main {
   EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
 }
 
+// What XLA fuses into a product and the kernel computes with it: operations
+// on every element of the result, with constants. The fusion stays one
+// kernel.
+TEST_F(FlyDslExecutionTest, CompilesOperationsOnTheResultIntoTheKernel) {
+  constexpr absl::string_view kHlo = R"(
+HloModule relu_of_scaled_product
+
+ENTRY main {
+  lhs = f32[128,40] parameter(0)
+  rhs = f32[40,192] parameter(1)
+  product = f32[128,192] dot(lhs, rhs),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  three = f32[] constant(3)
+  threes = f32[128,192] broadcast(three), dimensions={}
+  scaled = f32[128,192] multiply(product, threes)
+  zero = f32[] constant(0)
+  zeros = f32[128,192] broadcast(zero), dimensions={}
+  ROOT relu = f32[128,192] maximum(scaled, zeros)
+})";
+  HloModuleConfig config = ConfigWithFlyDsl();
+  EnableOnly(config, {autotuner::Backend::FLYDSL});
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       GetOptimizedModule(kHlo, config));
+  ASSERT_OK_AND_ASSIGN(std::vector<FusionBackendConfig> fusions,
+                       FusionConfigs(*module));
+  ASSERT_THAT(fusions, SizeIs(1)) << module->ToString();
+  EXPECT_EQ(fusions[0].kind(), kFlyDslKind) << module->ToString();
+  EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
+}
+
+// The same for operations on an operand of the product, with constants: XLA
+// fuses them into the product, and the kernel runs them on the tiles that it
+// loads.
+TEST_F(FlyDslExecutionTest, CompilesOperationsOnAnOperandIntoTheKernel) {
+  constexpr absl::string_view kHlo = R"(
+HloModule product_of_scaled_operand
+
+ENTRY main {
+  lhs = f32[128,40] parameter(0)
+  rhs = f32[40,192] parameter(1)
+  three = f32[] constant(3)
+  threes = f32[128,40] broadcast(three), dimensions={}
+  scaled = f32[128,40] multiply(lhs, threes)
+  negated = f32[128,40] negate(scaled)
+  ROOT product = f32[128,192] dot(negated, rhs),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+})";
+  HloModuleConfig config = ConfigWithFlyDsl();
+  EnableOnly(config, {autotuner::Backend::FLYDSL});
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       GetOptimizedModule(kHlo, config));
+  ASSERT_OK_AND_ASSIGN(std::vector<FusionBackendConfig> fusions,
+                       FusionConfigs(*module));
+  ASSERT_THAT(fusions, SizeIs(1)) << module->ToString();
+  EXPECT_EQ(fusions[0].kind(), kFlyDslKind) << module->ToString();
+  EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
+}
+
+// A dense layer, max(x * w + b, 0): XLA fuses the bias, which has one value
+// for every column of the product, and the ReLU into the product, and the
+// kernel computes all of it.
+TEST_F(FlyDslExecutionTest, CompilesADenseLayerIntoOneKernel) {
+  constexpr absl::string_view kHlo = R"(
+HloModule dense_layer
+
+ENTRY main {
+  x = f32[128,40] parameter(0)
+  w = f32[40,192] parameter(1)
+  b = f32[192] parameter(2)
+  product = f32[128,192] dot(x, w),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  bias = f32[128,192] broadcast(b), dimensions={1}
+  sum = f32[128,192] add(product, bias)
+  zero = f32[] constant(0)
+  zeros = f32[128,192] broadcast(zero), dimensions={}
+  ROOT relu = f32[128,192] maximum(sum, zeros)
+})";
+  HloModuleConfig config = ConfigWithFlyDsl();
+  EnableOnly(config, {autotuner::Backend::FLYDSL});
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       GetOptimizedModule(kHlo, config));
+  ASSERT_OK_AND_ASSIGN(std::vector<FusionBackendConfig> fusions,
+                       FusionConfigs(*module));
+  ASSERT_THAT(fusions, SizeIs(1)) << module->ToString();
+  EXPECT_EQ(fusions[0].kind(), kFlyDslKind) << module->ToString();
+  EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
+}
+
 // Two layers of a network: a product, a ReLU, and a product of its result.
-// XLA puts the ReLU into the fusion of the first product, which FlyDSL then
-// cannot compile, and Triton gets it. The second product is plain. So one
-// program runs a Triton kernel and, on its result, a FlyDSL kernel.
+// XLA puts the ReLU into the fusion of the first product, and FlyDSL compiles
+// both fusions: the second kernel multiplies what the first one stored.
 TEST_F(FlyDslExecutionTest, CompilesTheDotsOfTwoLayers) {
   constexpr absl::string_view kHlo = R"(
 HloModule two_layers
@@ -657,8 +745,7 @@ ENTRY main {
   ASSERT_OK_AND_ASSIGN(std::vector<FusionBackendConfig> fusions,
                        FusionConfigs(*module));
   ASSERT_THAT(fusions, SizeIs(2)) << module->ToString();
-  EXPECT_EQ(fusions[0].kind(), "__triton_nested_gemm_fusion")
-      << module->ToString();
+  EXPECT_EQ(fusions[0].kind(), kFlyDslKind) << module->ToString();
   EXPECT_EQ(fusions[1].kind(), kFlyDslKind) << module->ToString();
   EXPECT_TRUE(RunAndCompareWithInterpreter(std::move(module)));
 }

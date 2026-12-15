@@ -433,17 +433,62 @@ ENTRY main {
   EXPECT_THAT(tilings, UnorderedElementsAreArray(reference_tilings));
 }
 
-// Only the product of two matrices that are operands of the fusion is offered,
-// although the sizes of these products would tile.
-TEST_F(FlyDslBackendTest, OffersNothingForMoreThanAPlainMatrixProduct) {
-  // The result of the dot is negated.
+// A fusion that computes its result from the product element by element, with
+// constants, gets the kernels of the product: the operations change nothing
+// about how the kernel multiplies.
+TEST_F(FlyDslBackendTest, OffersTheKernelsOfTheProductForOperationsOnIt) {
+  ASSERT_OK_AND_ASSIGN(const std::vector<FlyDslGemmConfig> of_the_product,
+                       GetKernels(ReferenceGemmFusion()));
+  ASSERT_THAT(of_the_product, Not(IsEmpty()));
+  std::vector<std::string> expected;
+  for (const FlyDslGemmConfig& kernel : of_the_product) {
+    expected.push_back(kernel.ShortDebugString());
+  }
+
+  // max(0, 3 * -dot), where dot is the product of 2 * A and B.
+  ASSERT_OK_AND_ASSIGN(const std::vector<FlyDslGemmConfig> kernels,
+                       GetKernels(R"(
+gemm {
+  p0 = f32[128,40] parameter(0)
+  p1 = f32[40,192] parameter(1)
+  two = f32[] constant(2)
+  twos = f32[128,40] broadcast(two), dimensions={}
+  doubled = f32[128,40] multiply(p0, twos)
+  dot = f32[128,192] dot(doubled, p1),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  negated = f32[128,192] negate(dot)
+  three = f32[] constant(3)
+  threes = f32[128,192] broadcast(three), dimensions={}
+  scaled = f32[128,192] multiply(negated, threes)
+  zero = f32[] constant(0)
+  zeros = f32[128,192] broadcast(zero), dimensions={}
+  ROOT relu = f32[128,192] maximum(scaled, zeros)
+}
+
+ENTRY main {
+  p0 = f32[128,40] parameter(0)
+  p1 = f32[40,192] parameter(1)
+  ROOT fusion = f32[128,192] fusion(p0, p1), kind=kCustom, calls=gemm,
+    backend_config={"fusion_backend_config":{"kind":"__triton_gemm"}}
+})"));
+  std::vector<std::string> offered;
+  for (const FlyDslGemmConfig& kernel : kernels) {
+    offered.push_back(kernel.ShortDebugString());
+  }
+  EXPECT_THAT(offered, ElementsAreArray(expected));
+}
+
+// What the lowering does not take is not offered, although the sizes of
+// these products would tile.
+TEST_F(FlyDslBackendTest, OffersNothingForWhatTheLoweringDoesNotTake) {
+  // An operation on the result that is not plain arithmetic.
   EXPECT_THAT(GetTilings(R"(
 gemm {
   p0 = f32[128,40] parameter(0)
   p1 = f32[40,192] parameter(1)
   dot = f32[128,192] dot(p0, p1),
     lhs_contracting_dims={1}, rhs_contracting_dims={0}
-  ROOT negated = f32[128,192] negate(dot)
+  ROOT exp = f32[128,192] exponential(dot)
 }
 
 ENTRY main {
@@ -454,13 +499,31 @@ ENTRY main {
 })"),
               IsOkAndHolds(IsEmpty()));
 
-  // An operand of the dot is computed in the fusion.
+  // A result of another shape than the product.
   EXPECT_THAT(GetTilings(R"(
 gemm {
   p0 = f32[128,40] parameter(0)
   p1 = f32[40,192] parameter(1)
-  negated = f32[128,40] negate(p0)
-  ROOT dot = f32[128,192] dot(negated, p1),
+  dot = f32[128,192] dot(p0, p1),
+    lhs_contracting_dims={1}, rhs_contracting_dims={0}
+  ROOT transposed = f32[192,128] transpose(dot), dimensions={1,0}
+}
+
+ENTRY main {
+  p0 = f32[128,40] parameter(0)
+  p1 = f32[40,192] parameter(1)
+  ROOT fusion = f32[192,128] fusion(p0, p1), kind=kCustom, calls=gemm,
+    backend_config={"fusion_backend_config":{"kind":"__triton_gemm"}}
+})"),
+              IsOkAndHolds(IsEmpty()));
+
+  // An operation on an operand of the dot that is not plain arithmetic.
+  EXPECT_THAT(GetTilings(R"(
+gemm {
+  p0 = f32[128,40] parameter(0)
+  p1 = f32[40,192] parameter(1)
+  exp = f32[128,40] exponential(p0)
+  ROOT dot = f32[128,192] dot(exp, p1),
     lhs_contracting_dims={1}, rhs_contracting_dims={0}
 }
 

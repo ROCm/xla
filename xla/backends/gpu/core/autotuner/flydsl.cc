@@ -74,9 +74,9 @@ struct Gemm {
 };
 
 // Returns the product that `instr` computes if it is one that may be offered
-// to FlyDSL on `device_info`: a fusion made for the Triton GEMM emitter whose
-// result is the dot itself, of f32 matrices, on a chip that the lowering to
-// Fly IR has a rule for.
+// to FlyDSL on `device_info`: a fusion made for the Triton GEMM emitter with
+// one dot of f32 matrices, whose result has the shape of the dot's, on a chip
+// that the lowering to Fly IR has a rule for.
 //
 // This reads what choosing a tiling needs and nothing more. Whether the fusion
 // can be lowered (for example what else is in it, or how the matrices are laid
@@ -94,11 +94,26 @@ std::optional<Gemm> MatchGemm(
     return std::nullopt;
   }
 
-  // The tiling is of the output of the fusion, so that has to be C.
-  const HloInstruction* dot = instr.fused_expression_root();
-  if (dot->opcode() != HloOpcode::kDot || dot->shape().element_type() != F32 ||
+  // The tiling is of the output of the fusion, and the kernel multiplies
+  // tiles of the product. They are the same tiles if the output has the shape
+  // of the product, which it has where the fusion computes it from the
+  // product element by element.
+  const HloInstruction* dot = nullptr;
+  for (const HloInstruction* fused : instr.fused_instructions()) {
+    if (fused->opcode() != HloOpcode::kDot) {
+      continue;
+    }
+    if (dot != nullptr) {
+      return std::nullopt;
+    }
+    dot = fused;
+  }
+  const HloInstruction* root = instr.fused_expression_root();
+  if (dot == nullptr || dot->shape().element_type() != F32 ||
       dot->operand(0)->shape().element_type() != F32 ||
-      dot->operand(1)->shape().element_type() != F32) {
+      dot->operand(1)->shape().element_type() != F32 ||
+      !root->shape().IsArray() || root->shape().element_type() != F32 ||
+      root->shape().dimensions() != dot->shape().dimensions()) {
     return std::nullopt;
   }
   absl::StatusOr<std::array<DotOperandDims, 2>> dims =
@@ -298,6 +313,26 @@ FlyDslBackend::GetSupportedConfigs(const HloInstruction& instr) {
     return configs;
   }
   const HloFusionInstruction& fusion = *Cast<HloFusionInstruction>(&instr);
+
+  // Most fusions that the lowering refuses, it refuses for what is in them,
+  // which no tiling changes. So it is asked once before it is asked about
+  // every kernel: about the smallest tiles with the direct load path, which
+  // is the kernel that it takes whenever it takes any. Its tiles fit every
+  // product that a larger tile fits, and the direct load path needs nothing
+  // of them.
+  {
+    FlyDslGemmConfig smallest;
+    smallest.set_tile_m(gemm->unit.m);
+    smallest.set_tile_n(gemm->unit.n);
+    smallest.set_tile_k(KTileSizes(*gemm).front());
+    smallest.set_load_path(FlyDslGemmConfig::LOAD_PATH_DIRECT);
+    if (absl::Status status =
+            CanLower(*mlir_context_pool_, device_info, fusion, smallest);
+        !status.ok()) {
+      VLOG(2) << "FlyDSL is not offered " << instr.name() << ": " << status;
+      return configs;
+    }
+  }
 
   for (const OutputTile& tile : OutputTiles(*gemm, device_info.core_count())) {
     for (int64_t tile_k : KTileSizes(*gemm)) {

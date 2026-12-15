@@ -13,11 +13,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <ostream>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -60,9 +63,11 @@ using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
 using ::testing::AllOf;
+using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::Not;
+using ::testing::StartsWith;
 
 // The inputs below are small integers, so every sum is exact in f32 whatever
 // the order of the additions, and the kernel has to match the interpreter bit
@@ -103,39 +108,89 @@ struct Matmul {
   }
 };
 
-// A module whose entry computation is `matmul` as one fusion of kind `kind`.
-// The fusion says how to tile itself the way a Triton fusion does: the tile of
-// the output in the block-level config, the tile of k on the dot.
-std::string ToHlo(const Matmul& matmul) {
-  return absl::Substitute(
-      R"(
+// What a fusion computes around its product, the way XLA's GemmFusion pass
+// forms it.
+struct Fusing {
+  std::string name;
+  // The parameters of the fusion in their order: `a` and `b` are the
+  // operands of the product, and `x` is one more operand, of type `x_type`.
+  // XLA does not keep the operands of the product first.
+  std::vector<std::string> parameters = {"a", "b"};
+  // "$row", one value for every column of C; "$column", one for every row;
+  // or "$out", the shape of C.
+  std::string x_type;
+  // Computes `ROOT root` from the parameters. `$lhs`, `$rhs`, `$out`, `$row`
+  // and `$column` are the types of A, of B, of C, of a row and of a column
+  // of C; `$shape` is the dimensions of C; `$dot` is the attributes of the
+  // dot: what it contracts over, and its tile of K.
+  std::string body;
+
+  friend std::ostream& operator<<(std::ostream& os, const Fusing& fusing) {
+    return os << fusing.name;
+  }
+};
+
+// The product alone.
+Fusing Plain() {
+  return {.name = "Plain", .body = "  ROOT root = $out dot(a, b), $dot"};
+}
+
+// A module whose entry computation is one fusion of the FlyDSL kind that
+// computes `fusing` around `matmul`. The fusion says how to tile itself the
+// way a Triton fusion does: the tile of the output in the block-level config,
+// the tile of k on the dot.
+std::string ToHlo(const Matmul& matmul, const Fusing& fusing = Plain()) {
+  const std::vector<std::pair<std::string, std::string>> types = {
+      {"$lhs",
+       absl::StrCat("f32[", matmul.lhs_rows(), ",", matmul.lhs_columns(), "]")},
+      {"$rhs",
+       absl::StrCat("f32[", matmul.rhs_rows(), ",", matmul.rhs_columns(), "]")},
+      {"$out", absl::StrCat("f32[", matmul.m, ",", matmul.n, "]")},
+      {"$shape", absl::StrCat(matmul.m, ",", matmul.n)},
+      {"$row", absl::StrCat("f32[", matmul.n, "]")},
+      {"$column", absl::StrCat("f32[", matmul.m, "]")},
+      {"$dot",
+       absl::StrCat("lhs_contracting_dims={", matmul.lhs_k_first ? 0 : 1,
+                    "}, rhs_contracting_dims={", matmul.rhs_n_first ? 1 : 0,
+                    "}, algorithm=dot_f32_f32_f32, "
+                    "backend_config={sizes:[",
+                    matmul.tile_k, "]}")}};
+  std::string fusion_parameters;
+  std::string entry_parameters;
+  std::string arguments;
+  for (size_t i = 0; i < fusing.parameters.size(); ++i) {
+    const std::string& name = fusing.parameters[i];
+    const std::string type = name == "a"   ? "$lhs"
+                             : name == "b" ? "$rhs"
+                                           : fusing.x_type;
+    absl::StrAppend(&fusion_parameters, "  ", name, " = ", type, " parameter(",
+                    i, ")\n");
+    absl::StrAppend(&entry_parameters, "  entry.", name, " = ", type,
+                    " parameter(", i, ")\n");
+    absl::StrAppend(&arguments, i == 0 ? "" : ", ", "entry.", name);
+  }
+  return absl::StrReplaceAll(
+      absl::Substitute(
+          R"(
 fusion {
-  fdot.p0 = f32[$0] parameter(0)
-  fdot.p1 = f32[$1] parameter(1)
-  ROOT fdot.root = f32[$2] dot(fdot.p0, fdot.p1),
-    lhs_contracting_dims={$3}, rhs_contracting_dims={$4},
-    algorithm=dot_f32_f32_f32, backend_config={sizes:[$5]}
+$0$1
 }
 
 ENTRY main {
-  entry.p0 = f32[$0] parameter(0)
-  entry.p1 = f32[$1] parameter(1)
-  ROOT fusion = f32[$2] fusion(entry.p0, entry.p1),
+$2  ROOT fusion = $$out fusion($3),
     kind=kCustom, calls=fusion, backend_config={
       "fusion_backend_config":{
         "kind":"__flydsl",
         "block_level_fusion_config":{
-          "output_tiles":[{"sizes":["$6","$7"]}],
+          "output_tiles":[{"sizes":["$4","$5"]}],
           "num_warps":"4",
           "num_ctas":"1",
           "num_stages":"1"},
-        "flydsl_gemm_config":{"load_path":"$8"}}}
+        "flydsl_gemm_config":{"load_path":"$6"}}}
 })",
-      absl::StrCat(matmul.lhs_rows(), ",", matmul.lhs_columns()),
-      absl::StrCat(matmul.rhs_rows(), ",", matmul.rhs_columns()),
-      absl::StrCat(matmul.m, ",", matmul.n), matmul.lhs_k_first ? 0 : 1,
-      matmul.rhs_n_first ? 1 : 0, matmul.tile_k, matmul.tile_m, matmul.tile_n,
-      matmul.load_path);
+          fusion_parameters, fusing.body, entry_parameters, arguments,
+          matmul.tile_m, matmul.tile_n, matmul.load_path),
+      types);
 }
 
 // The product that the other tests of this directory compute from Fly IR and
@@ -163,6 +218,20 @@ Literal RandomIntegerMatrix(int64_t rows, int64_t columns, uint32_t seed) {
     }
   }
   return LiteralUtil::CreateR2FromArray2D(values);
+}
+
+// The same for an f32 array of `shape`, a vector or a matrix.
+Literal RandomIntegers(const Shape& shape, uint32_t seed) {
+  if (shape.dimensions().size() == 2) {
+    return RandomIntegerMatrix(shape.dimensions(0), shape.dimensions(1), seed);
+  }
+  std::minstd_rand generator(seed);
+  std::uniform_int_distribution<int> distribution(-8, 8);
+  std::vector<float> values(shape.dimensions(0));
+  for (float& value : values) {
+    value = static_cast<float>(distribution(generator));
+  }
+  return LiteralUtil::CreateR1<float>(values);
 }
 
 // Tests that compile fusions of the FlyDSL kind with the GPU compiler, the way
@@ -215,8 +284,8 @@ class FlyDslFusionTest
     return thunks.front();
   }
 
-  // Runs `hlo_text` on the device with random small integers for its two
-  // matrix parameters and compares the result with the HLO interpreter's.
+  // Runs `hlo_text` on the device with random small integers for its
+  // parameters and compares the result with the HLO interpreter's.
   ::testing::AssertionResult RunAndCompareWithInterpreter(
       absl::string_view hlo_text) {
     absl::StatusOr<std::unique_ptr<VerifiedHloModule>> module =
@@ -227,9 +296,8 @@ class FlyDslFusionTest
     const HloComputation* entry = (*module)->entry_computation();
     std::vector<Literal> arguments;
     for (int i = 0; i < entry->num_parameters(); ++i) {
-      const Shape& shape = entry->parameter_instruction(i)->shape();
-      arguments.push_back(RandomIntegerMatrix(
-          shape.dimensions(0), shape.dimensions(1), /*seed=*/i + 1));
+      arguments.push_back(RandomIntegers(
+          entry->parameter_instruction(i)->shape(), /*seed=*/i + 1));
     }
     return RunAndCompareNoHloPasses(
         *std::move(module), LiteralUtil::MakePointers(arguments), kExactMatch);
@@ -256,248 +324,462 @@ TEST_P(FlyDslMatmulFusionTest, MatchesTheInterpreterOnDevice) {
   EXPECT_TRUE(RunAndCompareWithInterpreter(ToHlo(GetParam())));
 }
 
+// The products that every test of a kernel computes: between them they take
+// every path of the lowering that depends on the shape of the product, on how
+// its operands are stored and on how the kernel loads them.
+std::vector<Matmul> Matmuls() {
+  return {ReferenceMatmul(),
+          // Both operands are stored with k the other way around.
+          Matmul{.name = "TransposedOperands",
+                 .m = 128,
+                 .k = 40,
+                 .n = 192,
+                 .lhs_k_first = true,
+                 .rhs_n_first = true,
+                 .tile_m = 32,
+                 .tile_n = 64,
+                 .tile_k = 4},
+          // The smallest product that the lowering takes: one block, one loop
+          // iteration, one matrix instruction per wave.
+          Matmul{.name = "OneTile",
+                 .m = 32,
+                 .k = 4,
+                 .n = 32,
+                 .tile_m = 32,
+                 .tile_n = 32,
+                 .tile_k = 4},
+          // Two iterations: the kernel's loop, which runs them in pairs, has
+          // nothing to run, and the first one is the one that is left over.
+          Matmul{.name = "TwoIterations",
+                 .m = 64,
+                 .k = 32,
+                 .n = 64,
+                 .tile_m = 32,
+                 .tile_n = 32,
+                 .tile_k = 16},
+          // A tile that is wider than it is tall, and more of k per iteration.
+          Matmul{.name = "WideTiles",
+                 .m = 256,
+                 .k = 64,
+                 .n = 256,
+                 .tile_m = 64,
+                 .tile_n = 128,
+                 .tile_k = 16},
+          // Tiles that divide neither M nor N. The last tile along each is
+          // moved back inside its matrix and computes a part of its neighbour's
+          // elements again.
+          Matmul{.name = "TilesThatStickOut",
+                 .m = 100,
+                 .k = 40,
+                 .n = 200,
+                 .tile_m = 64,
+                 .tile_n = 128,
+                 .tile_k = 8},
+          Matmul{.name = "TransposedOperandsAndTilesThatStickOut",
+                 .m = 100,
+                 .k = 40,
+                 .n = 200,
+                 .lhs_k_first = true,
+                 .rhs_n_first = true,
+                 .tile_m = 32,
+                 .tile_n = 64,
+                 .tile_k = 4},
+          // A goes through shared memory: six iterations, of which the loop
+          // runs four.
+          Matmul{.name = "ThroughSharedMemory",
+                 .m = 256,
+                 .k = 96,
+                 .n = 256,
+                 .tile_m = 64,
+                 .tile_n = 128,
+                 .tile_k = 16,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY"},
+          Matmul{.name = "ThroughSharedMemoryInterleaved",
+                 .m = 256,
+                 .k = 96,
+                 .n = 256,
+                 .tile_m = 64,
+                 .tile_n = 128,
+                 .tile_k = 16,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
+          // B is stored [n,k], so that it goes through shared memory as well.
+          Matmul{.name = "BothOperandsThroughSharedMemory",
+                 .m = 128,
+                 .k = 128,
+                 .n = 192,
+                 .rhs_n_first = true,
+                 .tile_m = 64,
+                 .tile_n = 64,
+                 .tile_k = 32,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
+          // Too few iterations for the loop to run at all: one, and two.
+          Matmul{.name = "ThroughSharedMemoryInOneIteration",
+                 .m = 64,
+                 .k = 64,
+                 .n = 64,
+                 .tile_m = 32,
+                 .tile_n = 32,
+                 .tile_k = 64,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY"},
+          Matmul{.name = "ThroughSharedMemoryInTwoIterations",
+                 .m = 64,
+                 .k = 64,
+                 .n = 64,
+                 .rhs_n_first = true,
+                 .tile_m = 32,
+                 .tile_n = 32,
+                 .tile_k = 32,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
+          // Tiles need not be powers of two, only multiples of what the matrix
+          // instructions of a block cover.
+          Matmul{.name = "TilesThatAreNoPowersOfTwo",
+                 .m = 320,
+                 .k = 40,
+                 .n = 192,
+                 .tile_m = 160,
+                 .tile_n = 96,
+                 .tile_k = 8},
+          Matmul{.name = "TilesThatAreNoPowersOfTwoAndStickOut",
+                 .m = 400,
+                 .k = 64,
+                 .n = 100,
+                 .tile_m = 160,
+                 .tile_n = 32,
+                 .tile_k = 32,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
+          Matmul{.name = "TransposedOperandsAndTilesThatAreNoPowersOfTwo",
+                 .m = 100,
+                 .k = 48,
+                 .n = 400,
+                 .lhs_k_first = true,
+                 .rhs_n_first = true,
+                 .tile_m = 96,
+                 .tile_n = 224,
+                 .tile_k = 16,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY"},
+          // 7 matrix instructions side by side along N in every wave: the
+          // kernel loads B for 4 of them at once, for 2, and for the last one.
+          Matmul{.name = "TilesOfThreePartsAlongN",
+                 .m = 64,
+                 .k = 48,
+                 .n = 448,
+                 .tile_m = 32,
+                 .tile_n = 224,
+                 .tile_k = 16},
+          // 5 of them, a tile that sticks out along N, and A through shared
+          // memory.
+          Matmul{.name = "TilesOfTwoPartsAlongNThatStickOut",
+                 .m = 96,
+                 .k = 64,
+                 .n = 400,
+                 .tile_m = 32,
+                 .tile_n = 160,
+                 .tile_k = 16,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
+          Matmul{.name = "TilesThatStickOutThroughSharedMemory",
+                 .m = 100,
+                 .k = 80,
+                 .n = 200,
+                 .rhs_n_first = true,
+                 .tile_m = 64,
+                 .tile_n = 128,
+                 .tile_k = 16,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY"},
+          // K is not a multiple of its tile: what is left after the last whole
+          // tile is multiplied after the loop. 44 leaves 4, one matrix
+          // instruction along K.
+          Matmul{.name = "TailOfOneInstructionAlongK",
+                 .m = 128,
+                 .k = 44,
+                 .n = 192,
+                 .tile_m = 64,
+                 .tile_n = 64,
+                 .tile_k = 8},
+          // 43 leaves 3: less than a matrix instruction takes, so a part of
+          // its threads load nothing.
+          Matmul{.name = "TailOfLessThanAnInstructionAlongK",
+                 .m = 128,
+                 .k = 43,
+                 .n = 192,
+                 .tile_m = 64,
+                 .tile_n = 64,
+                 .tile_k = 8},
+          // 1000 leaves 40 of a tile of 64: ten instructions, loaded 2 at a
+          // time.
+          Matmul{.name = "TailOfSeveralInstructionsAlongK",
+                 .m = 64,
+                 .k = 1000,
+                 .n = 64,
+                 .tile_m = 32,
+                 .tile_n = 32,
+                 .tile_k = 64},
+          // 61 leaves 13 of a tile of 16: three instructions and one of which
+          // a quarter exists, with both operands stored the other way around
+          // and tiles that stick out along M and N.
+          Matmul{.name = "TailOfInstructionsAndAPartWithTransposedOperands",
+                 .m = 100,
+                 .k = 61,
+                 .n = 200,
+                 .lhs_k_first = true,
+                 .rhs_n_first = true,
+                 .tile_m = 64,
+                 .tile_n = 128,
+                 .tile_k = 16},
+          // The tile along K is larger than K: the tail is all there is.
+          Matmul{.name = "TailWithoutALoop",
+                 .m = 64,
+                 .k = 6,
+                 .n = 64,
+                 .tile_m = 32,
+                 .tile_n = 32,
+                 .tile_k = 8},
+          // A tail after a loop that stages A in shared memory, and one after
+          // a loop that stages both operands and issues its memory instructions
+          // among the matrix instructions.
+          Matmul{.name = "TailAfterSharedMemory",
+                 .m = 100,
+                 .k = 91,
+                 .n = 200,
+                 .rhs_n_first = true,
+                 .tile_m = 64,
+                 .tile_n = 128,
+                 .tile_k = 16,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY"},
+          Matmul{.name = "TailAfterSharedMemoryInterleaved",
+                 .m = 128,
+                 .k = 150,
+                 .n = 256,
+                 .rhs_n_first = true,
+                 .tile_m = 64,
+                 .tile_n = 64,
+                 .tile_k = 32,
+                 .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
+          // A tail of a part of an instruction where a thread holds B for
+          // several instructions side by side along N: 5 of them per wave, as
+          // a group of 4 and one more.
+          Matmul{.name = "TailWithTilesOfTwoPartsAlongN",
+                 .m = 96,
+                 .k = 75,
+                 .n = 400,
+                 .tile_m = 32,
+                 .tile_n = 160,
+                 .tile_k = 16}};
+}
+
+INSTANTIATE_TEST_SUITE_P(Matmuls, FlyDslMatmulFusionTest,
+                         ::testing::ValuesIn(Matmuls()),
+                         [](const ::testing::TestParamInfo<Matmul>& info) {
+                           return info.param.name;
+                         });
+
+// What XLA fuses into the kernel of a product, each with every product of
+// Matmuls(): an operation around the product changes nothing about how the
+// kernel multiplies, so it has to hold wherever the product does.
+//
+// The constants are small integers, like the inputs, so that the results
+// stay exact.
+std::vector<Fusing> Fusings() {
+  return {
+      // An operation on every element of the result, with a constant.
+      {.name = "Relu", .body = R"(  dot = $out dot(a, b), $dot
+  zero = f32[] constant(0)
+  zeros = $out broadcast(zero), dimensions={}
+  ROOT root = $out maximum(dot, zeros))"},
+      {.name = "Negate", .body = R"(  dot = $out dot(a, b), $dot
+  ROOT root = $out negate(dot))"},
+      // Several of them, of which one uses the result twice.
+      {.name = "SquareMinusOneTimesThree",
+       .body = R"(  dot = $out dot(a, b), $dot
+  square = $out multiply(dot, dot)
+  one = f32[] constant(1)
+  ones = $out broadcast(one), dimensions={}
+  less = $out subtract(square, ones)
+  three = f32[] constant(3)
+  threes = $out broadcast(three), dimensions={}
+  ROOT root = $out multiply(less, threes))"},
+      // Operations whose values in between are not f32.
+      {.name = "SelectPositive", .body = R"(  dot = $out dot(a, b), $dot
+  zero = f32[] constant(0)
+  zeros = $out broadcast(zero), dimensions={}
+  positive = pred[$shape] compare(dot, zeros), direction=GT
+  two = f32[] constant(2)
+  twos = $out broadcast(two), dimensions={}
+  ROOT root = $out select(positive, dot, twos))"},
+      // An operand of one value for every column, repeated along the rows.
+      {.name = "Bias",
+       .parameters = {"a", "b", "x"},
+       .x_type = "$row",
+       .body = R"(  dot = $out dot(a, b), $dot
+  bias = $out broadcast(x), dimensions={1}
+  ROOT root = $out add(dot, bias))"},
+      // The same with an operation after it. XLA puts the bias first.
+      {.name = "BiasRelu",
+       .parameters = {"x", "a", "b"},
+       .x_type = "$row",
+       .body = R"(  dot = $out dot(a, b), $dot
+  bias = $out broadcast(x), dimensions={1}
+  sum = $out add(dot, bias)
+  zero = f32[] constant(0)
+  zeros = $out broadcast(zero), dimensions={}
+  ROOT root = $out maximum(sum, zeros))"},
+      // An operand of one value for every row, repeated along the columns,
+      // which is used twice.
+      {.name = "ScaleAndShiftRows",
+       .parameters = {"a", "x", "b"},
+       .x_type = "$column",
+       .body = R"(  dot = $out dot(a, b), $dot
+  rows = $out broadcast(x), dimensions={0}
+  scaled = $out multiply(dot, rows)
+  ROOT root = $out subtract(scaled, rows))"},
+      // An operation on an operand of the product, with a constant. XLA then
+      // puts the other operand first.
+      {.name = "ScaledOperand",
+       .parameters = {"b", "a"},
+       .body = R"(  factor = f32[] constant(3)
+  factors = $lhs broadcast(factor), dimensions={}
+  scaled = $lhs multiply(a, factors)
+  ROOT root = $out dot(scaled, b), $dot)"},
+      // Operations on both operands that make something else than zero of a
+      // zero: where a tile sticks out along K, the product has zeros for
+      // what sticks out, not what the operations make of zeros.
+      {.name = "ShiftedOperands", .body = R"(  two = f32[] constant(2)
+  twos = $lhs broadcast(two), dimensions={}
+  shifted = $lhs add(a, twos)
+  one = f32[] constant(1)
+  ones = $rhs broadcast(one), dimensions={}
+  moved = $rhs add(b, ones)
+  negated = $rhs negate(moved)
+  ROOT root = $out dot(shifted, negated), $dot)"},
+      // An operand that an operation uses twice, with operations on the
+      // result as well.
+      {.name = "SquaredOperandBiasRelu",
+       .parameters = {"x", "a", "b"},
+       .x_type = "$row",
+       .body = R"(  square = $lhs multiply(a, a)
+  dot = $out dot(square, b), $dot
+  bias = $out broadcast(x), dimensions={1}
+  sum = $out add(dot, bias)
+  zero = f32[] constant(0)
+  zeros = $out broadcast(zero), dimensions={}
+  ROOT root = $out maximum(sum, zeros))"},
+  };
+}
+
+class FlyDslFusedProductTest
+    : public FlyDslFusionTest,
+      public ::testing::WithParamInterface<std::tuple<Fusing, Matmul>> {};
+
+TEST_P(FlyDslFusedProductTest, MatchesTheInterpreterOnDevice) {
+  const auto& [fusing, matmul] = GetParam();
+  EXPECT_TRUE(RunAndCompareWithInterpreter(ToHlo(matmul, fusing)));
+}
+
 INSTANTIATE_TEST_SUITE_P(
-    Matmuls, FlyDslMatmulFusionTest,
-    ::testing::Values(
-        ReferenceMatmul(),
-        // Both operands are stored with k the other way around.
-        Matmul{.name = "TransposedOperands",
-               .m = 128,
-               .k = 40,
-               .n = 192,
-               .lhs_k_first = true,
-               .rhs_n_first = true,
-               .tile_m = 32,
-               .tile_n = 64,
-               .tile_k = 4},
-        // The smallest product that the lowering takes: one block, one loop
-        // iteration, one matrix instruction per wave.
-        Matmul{.name = "OneTile",
-               .m = 32,
-               .k = 4,
-               .n = 32,
-               .tile_m = 32,
-               .tile_n = 32,
-               .tile_k = 4},
-        // Two iterations: the kernel's loop, which runs them in pairs, has
-        // nothing to run, and the first one is the one that is left over.
-        Matmul{.name = "TwoIterations",
-               .m = 64,
-               .k = 32,
-               .n = 64,
-               .tile_m = 32,
-               .tile_n = 32,
-               .tile_k = 16},
-        // A tile that is wider than it is tall, and more of k per iteration.
-        Matmul{.name = "WideTiles",
-               .m = 256,
-               .k = 64,
-               .n = 256,
-               .tile_m = 64,
-               .tile_n = 128,
-               .tile_k = 16},
-        // Tiles that divide neither M nor N. The last tile along each is
-        // moved back inside its matrix and computes a part of its neighbour's
-        // elements again.
-        Matmul{.name = "TilesThatStickOut",
-               .m = 100,
-               .k = 40,
-               .n = 200,
-               .tile_m = 64,
-               .tile_n = 128,
-               .tile_k = 8},
-        Matmul{.name = "TransposedOperandsAndTilesThatStickOut",
-               .m = 100,
-               .k = 40,
-               .n = 200,
-               .lhs_k_first = true,
-               .rhs_n_first = true,
-               .tile_m = 32,
-               .tile_n = 64,
-               .tile_k = 4},
-        // A goes through shared memory: six iterations, of which the loop
-        // runs four.
-        Matmul{.name = "ThroughSharedMemory",
-               .m = 256,
-               .k = 96,
-               .n = 256,
-               .tile_m = 64,
-               .tile_n = 128,
-               .tile_k = 16,
-               .load_path = "LOAD_PATH_SHARED_MEMORY"},
-        Matmul{.name = "ThroughSharedMemoryInterleaved",
-               .m = 256,
-               .k = 96,
-               .n = 256,
-               .tile_m = 64,
-               .tile_n = 128,
-               .tile_k = 16,
-               .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
-        // B is stored [n,k], so that it goes through shared memory as well.
-        Matmul{.name = "BothOperandsThroughSharedMemory",
-               .m = 128,
-               .k = 128,
-               .n = 192,
-               .rhs_n_first = true,
-               .tile_m = 64,
-               .tile_n = 64,
-               .tile_k = 32,
-               .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
-        // Too few iterations for the loop to run at all: one, and two.
-        Matmul{.name = "ThroughSharedMemoryInOneIteration",
-               .m = 64,
-               .k = 64,
-               .n = 64,
-               .tile_m = 32,
-               .tile_n = 32,
-               .tile_k = 64,
-               .load_path = "LOAD_PATH_SHARED_MEMORY"},
-        Matmul{.name = "ThroughSharedMemoryInTwoIterations",
-               .m = 64,
-               .k = 64,
-               .n = 64,
-               .rhs_n_first = true,
-               .tile_m = 32,
-               .tile_n = 32,
-               .tile_k = 32,
-               .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
-        // Tiles need not be powers of two, only multiples of what the matrix
-        // instructions of a block cover.
-        Matmul{.name = "TilesThatAreNoPowersOfTwo",
-               .m = 320,
-               .k = 40,
-               .n = 192,
-               .tile_m = 160,
-               .tile_n = 96,
-               .tile_k = 8},
-        Matmul{.name = "TilesThatAreNoPowersOfTwoAndStickOut",
-               .m = 400,
-               .k = 64,
-               .n = 100,
-               .tile_m = 160,
-               .tile_n = 32,
-               .tile_k = 32,
-               .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
-        Matmul{.name = "TransposedOperandsAndTilesThatAreNoPowersOfTwo",
-               .m = 100,
-               .k = 48,
-               .n = 400,
-               .lhs_k_first = true,
-               .rhs_n_first = true,
-               .tile_m = 96,
-               .tile_n = 224,
-               .tile_k = 16,
-               .load_path = "LOAD_PATH_SHARED_MEMORY"},
-        // 7 matrix instructions side by side along N in every wave: the
-        // kernel loads B for 4 of them at once, for 2, and for the last one.
-        Matmul{.name = "TilesOfThreePartsAlongN",
-               .m = 64,
-               .k = 48,
-               .n = 448,
-               .tile_m = 32,
-               .tile_n = 224,
-               .tile_k = 16},
-        // 5 of them, a tile that sticks out along N, and A through shared
-        // memory.
-        Matmul{.name = "TilesOfTwoPartsAlongNThatStickOut",
-               .m = 96,
-               .k = 64,
-               .n = 400,
-               .tile_m = 32,
-               .tile_n = 160,
-               .tile_k = 16,
-               .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
-        Matmul{.name = "TilesThatStickOutThroughSharedMemory",
-               .m = 100,
-               .k = 80,
-               .n = 200,
-               .rhs_n_first = true,
-               .tile_m = 64,
-               .tile_n = 128,
-               .tile_k = 16,
-               .load_path = "LOAD_PATH_SHARED_MEMORY"},
-        // K is not a multiple of its tile: what is left after the last whole
-        // tile is multiplied after the loop. 44 leaves 4, one matrix
-        // instruction along K.
-        Matmul{.name = "TailOfOneInstructionAlongK",
-               .m = 128,
-               .k = 44,
-               .n = 192,
-               .tile_m = 64,
-               .tile_n = 64,
-               .tile_k = 8},
-        // 43 leaves 3: less than a matrix instruction takes, so a part of
-        // its threads load nothing.
-        Matmul{.name = "TailOfLessThanAnInstructionAlongK",
-               .m = 128,
-               .k = 43,
-               .n = 192,
-               .tile_m = 64,
-               .tile_n = 64,
-               .tile_k = 8},
-        // 1000 leaves 40 of a tile of 64: ten instructions, loaded 2 at a
-        // time.
-        Matmul{.name = "TailOfSeveralInstructionsAlongK",
-               .m = 64,
-               .k = 1000,
-               .n = 64,
-               .tile_m = 32,
-               .tile_n = 32,
-               .tile_k = 64},
-        // 61 leaves 13 of a tile of 16: three instructions and one of which
-        // a quarter exists, with both operands stored the other way around
-        // and tiles that stick out along M and N.
-        Matmul{.name = "TailOfInstructionsAndAPartWithTransposedOperands",
-               .m = 100,
-               .k = 61,
-               .n = 200,
-               .lhs_k_first = true,
-               .rhs_n_first = true,
-               .tile_m = 64,
-               .tile_n = 128,
-               .tile_k = 16},
-        // The tile along K is larger than K: the tail is all there is.
-        Matmul{.name = "TailWithoutALoop",
-               .m = 64,
-               .k = 6,
-               .n = 64,
-               .tile_m = 32,
-               .tile_n = 32,
-               .tile_k = 8},
-        // A tail after a loop that stages A in shared memory, and one after
-        // a loop that stages both operands and issues its memory instructions
-        // among the matrix instructions.
-        Matmul{.name = "TailAfterSharedMemory",
-               .m = 100,
-               .k = 91,
-               .n = 200,
-               .rhs_n_first = true,
-               .tile_m = 64,
-               .tile_n = 128,
-               .tile_k = 16,
-               .load_path = "LOAD_PATH_SHARED_MEMORY"},
-        Matmul{.name = "TailAfterSharedMemoryInterleaved",
-               .m = 128,
-               .k = 150,
-               .n = 256,
-               .rhs_n_first = true,
-               .tile_m = 64,
-               .tile_n = 64,
-               .tile_k = 32,
-               .load_path = "LOAD_PATH_SHARED_MEMORY_INTERLEAVED"},
-        // A tail of a part of an instruction where a thread holds B for
-        // several instructions side by side along N: 5 of them per wave, as
-        // a group of 4 and one more.
-        Matmul{.name = "TailWithTilesOfTwoPartsAlongN",
-               .m = 96,
-               .k = 75,
-               .n = 400,
-               .tile_m = 32,
-               .tile_n = 160,
-               .tile_k = 16}),
-    [](const ::testing::TestParamInfo<Matmul>& info) {
-      return info.param.name;
+    FusedProducts, FlyDslFusedProductTest,
+    ::testing::Combine(::testing::ValuesIn(Fusings()),
+                       ::testing::ValuesIn(Matmuls())),
+    [](const ::testing::TestParamInfo<std::tuple<Fusing, Matmul>>& info) {
+      return absl::StrCat(std::get<0>(info.param).name, "_",
+                          std::get<1>(info.param).name);
     });
+
+// Values that are not finite go through the fused operations as they go
+// through the operations of the interpreter: a NaN stays one, also through a
+// maximum and a comparison, and infinities keep their sign or cancel to a
+// NaN. Every fused expression, with a NaN and both infinities in each of its
+// operands. Where a NaN is expected any NaN will do, and every other value
+// has to be the same.
+TEST_F(FlyDslFusionTest, ComputesWithNanAndInfinityLikeTheInterpreter) {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float infinity = std::numeric_limits<float>::infinity();
+  const Matmul matmul = ReferenceMatmul();
+  for (const Fusing& fusing : Fusings()) {
+    SCOPED_TRACE(fusing.name);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                         ParseAndReturnVerifiedModule(ToHlo(matmul, fusing)));
+    const HloComputation* entry = module->entry_computation();
+    std::vector<Literal> arguments;
+    for (int i = 0; i < entry->num_parameters(); ++i) {
+      const Shape& shape = entry->parameter_instruction(i)->shape();
+      Literal& argument =
+          arguments.emplace_back(RandomIntegers(shape, /*seed=*/i + 1));
+      // Each in another tile of C along the dimension that the operand has
+      // of it, and in another step of the loop over K.
+      if (shape.dimensions().size() == 2 && shape.dimensions(0) == matmul.m) {
+        argument.Set<float>({3, 1}, nan);
+        argument.Set<float>({70, 30}, infinity);
+        argument.Set<float>({100, 12}, -infinity);
+      } else if (shape.dimensions().size() == 2) {
+        argument.Set<float>({2, 5}, nan);
+        argument.Set<float>({17, 80}, infinity);
+        argument.Set<float>({38, 150}, -infinity);
+      } else {
+        argument.Set<float>({10}, nan);
+        argument.Set<float>({70}, infinity);
+        argument.Set<float>({100}, -infinity);
+      }
+    }
+    EXPECT_TRUE(RunAndCompareNoHloPasses(
+        std::move(module), LiteralUtil::MakePointers(arguments), kExactMatch));
+  }
+}
+
+// A multiplication and an addition that follow each other are two operations
+// and round twice: the compiler must not make one fused multiply-add of
+// them, which rounds once.
+//
+// Every element of the product is 4097. 4097 * 4097 = 2^24 + 8193 is halfway
+// between two f32 values and rounds to 2^24 + 8192, and what is added to it
+// is the negative of that: the result is 0 with two roundings and 1 with
+// one. Once with the addend as a constant, once as an operand.
+TEST_F(FlyDslFusionTest, RoundsAMultiplyAndAnAddSeparately) {
+  const Matmul matmul = ReferenceMatmul();
+  // A has 4097 in its first column and B ones in its first row.
+  Array2D<float> a(matmul.m, matmul.k, 0.0f);
+  for (int64_t row = 0; row < matmul.m; ++row) {
+    a(row, 0) = 4097.0f;
+  }
+  Array2D<float> b(matmul.k, matmul.n, 3.0f);
+  for (int64_t column = 0; column < matmul.n; ++column) {
+    b(0, column) = 1.0f;
+  }
+  const Literal a_literal = LiteralUtil::CreateR2FromArray2D(a);
+  const Literal b_literal = LiteralUtil::CreateR2FromArray2D(b);
+  const Literal x_literal =
+      LiteralUtil::CreateR1<float>(std::vector<float>(matmul.n, -16785408.0f));
+
+  const std::vector<Fusing> fusings = {
+      {.name = "Constant", .body = R"(  dot = $out dot(a, b), $dot
+  factor = f32[] constant(4097)
+  factors = $out broadcast(factor), dimensions={}
+  scaled = $out multiply(dot, factors)
+  shift = f32[] constant(-16785408)
+  shifts = $out broadcast(shift), dimensions={}
+  ROOT root = $out add(scaled, shifts))"},
+      {.name = "Operand",
+       .parameters = {"a", "b", "x"},
+       .x_type = "$row",
+       .body = R"(  dot = $out dot(a, b), $dot
+  factor = f32[] constant(4097)
+  factors = $out broadcast(factor), dimensions={}
+  scaled = $out multiply(dot, factors)
+  shifts = $out broadcast(x), dimensions={1}
+  ROOT root = $out add(scaled, shifts))"},
+  };
+  for (const Fusing& fusing : fusings) {
+    SCOPED_TRACE(fusing.name);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                         ParseAndReturnVerifiedModule(ToHlo(matmul, fusing)));
+    std::vector<const Literal*> arguments = {&a_literal, &b_literal};
+    if (fusing.parameters.size() == 3) {
+      arguments.push_back(&x_literal);
+    }
+    ASSERT_OK_AND_ASSIGN(
+        const Literal result,
+        Execute(std::move(module), arguments, /*run_hlo_passes=*/false));
+    EXPECT_THAT(result.data<float>(), Each(0.0f));
+  }
+}
 
 // The thunk passes the kernel one device pointer per buffer, in the order of
 // the kernel's parameters: the operands, then the output.
@@ -770,6 +1052,8 @@ TEST_F(FlyDslFusionTest, DumpsTheStagesOfTheCompilation) {
               IsOkAndHolds(AllOf(HasSubstr("gpu.func @fusion"),
                                  HasSubstr("fly.make_tiled_mma"),
                                  Not(HasSubstr("xtile.")))));
+  // The code object, an ELF file.
+  EXPECT_THAT(read_dump("fusion.hsaco"), IsOkAndHolds(StartsWith("\177ELF")));
 }
 
 // What the lowering to Fly IR does not support is refused when the module is
@@ -841,10 +1125,14 @@ ENTRY main {
 })";
   EXPECT_THAT(Compile(kHloText),
               StatusIs(absl::StatusCode::kUnimplemented,
-                       HasSubstr("supports only 2-D f32 buffers")));
+                       HasSubstr("supports only 1-D and 2-D f32 buffers")));
 }
 
-TEST_F(FlyDslFusionTest, RefusesMoreThanAProduct) {
+// An elementwise operation that is not plain arithmetic: it would take a
+// function that the kernel is not linked with. XLA writes such an operation
+// in MLIR's math dialect, which the XTile emitter needs loaded: without it
+// the emitter crashed here.
+TEST_F(FlyDslFusionTest, RefusesOperationsThatAreNotArithmetic) {
   constexpr absl::string_view kHloText = R"(
 fusion {
   fdot.p0 = f32[128,40] parameter(0)
@@ -852,7 +1140,7 @@ fusion {
   fdot.dot = f32[128,192] dot(fdot.p0, fdot.p1),
     lhs_contracting_dims={1}, rhs_contracting_dims={0},
     algorithm=dot_f32_f32_f32, backend_config={sizes:[8]}
-  ROOT fdot.root = f32[128,192] negate(fdot.dot)
+  ROOT fdot.root = f32[128,192] exponential(fdot.dot)
 }
 
 ENTRY main {
@@ -870,7 +1158,7 @@ ENTRY main {
 })";
   EXPECT_THAT(Compile(kHloText),
               StatusIs(absl::StatusCode::kUnimplemented,
-                       HasSubstr("'stablehlo.negate' op is not supported")));
+                       HasSubstr("'math.exp' op is not supported")));
 }
 
 // The block-level config can ask for a block that computes several tiles one
@@ -936,6 +1224,35 @@ TEST_F(FlyDslFusionTest, CompilesAfterARefusal) {
   refused.tile_m = 16;
   ASSERT_THAT(Compile(ToHlo(refused)), Not(IsOk()));
   EXPECT_TRUE(RunAndCompareWithInterpreter(ToHlo(ReferenceMatmul())));
+}
+
+// What XLA fuses around a product and the lowering does not take yet. Each is
+// refused, so that the fusion goes to another backend.
+TEST_F(FlyDslFusionTest, RefusesFusedProductsThatAreNotSupportedYet) {
+  const Fusing fusings[] = {
+      // An operand of the product that is computed from two matrices.
+      {.name = "SumOfTwoMatrices",
+       .parameters = {"a", "b", "x"},
+       .x_type = "$lhs",
+       .body = R"(  sum = $lhs add(a, x)
+  ROOT root = $out dot(sum, b), $dot)"},
+      // An operand of the shape of the result.
+      {.name = "Residual",
+       .parameters = {"x", "a", "b"},
+       .x_type = "$out",
+       .body = R"(  dot = $out dot(a, b), $dot
+  ROOT root = $out add(dot, x))"},
+      // An operation on an operand that is not plain arithmetic.
+      {.name = "ExpOfOperand", .body = R"(  exp = $lhs exponential(a)
+  ROOT root = $out dot(exp, b), $dot)"},
+  };
+  for (const Fusing& fusing : fusings) {
+    SCOPED_TRACE(fusing.name);
+    EXPECT_THAT(Compile(ToHlo(ReferenceMatmul(), fusing)),
+                StatusIs(absl::StatusCode::kUnimplemented,
+                         HasSubstr("Cannot lower the XTile function to a "
+                                   "FlyDSL kernel")));
+  }
 }
 
 }  // namespace

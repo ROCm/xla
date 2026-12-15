@@ -23,6 +23,7 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/flydsl/transforms/passes.h"
 #include "xla/backends/gpu/codegen/flydsl/xtile_to_fly.h"
 #include "xla/codegen/emitters/transforms/passes.h"
+#include "xla/codegen/xtile/ir/transforms/passes.h"
 
 int main(int argc, char** argv) {
   mlir::DialectRegistry registry;
@@ -30,6 +31,8 @@ int main(int argc, char** argv) {
   xla::gpu::RegisterXTileDialects(registry);
   xla::gpu::registerFlyDslTransformsPasses();
   xla::emitters::registerSimplifyAffinePass();
+  // Runs before the lowering to Fly IR, see CreateXTileToFlyPipeline().
+  xla::xtile::registerStablehloLowerToArithPass();
 
   return mlir::asMainReturnCode(mlir::MlirOptMain(
       argc, argv, "XLA's optimizer driver for Fly IR lowerings\n", registry));

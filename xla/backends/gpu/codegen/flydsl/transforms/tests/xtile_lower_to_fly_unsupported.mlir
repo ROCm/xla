@@ -30,7 +30,7 @@
 #indexing_map3 = #xla.indexing_map<"(pid, tid) -> ((pid mod 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
 #indexing_map4 = #xla.indexing_map<"(pid, tid) -> ((pid / 2) * 64), domain: pid in [0, 5], tid in [0, 0]">
 module {
-  // expected-error@+1 {{'xtile.entry_func' op takes a buffer of type 'memref<128x40xbf16>', but the FlyDSL lowering supports only 2-D f32 buffers with a static shape}}
+  // expected-error@+1 {{'xtile.entry_func' op takes a buffer of type 'memref<128x40xbf16>', but the FlyDSL lowering supports only 1-D and 2-D f32 buffers with a static shape}}
   xtile.entry_func @triton_fn(%arg0: memref<128x40xbf16>, %arg1: memref<40x192xbf16>, %arg2: memref<128x192xf32>, %arg3: index {xla.range = [0 : index, 5 : index]}) {
     %cst = arith.constant dense<0.000000e+00> : tensor<64x64xf32>
     %c0 = arith.constant 0 : index
@@ -69,7 +69,7 @@ module {
 #indexing_map5 = #xla.indexing_map<"(pid, tid) -> ((pid mod 2) * 64), domain: pid in [0, 11], tid in [0, 0]">
 #indexing_map6 = #xla.indexing_map<"(pid, tid) -> (((pid / 2) mod 3) * 64), domain: pid in [0, 11], tid in [0, 0]">
 module {
-  // expected-error@+1 {{'xtile.entry_func' op takes a buffer of type 'memref<2x128x40xf32>', but the FlyDSL lowering supports only 2-D f32 buffers with a static shape}}
+  // expected-error@+1 {{'xtile.entry_func' op takes a buffer of type 'memref<2x128x40xf32>', but the FlyDSL lowering supports only 1-D and 2-D f32 buffers with a static shape}}
   xtile.entry_func @triton_fn(%arg0: memref<2x128x40xf32>, %arg1: memref<2x40x192xf32>, %arg2: memref<2x128x192xf32>, %arg3: index {xla.range = [0 : index, 11 : index]}) {
     %cst = arith.constant dense<0.000000e+00> : tensor<1x64x64xf32>
     %c0 = arith.constant 0 : index
@@ -101,7 +101,9 @@ module {
 
 // -----
 
-// C[128,192] = -(A[128,40] * B[40,192]): an operation after the product.
+// C[128,192] = exp(A[128,40] * B[40,192]): an operation after the product
+// that is not an elementwise arith operation. XLA writes it in the math
+// dialect, and a kernel would have to be linked with the function.
 
 #indexing_map = #xla.indexing_map<"(pid, tid)[k_0] -> ((pid / 3) * 64), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 4]">
 #indexing_map1 = #xla.indexing_map<"(pid, tid)[k_0] -> (k_0 * 8), domain: pid in [0, 5], tid in [0, 0], k_0 in [0, 4]">
@@ -128,8 +130,8 @@ module {
       %12 = arith.addf %arg5, %11 : tensor<64x64xf32>
       scf.yield %12 : tensor<64x64xf32>
     }
-    // expected-error@+1 {{'stablehlo.negate' op is not supported here: the FlyDSL lowering handles only a plain product of two f32 matrices}}
-    %1 = stablehlo.negate %0 : tensor<64x64xf32>
+    // expected-error@+1 {{'math.exp' op is not supported here: the FlyDSL lowering handles a product of two f32 matrices: one loop that adds stablehlo.dot_general(xtile.extract, xtile.extract) to an accumulator, with elementwise arith operations on each tile and on constants before the product, then elementwise arith operations on the accumulator, on constants and on vectors that are repeated along the rows or the columns, and one xtile.insert}}
+    %1 = math.exp %0 : tensor<64x64xf32>
     %2 = xla.apply_indexing #indexing_map3(%arg3, %arg3)
     %3 = xla.apply_indexing #indexing_map4(%arg3, %arg3)
     xtile.insert %1 into %arg2[%2, %3] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<128x192xf32>
@@ -224,7 +226,7 @@ xtile.entry_func @collective(%a: memref<128x40xf32>, %b: memref<40x192xf32>, %c:
 
 // No loop: a constant goes straight to the output.
 
-// expected-error@+1 {{'xtile.entry_func' op has no loop: the FlyDSL lowering handles only a plain product of two f32 matrices}}
+// expected-error@+1 {{'xtile.entry_func' op has no loop: the FlyDSL lowering handles a product of two f32 matrices}}
 xtile.entry_func @no_loop(%a: memref<128x40xf32>, %b: memref<40x192xf32>, %c: memref<128x192xf32>, %pid: index {xla.range = [0 : index, 0 : index]}) {
   %zero = arith.constant dense<0.000000e+00> : tensor<64x64xf32>
   %c0 = arith.constant 0 : index
@@ -241,7 +243,7 @@ xtile.entry_func @no_product(%a: memref<128x40xf32>, %b: memref<40x192xf32>, %c:
   %c0 = arith.constant 0 : index
   %c5 = arith.constant 5 : index
   %c1 = arith.constant 1 : index
-  // expected-error@+1 {{'scf.for' op does not accumulate a stablehlo.dot_general: the FlyDSL lowering handles only a plain product of two f32 matrices}}
+  // expected-error@+1 {{'scf.for' op does not accumulate a stablehlo.dot_general: the FlyDSL lowering handles a product of two f32 matrices}}
   %acc = scf.for %k = %c0 to %c5 step %c1 iter_args(%sum = %zero) -> (tensor<64x64xf32>) {
     scf.yield %sum : tensor<64x64xf32>
   }
@@ -351,7 +353,7 @@ xtile.entry_func @result_not_stored(%a: memref<128x40xf32>, %b: memref<40x192xf3
     %next = arith.addf %sum, %dot : tensor<64x64xf32>
     scf.yield %next : tensor<64x64xf32>
   }
-  // expected-error@+1 {{'xtile.insert' op must store the accumulator of the loop, and nothing else may use it}}
+  // expected-error@+1 {{'xtile.insert' op must store the accumulator of the loop, or what elementwise operations make of it}}
   xtile.insert %stored into %c[%c0, %c0] [64, 64] [1, 1] : tensor<64x64xf32> -> memref<128x192xf32>
   xtile.return
 }

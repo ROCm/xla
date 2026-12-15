@@ -28,6 +28,7 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
@@ -63,7 +64,11 @@ void LoadDialects(mlir::MLIRContext& context) {
   // The XTile emitter builds its ops from C++, which needs their dialects
   // loaded and not only registered. The XTile dialect loads the dialects that
   // it is written with (arith, scf, stablehlo, tensor, ...) along with itself.
-  context.loadDialect<xtile::XTileDialect, XlaDialect>();
+  // The math dialect is not one of them, and the emitter builds its ops for
+  // exp, tanh and the like: without the dialect such an op belongs to none,
+  // and the emitter's own check of its module does not survive that.
+  context
+      .loadDialect<xtile::XTileDialect, XlaDialect, mlir::math::MathDialect>();
   // The passes load the dialects of Fly IR themselves, from this registry.
   mlir::DialectRegistry registry;
   RegisterFlyDslDialects(registry);
@@ -148,7 +153,8 @@ struct FlyIr {
 
 // The first two steps of CompileFlyDslFusion(): emits `fusion` as XTile and
 // lowers that to Fly IR. With `dump_stages`, writes what each step produced
-// where the HLO module of the fusion dumps to.
+// where the HLO module of the fusion dumps to. CompileFlyDslFusion() adds
+// the code object to that.
 absl::StatusOr<FlyIr> EmitFlyIr(
     mlir::MLIRContext& context,
     const stream_executor::DeviceDescription& device_info,
@@ -230,6 +236,14 @@ absl::StatusOr<FlyDslKernel> CompileFlyDslFusion(
             ", but the lowering named its kernel ", launch.kernel_name,
             " and the code object holds ", binary->kernel_names.size())),
         fusion);
+  }
+
+  if (should_dump) {
+    // The code object, for a disassembler.
+    DumpToFileInDirOrStdout(
+        hlo_module, "", absl::StrCat(fusion.name(), ".hsaco"),
+        absl::string_view(reinterpret_cast<const char*>(binary->hsaco.data()),
+                          binary->hsaco.size()));
   }
 
   FlyDslKernel kernel;

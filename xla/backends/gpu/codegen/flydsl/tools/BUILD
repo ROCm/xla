@@ -38,6 +38,7 @@ cc_binary(
         "//xla/backends/gpu/codegen/flydsl:xtile_to_fly",
         "//xla/backends/gpu/codegen/flydsl/transforms:passes",
         "//xla/codegen/emitters/transforms:passes",
+        "//xla/codegen/xtile/ir/transforms:passes",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:MlirOptLib",
     ],

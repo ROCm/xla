@@ -15,6 +15,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
@@ -29,6 +30,8 @@ limitations under the License.
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -78,9 +81,12 @@ constexpr char kGpuModuleName[] = "fly_kernels";
 
 // What every error says the lowering can do.
 constexpr char kSupported[] =
-    "the FlyDSL lowering handles only a plain product of two f32 matrices: "
-    "one loop that adds stablehlo.dot_general(xtile.extract, xtile.extract) "
-    "to an accumulator, followed by one xtile.insert";
+    "the FlyDSL lowering handles a product of two f32 matrices: one loop "
+    "that adds stablehlo.dot_general(xtile.extract, xtile.extract) to an "
+    "accumulator, with elementwise arith operations on each tile and on "
+    "constants before the product, then elementwise arith operations on the "
+    "accumulator, on constants and on vectors that are repeated along the "
+    "rows or the columns, and one xtile.insert";
 
 // The most that one load or store instruction moves for a thread. It is a
 // property of the instruction set that neither LLVM nor FlyDSL can be asked
@@ -220,19 +226,46 @@ bool SetF32Mfma(mlir::MLIRContext* context, MmaRule& rule) {
   return true;
 }
 
+// A tile that the epilogue reads from a buffer. For the element (m, n) of
+// the tile of C it has the element of the buffer that lies m along the
+// buffer's dimension `m_dim` and n along `n_dim` from where the tile starts.
+// A dimension of C that the buffer has not is -1, and the tile repeats along
+// it: a bias, one value for every column, has `n_dim` 0 and no `m_dim`.
+struct TileOperand {
+  xtile::ExtractTileOp extract;
+  int m_dim = -1;
+  int n_dim = -1;
+};
+
 // The parts of an XTile function that computes one tile of a matrix product:
 //
 //   accumulator = <constant>
-//   for ...: accumulator += dot_general(extract(lhs), extract(rhs))
-//   insert(accumulator)
+//   for ...: accumulator += dot_general(ops(extract(lhs)), ops(extract(rhs)))
+//   insert(epilogue(accumulator))
 struct GemmRecipe {
   xtile::EntryFuncOp entry;
   mlir::scf::ForOp loop;
   xtile::ExtractTileOp lhs;
   xtile::ExtractTileOp rhs;
+  // What the function computes from a tile that it reads to get the operand
+  // of the product: the elementwise operations between the xtile.extract and
+  // the product, in their order, and their result. No operations, and the
+  // tile as it is read, where the function multiplies that. See
+  // MatchOperandOps().
+  std::vector<mlir::Operation*> lhs_ops;
+  std::vector<mlir::Operation*> rhs_ops;
+  mlir::Value lhs_operand;
+  mlir::Value rhs_operand;
   mlir::stablehlo::DotGeneralOp dot;
   mlir::arith::AddFOp add;
   xtile::InsertTileOp insert;
+  // What the function computes from the finished accumulator to get the tile
+  // that it stores: the operations between the loop and the xtile.insert, in
+  // their order. Empty if it stores the accumulator. See MatchEpilogue().
+  std::vector<mlir::Operation*> epilogue;
+  // The tiles that the epilogue reads from buffers, each under the value
+  // that is the tile in the function.
+  llvm::DenseMap<mlir::Value, TileOperand> operands;
   // What every element of the accumulator starts at.
   llvm::APFloat init = llvm::APFloat(0.0f);
 
@@ -337,11 +370,62 @@ bool IsIndexComputation(mlir::Operation& op) {
          llvm::all_of(op.getResultTypes(), is_scalar);
 }
 
-// A tile-sized constant. The only one the lowering uses is the value that the
-// accumulator starts at; any other use is an operation that is rejected.
+// A constant tensor. The lowering uses the ones that repeat one value: what
+// the accumulator starts at, and the constants of the epilogue (see
+// MatchSplatConstant()). Any other use is an operation that is rejected.
 bool IsTileConstant(mlir::Operation& op) {
   return mlir::isa<mlir::arith::ConstantOp>(op) &&
          mlir::isa<mlir::RankedTensorType>(op.getResult(0).getType());
+}
+
+// Whether `value` is a tensor that repeats one constant, as XTile writes it:
+// a constant tensor of one value, or the broadcast of a constant tensor of
+// one element. Sets `element` to the constant.
+bool MatchSplatConstant(mlir::Value value, mlir::Attribute& element) {
+  if (auto broadcast =
+          value.getDefiningOp<mlir::stablehlo::BroadcastInDimOp>()) {
+    if (!broadcast.getBroadcastDimensions().empty()) {
+      return false;
+    }
+    value = broadcast.getOperand();
+  }
+  mlir::DenseElementsAttr constant;
+  if (!mlir::matchPattern(value, mlir::m_Constant(&constant)) ||
+      !constant.isSplat()) {
+    return false;
+  }
+  element = constant.getSplatValue<mlir::Attribute>();
+  return true;
+}
+
+// Whether `op` computes every element of its results from the elements at
+// the same place of its operands, with arithmetic that the kernel can keep
+// as it is: an operation of the arith dialect on tensors of one static shape.
+// The kernel runs such an operation on the values that a thread holds,
+// whichever elements of a tile those are.
+//
+// Elementwise stablehlo operations become such operations in the pass that
+// runs before this one (stablehlo-lower-to-arith), which is the one that the
+// other XTile backends take their arithmetic from. What it leaves in
+// stablehlo, or lowers to the math dialect, needs functions that a kernel
+// would have to be linked with, and is not supported.
+bool IsElementwise(mlir::Operation& op) {
+  if (op.getName().getDialectNamespace() != "arith" ||
+      !mlir::OpTrait::hasElementwiseMappableTraits(&op) ||
+      op.getNumRegions() != 0 || op.getNumResults() == 0 ||
+      op.getNumOperands() == 0) {
+    return false;
+  }
+  auto shape =
+      mlir::dyn_cast<mlir::RankedTensorType>(op.getOperand(0).getType());
+  auto same_shape = [&](mlir::Type type) {
+    auto tensor = mlir::dyn_cast<mlir::RankedTensorType>(type);
+    return tensor && tensor.hasStaticShape() &&
+           tensor.getShape() == shape.getShape() &&
+           tensor.getElementType().isIntOrFloat();
+  };
+  return shape && llvm::all_of(op.getOperandTypes(), same_shape) &&
+         llvm::all_of(op.getResultTypes(), same_shape);
 }
 
 mlir::LogicalResult MatchEntry(GemmRecipe& r) {
@@ -351,14 +435,18 @@ mlir::LogicalResult MatchEntry(GemmRecipe& r) {
     return entry.emitOpError()
            << "takes the buffers of a collective, but " << kSupported;
   }
+  // The operands of the product and its result are matrices, which
+  // MatchDot() and MatchTile() see to. A vector is an operand of the
+  // epilogue, see MatchEpilogue().
   for (mlir::BlockArgument buffer : entry.getInputOutputBuffers()) {
     auto type = mlir::dyn_cast<mlir::MemRefType>(buffer.getType());
-    if (!type || type.getRank() != 2 || !type.hasStaticShape() ||
-        !type.getElementType().isF32() || !type.getLayout().isIdentity()) {
+    if (!type || type.getRank() < 1 || type.getRank() > 2 ||
+        !type.hasStaticShape() || !type.getElementType().isF32() ||
+        !type.getLayout().isIdentity()) {
       return entry.emitOpError()
              << "takes a buffer of type " << buffer.getType()
-             << ", but the FlyDSL lowering supports only 2-D f32 buffers "
-                "with a static shape";
+             << ", but the FlyDSL lowering supports only 1-D and 2-D f32 "
+                "buffers with a static shape";
     }
   }
 
@@ -374,10 +462,14 @@ mlir::LogicalResult MatchEntry(GemmRecipe& r) {
 }
 
 // Finds the operations of the recipe, and rejects every operation that is
-// neither one of them nor an index computation.
+// neither one of them nor an index computation. What is between the loop and
+// the xtile.insert is taken for the epilogue as it is; MatchEpilogue() checks
+// it. What else is in the loop goes to `others`: MatchDot() checks that it
+// computes the operands of the product.
 mlir::LogicalResult CollectOps(GemmRecipe& r,
                                std::vector<xtile::ExtractTileOp>& extracts,
-                               std::vector<mlir::scf::IfOp>& masks) {
+                               std::vector<mlir::scf::IfOp>& masks,
+                               std::vector<mlir::Operation*>& others) {
   auto unsupported = [](mlir::Operation& op) -> mlir::LogicalResult {
     return op.emitOpError() << "is not supported here: " << kSupported;
   };
@@ -396,6 +488,10 @@ mlir::LogicalResult CollectOps(GemmRecipe& r,
       r.insert = insert;
       continue;
     }
+    if (r.loop && !r.insert) {
+      r.epilogue.push_back(&op);
+      continue;
+    }
     return unsupported(op);
   }
   if (!r.loop || !r.insert) {
@@ -404,8 +500,21 @@ mlir::LogicalResult CollectOps(GemmRecipe& r,
            << kSupported;
   }
 
+  // The addition to the accumulator is the one whose sum the loop passes on.
+  // Another one is an operation on an operand of the product. If the loop
+  // passes on something else, the first addition is taken for it, and
+  // MatchAccumulation() says what is wrong.
+  mlir::Operation* yield = r.loop.getBody()->getTerminator();
+  if (yield->getNumOperands() > 0) {
+    r.add = yield->getOperand(0).getDefiningOp<mlir::arith::AddFOp>();
+  }
   for (mlir::Operation& op : *r.loop.getBody()) {
-    if (IsIndexComputation(op) || mlir::isa<mlir::scf::YieldOp>(op)) {
+    if (IsIndexComputation(op) || mlir::isa<mlir::scf::YieldOp>(op) ||
+        &op == r.add.getOperation()) {
+      continue;
+    }
+    if (auto add = mlir::dyn_cast<mlir::arith::AddFOp>(op); add && !r.add) {
+      r.add = add;
       continue;
     }
     if (auto extract = mlir::dyn_cast<xtile::ExtractTileOp>(op)) {
@@ -417,17 +526,13 @@ mlir::LogicalResult CollectOps(GemmRecipe& r,
       r.dot = dot;
       continue;
     }
-    if (auto add = mlir::dyn_cast<mlir::arith::AddFOp>(op); add && !r.add) {
-      r.add = add;
-      continue;
-    }
     // What may be the mask of a tile, see MatchMask(). MatchDot() rejects
     // every other use of an scf.if.
     if (auto mask = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
       masks.push_back(mask);
       continue;
     }
-    return unsupported(op);
+    others.push_back(&op);
   }
   if (!r.dot || !r.add) {
     return r.loop.emitOpError()
@@ -436,8 +541,7 @@ mlir::LogicalResult CollectOps(GemmRecipe& r,
   return mlir::success();
 }
 
-// Checks that the loop does `accumulator += product` and that the insert
-// stores the accumulator.
+// Checks that the loop does `accumulator += product`.
 mlir::LogicalResult MatchAccumulation(GemmRecipe& r) {
   mlir::scf::ForOp loop = r.loop;
   if (loop.getNumRegionIterArgs() != 1) {
@@ -468,14 +572,6 @@ mlir::LogicalResult MatchAccumulation(GemmRecipe& r) {
            << kSupported;
   }
   r.init = init.getSplatValue<llvm::APFloat>();
-
-  mlir::Value result = loop.getResult(0);
-  if (r.insert.getSource() != result || !result.hasOneUse()) {
-    return r.insert.emitOpError()
-           << "must store the accumulator of the loop, and nothing else may "
-              "use it: "
-           << kSupported;
-  }
   return mlir::success();
 }
 
@@ -495,26 +591,95 @@ bool MatchSplat(mlir::Value value, mlir::Value& scalar) {
   return true;
 }
 
+// Returns the tile that the loop reads and computes `operand` from, or null
+// if `operand` is not computed from one tile: it is what an xtile.extract of
+// the loop reads, or elementwise operations (see IsElementwise()) on that
+// tile and on constants that repeat one value. Sets `ops` to the operations,
+// in their order. Nothing else may use the tile or what is in between.
+//
+// The kernel runs such operations on the values that a thread holds of the
+// tile, after it has loaded them, see KernelEmitter::EmitOperandOps().
+xtile::ExtractTileOp MatchOperandOps(GemmRecipe& r, mlir::Value operand,
+                                     std::vector<mlir::Operation*>& ops) {
+  mlir::Block* body = r.loop.getBody();
+  xtile::ExtractTileOp extract;
+  llvm::SmallPtrSet<mlir::Operation*, 8> found;
+  std::vector<mlir::Value> pending = {operand};
+  while (!pending.empty()) {
+    mlir::Value value = pending.back();
+    pending.pop_back();
+    mlir::Attribute constant;
+    if (MatchSplatConstant(value, constant)) {
+      continue;
+    }
+    mlir::Operation* op = value.getDefiningOp();
+    if (op == nullptr || op->getBlock() != body) {
+      return nullptr;
+    }
+    if (auto read = mlir::dyn_cast<xtile::ExtractTileOp>(op)) {
+      if (extract && extract != read) {
+        return nullptr;
+      }
+      extract = read;
+      continue;
+    }
+    if (!IsElementwise(*op)) {
+      return nullptr;
+    }
+    if (found.insert(op).second) {
+      llvm::append_range(pending, op->getOperands());
+    }
+  }
+  if (!extract) {
+    return nullptr;
+  }
+  for (mlir::Operation& op : *body) {
+    if (found.contains(&op)) {
+      ops.push_back(&op);
+    }
+  }
+  auto stays_inside = [&](mlir::Value value) {
+    return value == operand ||
+           llvm::all_of(value.getUsers(), [&](mlir::Operation* user) {
+             return found.contains(user);
+           });
+  };
+  if (!stays_inside(extract.getResult())) {
+    return nullptr;
+  }
+  for (mlir::Operation* op : ops) {
+    if (!llvm::all_of(op->getResults(), stays_inside)) {
+      return nullptr;
+    }
+  }
+  return extract;
+}
+
 // Returns the tile that `mask` is the mask of, or null after reporting why
-// `mask` is not one. `k_dim` is the contracted dimension of the tile.
+// `mask` is not one. `k_dim` is the contracted dimension of the tile. The
+// mask is of the operand of the product, which is the tile as the loop reads
+// it or after operations: sets `operand` to it and `ops` to the operations,
+// see MatchOperandOps().
 //
 // XLA lets the last tile along the contracted dimension stick out of its
 // matrix where the tile size does not divide the dimension, and has the
 // product take zeros for what sticks out:
 //
 //   tile = xtile.extract ...
+//   operand = <operations on tile, or tile>
 //   masked = if tile_index >= size / tile_size:
-//     select(tile_index * tile_size + [0, 1, 2, ...] < size, tile, 0)
+//     select(tile_index * tile_size + [0, 1, 2, ...] < size, operand, 0)
 //   else:
-//     tile
+//     operand
 //
 // where size is that of the dimension and tile_index is the induction
 // variable of the loop. Every part of that is checked, because the kernel
 // does not compute the mask: it leaves out what the mask zeroes, see
 // KernelEmitter::EmitTail(). That the tile with index i starts at
 // i * tile_size is MatchTail()'s to check.
-xtile::ExtractTileOp MatchMask(GemmRecipe& r, mlir::scf::IfOp mask,
-                               int k_dim) {
+xtile::ExtractTileOp MatchMask(GemmRecipe& r, mlir::scf::IfOp mask, int k_dim,
+                               std::vector<mlir::Operation*>& ops,
+                               mlir::Value& operand) {
   auto fail = [&](std::string_view why) -> xtile::ExtractTileOp {
     mask.emitOpError() << "is not the mask of a tile that sticks out of its "
                           "matrix along the contracted dimension: "
@@ -535,20 +700,38 @@ xtile::ExtractTileOp MatchMask(GemmRecipe& r, mlir::scf::IfOp mask,
     return fail("it does not choose between two tiles");
   }
   mlir::Block* unmasked = mask.elseBlock();
-  auto extract = unmasked->getTerminator()->getOperand(0)
-                     .getDefiningOp<xtile::ExtractTileOp>();
-  if (!extract || &unmasked->front() != unmasked->getTerminator()) {
+  if (&unmasked->front() != unmasked->getTerminator()) {
     return fail("a tile that fits is not passed on as it is");
+  }
+  operand = unmasked->getTerminator()->getOperand(0);
+  xtile::ExtractTileOp extract = MatchOperandOps(r, operand, ops);
+  if (!extract) {
+    return fail(
+        "what it masks is not a tile that the loop reads, as it is "
+        "or after elementwise arith operations on it and on "
+        "constants");
   }
   const int64_t size = extract.getBuffer().getType().getDimSize(k_dim);
   const int64_t tile_size = extract.getFullTileShape()[k_dim];
 
   auto select = mask.thenBlock()->getTerminator()->getOperand(0)
                     .getDefiningOp<mlir::arith::SelectOp>();
-  mlir::Value padding;
-  if (!select || select.getTrueValue() != extract.getResult() ||
-      !MatchSplat(select.getFalseValue(), padding) ||
-      !mlir::matchPattern(padding, mlir::m_AnyZeroFloat())) {
+  // Zeros are the broadcast of a scalar zero, or of a constant tensor of one
+  // zero: what a pass that folds constants makes of the former.
+  auto is_zeros = [](mlir::Value value) {
+    mlir::Value scalar;
+    if (MatchSplat(value, scalar)) {
+      return mlir::matchPattern(scalar, mlir::m_AnyZeroFloat());
+    }
+    mlir::Attribute constant;
+    if (!MatchSplatConstant(value, constant)) {
+      return false;
+    }
+    auto number = mlir::dyn_cast<mlir::FloatAttr>(constant);
+    return number && number.getValue().isZero();
+  };
+  if (!select || select.getTrueValue() != operand ||
+      !is_zeros(select.getFalseValue())) {
     return fail("it does not put zeros in place of elements of the tile");
   }
   auto kept =
@@ -589,13 +772,18 @@ xtile::ExtractTileOp MatchMask(GemmRecipe& r, mlir::scf::IfOp mask,
       !is_tile_index(sticks_out.getLhs())) {
     return fail("it does not start at a tile index");
   }
+  // size / tile_size: the division, or what a pass that folds constants makes
+  // of it.
   auto whole_tiles = sticks_out.getRhs().getDefiningOp<mlir::arith::DivSIOp>();
-  if (!whole_tiles || !equals(whole_tiles.getLhs(), size) ||
-      !equals(whole_tiles.getRhs(), tile_size)) {
+  const bool is_first_that_sticks_out =
+      whole_tiles ? equals(whole_tiles.getLhs(), size) &&
+                        equals(whole_tiles.getRhs(), tile_size)
+                  : equals(sticks_out.getRhs(), size / tile_size);
+  if (!is_first_that_sticks_out) {
     return fail("it does not start at the first tile that sticks out");
   }
-  // Nothing but the mask may see the tile without it.
-  for (mlir::Operation* user : extract.getResult().getUsers()) {
+  // Nothing but the mask may see the operand without it.
+  for (mlir::Operation* user : operand.getUsers()) {
     if (!mask->isAncestor(user)) {
       return fail("its tile is used without it");
     }
@@ -608,6 +796,7 @@ xtile::ExtractTileOp MatchMask(GemmRecipe& r, mlir::scf::IfOp mask,
 mlir::LogicalResult MatchDot(GemmRecipe& r,
                              llvm::ArrayRef<xtile::ExtractTileOp> extracts,
                              llvm::ArrayRef<mlir::scf::IfOp> masks,
+                             llvm::ArrayRef<mlir::Operation*> others,
                              const se::RocmComputeCapability& rocm_cc) {
   mlir::stablehlo::DotGeneralOp dot = r.dot;
   mlir::stablehlo::DotDimensionNumbersAttr dims = dot.getDotDimensionNumbers();
@@ -648,22 +837,25 @@ mlir::LogicalResult MatchDot(GemmRecipe& r,
   r.a_dims = {1 - lhs_k, lhs_k};
   r.b_dims = {1 - rhs_k, rhs_k};
 
-  // The operands are tiles that the loop reads, as they are or both behind
-  // the mask of the contracted dimension.
+  // The operands are tiles that the loop reads, as they are or after
+  // elementwise operations, both or neither behind the mask of the
+  // contracted dimension.
   int num_masked = 0;
   bool mask_failed = false;
-  auto tile_of = [&](mlir::Value operand, int k_dim) -> xtile::ExtractTileOp {
-    if (auto mask = operand.getDefiningOp<mlir::scf::IfOp>()) {
+  auto tile_of = [&](mlir::Value value, int k_dim,
+                     std::vector<mlir::Operation*>& ops,
+                     mlir::Value& operand) -> xtile::ExtractTileOp {
+    if (auto mask = value.getDefiningOp<mlir::scf::IfOp>()) {
       ++num_masked;
-      xtile::ExtractTileOp extract = MatchMask(r, mask, k_dim);
+      xtile::ExtractTileOp extract = MatchMask(r, mask, k_dim, ops, operand);
       mask_failed |= !extract;
       return extract;
     }
-    auto extract = operand.getDefiningOp<xtile::ExtractTileOp>();
-    return extract && extract.getResult().hasOneUse() ? extract : nullptr;
+    operand = value;
+    return MatchOperandOps(r, operand, ops);
   };
-  r.lhs = tile_of(dot.getLhs(), lhs_k);
-  r.rhs = tile_of(dot.getRhs(), rhs_k);
+  r.lhs = tile_of(dot.getLhs(), lhs_k, r.lhs_ops, r.lhs_operand);
+  r.rhs = tile_of(dot.getRhs(), rhs_k, r.rhs_ops, r.rhs_operand);
   if (mask_failed) {
     return mlir::failure();
   }
@@ -675,10 +867,21 @@ mlir::LogicalResult MatchDot(GemmRecipe& r,
     return dot.emitOpError()
            << "must multiply two tiles that the loop reads with xtile.extract "
               "and uses for nothing else, both or neither masked along the "
-              "contracted dimension: "
+              "contracted dimension, each as it is or after elementwise arith "
+              "operations on it and on constants: "
            << kSupported;
   }
   r.masked_k = num_masked == 2;
+  // What else is in the loop computes the operands, or is a constant.
+  for (mlir::Operation* op : others) {
+    mlir::Attribute constant;
+    if (!llvm::is_contained(r.lhs_ops, op) &&
+        !llvm::is_contained(r.rhs_ops, op) &&
+        !(op->getNumResults() == 1 &&
+          MatchSplatConstant(op->getResult(0), constant))) {
+      return op->emitOpError() << "is not supported here: " << kSupported;
+    }
+  }
 
   llvm::ArrayRef<int64_t> lhs_shape = dot.getLhs().getType().getShape();
   llvm::ArrayRef<int64_t> rhs_shape = dot.getRhs().getType().getShape();
@@ -850,6 +1053,150 @@ mlir::LogicalResult MatchTile(GemmRecipe& r, xtile::TiledBufferInterface op,
                 "dimension where the function masks it";
     }
     sticks_out[dim] = !inside && !masked[dim];
+  }
+  return mlir::success();
+}
+
+// Checks that `broadcast` repeats a tile of a vector along one dimension of
+// the tile of C, of shape `tile_shape`, and returns that tile: a bias, one
+// value for every column that is repeated along the rows, or the other way
+// round. Returns nullopt after reporting why it is not.
+//
+// The tile of the vector has to start where the tile of C starts along the
+// dimension that the two share: the same offset, in a dimension of the same
+// size. It then lies inside its buffer wherever the tile of C does, which
+// MatchTiles() checks, and where the kernel moves the tile of C back inside
+// its matrix, the tile of the vector moves with it.
+std::optional<TileOperand> MatchVectorOperand(
+    GemmRecipe& r, mlir::stablehlo::BroadcastInDimOp broadcast,
+    llvm::ArrayRef<int64_t> tile_shape) {
+  auto fail = [&](std::string_view why) -> std::optional<TileOperand> {
+    broadcast.emitOpError()
+        << "does not repeat a tile of a vector along the rows or the "
+           "columns of the tile that the function stores: "
+        << std::string(why) << "; " << kSupported;
+    return std::nullopt;
+  };
+  auto extract = broadcast.getOperand().getDefiningOp<xtile::ExtractTileOp>();
+  llvm::ArrayRef<int64_t> dims = broadcast.getBroadcastDimensions();
+  if (!extract || !extract.getResult().hasOneUse()) {
+    return fail(
+        "it does not repeat a tile that the function reads with "
+        "xtile.extract and uses for nothing else");
+  }
+  auto result = mlir::dyn_cast<mlir::RankedTensorType>(broadcast.getType());
+  if (!result || result.getShape() != tile_shape || tile_shape.size() != 2 ||
+      dims.size() != 1 || dims[0] < 0 || dims[0] > 1) {
+    return fail(
+        "it does not make a tile of the shape of the stored tile "
+        "from a vector");
+  }
+  const int along = static_cast<int>(dims[0]);
+  auto tile = mlir::cast<xtile::TiledBufferInterface>(extract.getOperation());
+  auto out = mlir::cast<xtile::TiledBufferInterface>(r.insert.getOperation());
+  mlir::MemRefType buffer = tile.getBuffer().getType();
+  if (!llvm::is_contained(r.entry.getInputOutputBuffers(), tile.getBuffer()) ||
+      buffer.getRank() != 1 ||
+      tile.getFullTileShape() != tile.getTile().getType().getShape() ||
+      tile.getFullTileShape()[0] != tile_shape[along] ||
+      tile.getStrides()[0] != 1) {
+    return fail(
+        "its tile is not a contiguous part of a 1-D buffer of the "
+        "kernel, as long as the stored tile is along that dimension");
+  }
+  if (buffer.getDimSize(0) != out.getBuffer().getType().getDimSize(along) ||
+      !IsSameOffset(tile.getOffsets()[0], out.getOffsets()[along])) {
+    return fail(
+        "its tile does not start where the stored tile starts "
+        "along that dimension, in a dimension of the same size");
+  }
+  TileOperand operand;
+  operand.extract = extract;
+  (along == 0 ? operand.m_dim : operand.n_dim) = 0;
+  return operand;
+}
+
+// Checks that the function stores the accumulator of the loop, or what its
+// epilogue makes of it:
+//
+//   accumulator = scf.for ...
+//   ...                      elementwise operations, see IsElementwise()
+//   xtile.insert ...
+//
+// Every operation of the epilogue computes a value for each element of the
+// tile from the accumulator, from the operations before it, from constants
+// that repeat one value (see MatchSplatConstant()) and from tiles of
+// vectors that are repeated along the other dimension (see
+// MatchVectorOperand()). An element of the stored tile then depends on the
+// same element of the accumulator and on nothing else of the tile, and on
+// buffers that the kernel does not write. So a thread computes it from the
+// element that it holds, see KernelEmitter::EmitEpilogue(), and a tile that
+// is moved back inside its matrix stores what its neighbour stores, see
+// MatchTiles().
+mlir::LogicalResult MatchEpilogue(GemmRecipe& r) {
+  mlir::Value accumulator = r.loop.getResult(0);
+  llvm::ArrayRef<int64_t> tile_shape =
+      mlir::cast<mlir::RankedTensorType>(accumulator.getType()).getShape();
+  // The values that the epilogue has for every element of the tile, and
+  // which of them are computed from the accumulator.
+  llvm::DenseSet<mlir::Value> values = {accumulator};
+  llvm::DenseSet<mlir::Value> of_accumulator = {accumulator};
+  auto is_value = [&](mlir::Value value) {
+    mlir::Attribute constant;
+    auto type = mlir::dyn_cast<mlir::RankedTensorType>(value.getType());
+    return values.contains(value) || (type && type.getShape() == tile_shape &&
+                                      MatchSplatConstant(value, constant));
+  };
+  for (mlir::Operation* op : r.epilogue) {
+    // The broadcast of a constant, and the tile of a buffer: checked where
+    // they are used.
+    mlir::Attribute constant;
+    if ((op->getNumResults() == 1 &&
+         MatchSplatConstant(op->getResult(0), constant)) ||
+        mlir::isa<xtile::ExtractTileOp>(op)) {
+      continue;
+    }
+    if (auto broadcast =
+            mlir::dyn_cast<mlir::stablehlo::BroadcastInDimOp>(op)) {
+      std::optional<TileOperand> operand =
+          MatchVectorOperand(r, broadcast, tile_shape);
+      if (!operand.has_value()) {
+        return mlir::failure();
+      }
+      r.operands[broadcast.getResult()] = *operand;
+      values.insert(broadcast.getResult());
+      continue;
+    }
+    if (!IsElementwise(*op)) {
+      return op->emitOpError() << "is not supported here: " << kSupported;
+    }
+    if (!llvm::all_of(op->getOperands(), is_value)) {
+      return op->emitOpError()
+             << "must compute its tile from the accumulator of the loop, "
+                "from the operations after the loop, from constants that "
+                "repeat one value and from vectors that are repeated along "
+                "the rows or the columns: "
+             << kSupported;
+    }
+    const bool uses_accumulator = llvm::any_of(
+        op->getOperands(),
+        [&](mlir::Value operand) { return of_accumulator.contains(operand); });
+    for (mlir::Value result : op->getResults()) {
+      values.insert(result);
+      if (uses_accumulator) {
+        of_accumulator.insert(result);
+      }
+    }
+  }
+  mlir::Value stored = r.insert.getSource();
+  if (!of_accumulator.contains(stored) ||
+      !mlir::cast<mlir::RankedTensorType>(stored.getType())
+           .getElementType()
+           .isF32()) {
+    return r.insert.emitOpError()
+           << "must store the accumulator of the loop, or what elementwise "
+              "operations make of it: "
+           << kSupported;
   }
   return mlir::success();
 }
@@ -1067,10 +1414,11 @@ mlir::LogicalResult MatchGemmRecipe(GemmRecipe& r,
                                     const se::RocmComputeCapability& rocm_cc) {
   std::vector<xtile::ExtractTileOp> extracts;
   std::vector<mlir::scf::IfOp> masks;
+  std::vector<mlir::Operation*> others;
   if (mlir::failed(MatchEntry(r)) ||
-      mlir::failed(CollectOps(r, extracts, masks)) ||
-      mlir::failed(MatchAccumulation(r)) ||
-      mlir::failed(MatchDot(r, extracts, masks, rocm_cc)) ||
+      mlir::failed(CollectOps(r, extracts, masks, others)) ||
+      mlir::failed(MatchAccumulation(r)) || mlir::failed(MatchEpilogue(r)) ||
+      mlir::failed(MatchDot(r, extracts, masks, others, rocm_cc)) ||
       mlir::failed(MatchTiles(r))) {
     return mlir::failure();
   }
@@ -1340,14 +1688,23 @@ class KernelEmitter {
         EmitLoop();
         EmitTail();
       } else if (&op == r_.insert.getOperation()) {
-        // Store the tile of C.
+        // Store the tile of C: what the epilogue makes of the accumulator.
         for (const Part& part : parts_) {
+          EmitEpilogue(part);
           mlir::Value tile = EmitTile(out, {0, 1}, RangeOfC(part));
           mlir::Value from = fly::TiledCopyRetileOp::create(
               b_, loc_, part.copy_c, part.c_regs);
           mlir::Value to = fly::TiledCopyPartitionDstOp::create(
               b_, loc_, part.copy_c, tile, thread_);
           fly::CopyOp::create(b_, loc_, copy_atom_, from, to, mlir::Value());
+        }
+        // Without an epilogue the compiler finds an order for the stores
+        // itself, unless the kernel gives it another order for the last
+        // multiplication (EmitOperandsFirst()): then it issues most stores
+        // at the end.
+        if (r_.insert.getSource() != r_.loop.getResult(0) ||
+            !r_.lhs_ops.empty() || !r_.rhs_ops.empty()) {
+          EmitStoreInterleaving();
         }
       } else if (mlir::isa<xtile::EntryFuncReturnOp>(op)) {
         mlir::gpu::ReturnOp::create(b_, loc_);
@@ -1386,6 +1743,168 @@ class KernelEmitter {
   // The range `k` of a tile of A, which is M x K.
   static Range RangeOfA(RangeOfK k) {
     return {.first = {0, k.first}, .size = {kWhole, k.size}};
+  }
+
+  // Applies the epilogue to this thread's share of `part` of the accumulator,
+  // in the registers of the accumulator: after it they hold the thread's
+  // share of the tile that the function stores.
+  //
+  // An operation of the epilogue is elementwise (see MatchEpilogue()), so the
+  // kernel runs the same operation on the values that the thread holds, as
+  // one vector, and a constant that repeats one value is a vector of it.
+  // Which elements of the tile the thread holds does not come into it. It
+  // does for a tile that the epilogue reads from a buffer, which the thread
+  // loads the way it stores the tile of C, see EmitTileOperand().
+  void EmitEpilogue(const Part& part) {
+    mlir::Value accumulator = r_.loop.getResult(0);
+    mlir::Value stored = r_.insert.getSource();
+    if (stored == accumulator) {
+      return;
+    }
+    // From the tiles of the function to this thread's values of them.
+    mlir::IRMapping values;
+    values.map(accumulator,
+               fly::MemRefLoadVecOp::create(b_, loc_, part.c_regs));
+    for (mlir::Operation* op : r_.epilogue) {
+      for (mlir::Value tile : op->getResults()) {
+        if (auto operand = r_.operands.find(tile);
+            operand != r_.operands.end()) {
+          values.map(tile, EmitTileOperand(operand->second, part));
+        }
+      }
+    }
+    fly::MemRefStoreVecOp::create(
+        b_, loc_,
+        EmitOnValues(r_.epilogue, SizeOf(part.c_regs), values, stored),
+        part.c_regs);
+  }
+
+  // Runs the elementwise operations among `ops` (see IsElementwise()), which
+  // the function runs on tiles, on the `size` values that this thread holds
+  // of every tile, as vectors, and returns this thread's values of `result`.
+  // `values` has the thread's values of the tiles that are not computed by
+  // the operations. Every other tile is a constant that repeats one value,
+  // which is a vector of that value.
+  mlir::Value EmitOnValues(llvm::ArrayRef<mlir::Operation*> ops, int64_t size,
+                           mlir::IRMapping& values, mlir::Value result) {
+    auto vector_of = [&](mlir::Type tile) {
+      return mlir::VectorType::get(
+          {size}, mlir::cast<mlir::RankedTensorType>(tile).getElementType());
+    };
+    auto value_of = [&](mlir::Value tile) -> mlir::Value {
+      if (mlir::Value value = values.lookupOrNull(tile)) {
+        return value;
+      }
+      mlir::Attribute constant;
+      const bool is_constant = MatchSplatConstant(tile, constant);
+      (void)is_constant;
+      assert(is_constant && "the recipe takes no other tile");
+      mlir::Value value = mlir::arith::ConstantOp::create(
+          b_, loc_,
+          mlir::DenseElementsAttr::get(vector_of(tile.getType()), constant));
+      values.map(tile, value);
+      return value;
+    };
+    for (mlir::Operation* op : ops) {
+      if (!IsElementwise(*op)) {
+        continue;
+      }
+      mlir::OperationState state(op->getLoc(), op->getName());
+      for (mlir::Value operand : op->getOperands()) {
+        state.addOperands(value_of(operand));
+      }
+      state.addAttributes(op->getAttrs());
+      for (mlir::Type type : op->getResultTypes()) {
+        state.addTypes(vector_of(type));
+      }
+      mlir::Operation* on_values = b_.create(state);
+      for (auto [tile, value] :
+           llvm::zip(op->getResults(), on_values->getResults())) {
+        values.map(tile, value);
+      }
+    }
+    return value_of(result);
+  }
+
+  // Makes of the tile that `registers` hold this thread's share of the
+  // operand of the product: runs the operations that the function has
+  // between the xtile.extract `extract` and the product (`ops`, whose result
+  // is `operand`, see MatchOperandOps()) on the values in the registers,
+  // which then hold the result.
+  //
+  // `exists` is for the tail, and says whether this thread's share lies in
+  // the part of the tile that exists. The function has zeros for the rest
+  // after its operations, whatever they make of a zero, so the kernel puts
+  // them back.
+  void EmitOperandOps(xtile::ExtractTileOp extract,
+                      llvm::ArrayRef<mlir::Operation*> ops, mlir::Value operand,
+                      mlir::Value registers, mlir::Value exists = nullptr) {
+    if (ops.empty()) {
+      return;
+    }
+    const int64_t size = SizeOf(registers);
+    mlir::IRMapping values;
+    values.map(extract.getResult(),
+               fly::MemRefLoadVecOp::create(b_, loc_, registers));
+    mlir::Value result = EmitOnValues(ops, size, values, operand);
+    if (exists != nullptr) {
+      result = mlir::arith::SelectOp::create(
+          b_, loc_, exists, result,
+          mlir::arith::ConstantOp::create(b_, loc_,
+                                          b_.getZeroAttr(result.getType())));
+    }
+    fly::MemRefStoreVecOp::create(b_, loc_, result, registers);
+  }
+
+  // Loads this thread's share of `part` of a tile that the epilogue reads
+  // from a buffer, and returns it as a vector: its values are, in their
+  // order, for the elements of the tile of C that the values of the
+  // accumulator's registers are for.
+  //
+  // The tile is described to FlyDSL as a matrix of the shape of the part of
+  // the tile of C: how far apart its elements are in the buffer along M and
+  // along N, 0 for a dimension that the buffer has not, so that every
+  // element along it is the same one. The thread then loads it with the copy
+  // that it stores the tile of C with, into registers laid out like the ones
+  // of the accumulator. Which element of the buffer goes with which value of
+  // the accumulator is FlyDSL's to work out, as for the store.
+  // (`operand` by value: the accessors of MLIR's op handles are not const.)
+  mlir::Value EmitTileOperand(TileOperand operand, const Part& part) {
+    auto tile =
+        mlir::cast<xtile::TiledBufferInterface>(operand.extract.getOperation());
+    mlir::Location loc = tile->getLoc();
+    mlir::MemRefType buffer = tile.getBuffer().getType();
+    // The buffer is row-major: how far apart neighbours along each of its
+    // dimensions are.
+    std::vector<int64_t> strides(buffer.getRank(), 1);
+    for (int dim = static_cast<int>(buffer.getRank()) - 2; dim >= 0; --dim) {
+      strides[dim] = strides[dim + 1] * buffer.getDimSize(dim + 1);
+    }
+    auto index = [&](int64_t value) -> mlir::Value {
+      return mlir::arith::ConstantIndexOp::create(b_, loc, value);
+    };
+    // Where the part of the tile starts in the buffer, in elements.
+    mlir::Value start =
+        index(operand.n_dim >= 0 ? part.first * strides[operand.n_dim] : 0);
+    for (int dim = 0; dim < buffer.getRank(); ++dim) {
+      mlir::Value offset =
+          EmitOffset(tile, dim, dim == operand.m_dim, dim == operand.n_dim);
+      start = mlir::arith::AddIOp::create(
+          b_, loc, start,
+          mlir::arith::MulIOp::create(b_, loc, offset, index(strides[dim])));
+    }
+    mlir::Value first =
+        fly::AddOffsetOp::create(b_, loc, Buffer(tile), IntTuple(start, 64));
+    mlir::Value view = fly::MakeViewOp::create(
+        b_, loc, first,
+        Static(fly::LayoutType::get(
+            Ints({r_.tile_m, part.size}),
+            Ints({operand.m_dim >= 0 ? strides[operand.m_dim] : 0,
+                  operand.n_dim >= 0 ? strides[operand.n_dim] : 0}))));
+    mlir::Value registers =
+        EmitRegisters(fly::MmaOperand::C, part.tiled_mma, view);
+    EmitLoadOfTile(copy_atom_, part.copy_c, view, registers);
+    return fly::MemRefLoadVecOp::create(b_, loc_, registers);
   }
 
   // The matrix instruction over the waves of the block, with the values that
@@ -1470,7 +1989,9 @@ class KernelEmitter {
   // Where less than the range exists, the threads that hold what does not
   // exist do not load: their registers stay zero, which adds nothing to the
   // product. The values are then loaded one at a time, so that every load is
-  // of one value, which exists or does not.
+  // of one value, which exists or does not. Operations of the function on a
+  // tile (see EmitOperandOps()) come before its zeros, so those threads get
+  // their zeros back after them.
   void EmitTailStep(RangeOfK k, int64_t valid) {
     const MmaRule& mma = r_.mma;
     const bool partial = valid < k.size;
@@ -1511,6 +2032,7 @@ class KernelEmitter {
         }
         EmitLoad(lhs, r_.a_dims, descriptor_a_, copy_atom, copy, a_regs,
                  RangeOfA(k), only_if);
+        EmitOperandOps(r_.lhs, r_.lhs_ops, r_.lhs_operand, a_regs, only_if);
       }
       const int64_t at_once =
           partial ? 1 : r_.b_dims[1] == 1 ? k_group : part.n_group;
@@ -1530,11 +2052,13 @@ class KernelEmitter {
       }
       EmitLoad(rhs, r_.b_dims, descriptor_b_, copy_atom, copy, b_regs,
                RangeOfB(part, k), only_if);
+      EmitOperandOps(r_.rhs, r_.rhs_ops, r_.rhs_operand, b_regs, only_if);
       fly::GemmOp::create(b_, loc_, mma_atom_, part.c_regs,
                           mlir::ValueRange{a_regs}, mlir::ValueRange{b_regs},
                           part.c_regs, fly::GemmTraversalOrderAttr(),
-                          mlir::Value());
+                          LastOrder(part, k_steps));
     }
+    last_k_steps_ = k_steps;
   }
 
   // Whether what this thread holds of an operand of one matrix instruction
@@ -1632,6 +2156,7 @@ class KernelEmitter {
       b_.setInsertionPoint(kernel_loop.getBody()->getTerminator());
       EmitLoads(kernel_loop.getInductionVar(), Phase::kLoad,
                 Registers::kCurrent);
+      EmitOperands();
       EmitGemm();
       return;
     }
@@ -1689,7 +2214,9 @@ class KernelEmitter {
       }
     }
     EmitAdvance();
-    EmitGemm();
+    EmitOperands();
+    EmitGemm(/*last=*/r_.tail_k == 0);
+    last_k_steps_ = r_.tile_k / r_.mma.k;
   }
 
   // A step of the loop but the last: multiplies the tiles that were loaded
@@ -1698,6 +2225,7 @@ class KernelEmitter {
   // tiles of the step after that one, `step` further on.
   void EmitStep(mlir::Value next, mlir::Value step, bool fetch) {
     EmitAdvance();
+    EmitOperands();
     EmitLoads(next, Phase::kLoad, Registers::kNext);
     EmitStagedStores();
     if (fetch) {
@@ -2024,21 +2552,163 @@ class KernelEmitter {
     }
   }
 
+  // Tells the compiler's instruction scheduler to issue the stores of the
+  // tile of C among the matrix instructions of the last multiplication,
+  // each soon after what it stores is complete. For a kernel with an
+  // epilogue.
+  //
+  // A store takes long to arrive, and a block ends when its last store has.
+  // The matrix instructions of the last multiplication complete the
+  // accumulator group by group (see LastOrder()), and then the values that
+  // a thread holds of a group are final and are stored `n_group` at a time.
+  // Issued among the instructions of the groups after it, the stores of a
+  // group travel while those run, and only the stores of the last group are
+  // left for the end. What the epilogue computes of a group comes before
+  // its stores, which need it.
+  //
+  // Without an epilogue the compiler's scheduler finds such an order itself,
+  // and telling it this one gains nothing. With an epilogue it issues every
+  // store after the last matrix instruction. Measured for f32 on an MI355X
+  // over every kernel that the autotuner offers: at 4096x256x4096 the
+  // kernels within 5% of the fastest took 1.9 to 2.3 us of 77 more with an
+  // epilogue than without when the stores were left to the scheduler, and
+  // take the same with this order and LastOrder(). At 1024x1024x1024 and
+  // 1024x64x1024, whose output is small, the order makes no difference to
+  // the kernels that are in the running.
+  //
+  // The stores of a group come a few matrix instructions into the group that
+  // follows, not straight after their own: a result takes a few cycles to
+  // leave the matrix unit, in which the wave can issue matrix instructions
+  // but nothing that reads the result.
+  void EmitStoreInterleaving() {
+    if (last_k_steps_ == 0) {
+      return;
+    }
+    using Kind = mlir::ROCDL::SchedGroupMask;
+    const MmaRule& mma = r_.mma;
+    // The values of C that a thread holds of one matrix instruction: one
+    // store each, of the group's `n_group` values along N.
+    const int64_t stores = mma.m * mma.n / mma.wave_size;
+    auto group = [&](Kind kind, int64_t size) {
+      if (size > 0) {
+        mlir::ROCDL::SchedGroupBarrier::create(
+            b_, loc_, kind, static_cast<uint32_t>(size), uint32_t{0});
+      }
+    };
+    for (const Part& part : parts_) {
+      const int64_t positions =
+          (r_.tile_m / mma.tile_m()) * (part.size / mma.tile_n());
+      const int64_t groups = positions / part.n_group;
+      const int64_t mmas = part.n_group * last_k_steps_;
+      // The stores of a group come `lag` matrix instructions into the group
+      // after it; the ones of the last group come last. Four is a measured
+      // choice: eight was level with it.
+      const int64_t lag = groups > 1 ? std::min<int64_t>(4, mmas) : 0;
+      for (int64_t i = 0; i < groups; ++i) {
+        group(Kind::mfma_wmma, i == 0            ? mmas + lag
+                               : i + 1 == groups ? mmas - lag
+                                                 : mmas);
+        group(Kind::vmem_write, stores);
+      }
+    }
+  }
+
+  // The order of the matrix instructions of the last multiplication of
+  // `part`, which runs `k_steps` of them along K at every place of the
+  // accumulator: a layout that maps the position of an instruction in the
+  // order to its place, M first, then N, then K, as fly.gemm takes it.
+  //
+  // FlyDSL's own order goes over K last: every place once, then every place
+  // again. No value of C is final before the last of those passes, so the
+  // stores of the tile of C all wait for it. This order completes the
+  // accumulator bit by bit, so that the stores can start while the
+  // multiplication runs: group by group along N (the `n_group` places whose
+  // values a thread stores together), at one place along M after the other,
+  // and within a group all of K, with N innermost. A group is final when the
+  // next one starts, and two instructions on the same accumulator are still
+  // `n_group` instructions apart.
+  //
+  // Measured for f32 on an MI355X over every kernel that the autotuner
+  // offers, each timed with both orders in turn: at 4096x256x4096 the
+  // kernels within 5% of the fastest take 0.7 us of 79 less without an
+  // epilogue and 1.2 to 1.6 us less with one (see EmitStoreInterleaving()),
+  // and the fastest kernel 0.8 to 2.6 us less. At 1024x1024x1024 and
+  // 1024x64x1024 the two orders are level. Larger groups along N, and this
+  // order for every multiplication rather than the last, were not better.
+  mlir::Value LastOrder(const Part& part, int64_t k_steps) {
+    const MmaRule& mma = r_.mma;
+    const int64_t places_m = r_.tile_m / mma.tile_m();
+    const int64_t places_n = part.size / mma.tile_n();
+    return Static(fly::LayoutType::get(
+        Ints({part.n_group, k_steps, places_n / part.n_group, places_m}),
+        Ints({places_m, places_m * places_n, places_m * part.n_group, 1})));
+  }
+
   // Makes the tiles that were loaded ahead the tiles to multiply: the two
   // sets of registers change roles. Emits nothing; what is emitted after it
   // uses the sets the other way round.
   void EmitAdvance() { current_set_ = 1 - current_set_; }
 
-  // Multiplies the tiles of A and of B in the registers and adds the product
-  // to the accumulator, part by part.
-  void EmitGemm() {
+  // Makes of the tiles of A and of B in the registers the operands of the
+  // product: runs whatever the function does to a tile before it multiplies
+  // it, see EmitOperandOps(). Emits nothing for a function that multiplies
+  // the tiles as it reads them.
+  void EmitOperands() {
+    const int set = SetOf(Registers::kCurrent);
+    EmitOperandOps(r_.lhs, r_.lhs_ops, r_.lhs_operand, a_sets_[set]);
+    for (const Part& part : parts_) {
+      EmitOperandOps(r_.rhs, r_.rhs_ops, r_.rhs_operand, part.b_sets[set]);
+    }
+  }
+
+  // Tells the compiler's instruction scheduler to issue what EmitOperands()
+  // emitted for a multiplication before the matrix instructions of that
+  // multiplication, which were emitted just before this.
+  //
+  // Left alone, the compiler issues each of those instructions just before
+  // the matrix instruction that takes its result, also across a scheduling
+  // barrier. Matrix instructions follow each other without a wait only if
+  // nothing else is issued in between. Measured for f32 on an MI355X at
+  // 1024x1024x1024 with the five fastest kernels: one that scales A and
+  // negates B took 5.2 to 9.6 us more than the plain kernel's 24 to 28 us
+  // with those instructions among the matrix instructions, and 0.8 to 2.8 us
+  // more with them in front.
+  //
+  // The order is one of its own (the second number of a group), next to the
+  // orders of EmitInterleaving() and EmitStoreInterleaving(), which say
+  // nothing about these instructions. A group takes the instructions of its
+  // kind that are there, up to its size: the first one is given the most
+  // that the operations can be, one instruction per operation and value.
+  void EmitOperandsFirst() {
+    const int set = SetOf(Registers::kCurrent);
+    int64_t instructions = r_.lhs_ops.size() * SizeOf(a_sets_[set]);
+    for (const Part& part : parts_) {
+      instructions += r_.rhs_ops.size() * SizeOf(part.b_sets[set]);
+    }
+    if (instructions == 0) {
+      return;
+    }
+    using Kind = mlir::ROCDL::SchedGroupMask;
+    constexpr uint32_t kOrder = 1;
+    mlir::ROCDL::SchedGroupBarrier::create(
+        b_, loc_, Kind::valu, static_cast<uint32_t>(instructions), kOrder);
+    mlir::ROCDL::SchedGroupBarrier::create(
+        b_, loc_, Kind::mfma_wmma, static_cast<uint32_t>(counts_.mmas), kOrder);
+  }
+
+  // Multiplies the operands of the product in the registers and adds the
+  // product to the accumulator, part by part. `last` for the multiplication
+  // that completes the accumulator, see LastOrder().
+  void EmitGemm(bool last = false) {
     const int set = SetOf(Registers::kCurrent);
     for (const Part& part : parts_) {
-      fly::GemmOp::create(b_, loc_, mma_atom_, part.c_regs,
-                          mlir::ValueRange{a_sets_[set]},
-                          mlir::ValueRange{part.b_sets[set]}, part.c_regs,
-                          fly::GemmTraversalOrderAttr(), mlir::Value());
+      fly::GemmOp::create(
+          b_, loc_, mma_atom_, part.c_regs, mlir::ValueRange{a_sets_[set]},
+          mlir::ValueRange{part.b_sets[set]}, part.c_regs,
+          fly::GemmTraversalOrderAttr(),
+          last ? LastOrder(part, r_.tile_k / r_.mma.k) : mlir::Value());
     }
+    EmitOperandsFirst();
   }
 
   // A copy that moves `values` f32 values that are next to each other in
@@ -2227,7 +2897,6 @@ class KernelEmitter {
   // tile it is computed in. The operand and the output move alike, see
   // MatchTiles().
   mlir::Value EmitOffset(xtile::TiledBufferInterface op, int dim) {
-    mlir::Value offset = mapping_.lookup(op.getOffsets()[dim]);
     const bool along_m =
         op.getOperation() == r_.lhs.getOperation()
             ? dim == r_.a_dims[0]
@@ -2236,6 +2905,14 @@ class KernelEmitter {
         op.getOperation() == r_.rhs.getOperation()
             ? dim == r_.b_dims[0]
             : op.getOperation() != r_.lhs.getOperation() && dim == 1;
+    return EmitOffset(op, dim, along_m, along_n);
+  }
+
+  // The same for a dimension of a buffer that runs along M of the product
+  // if `along_m`, along N if `along_n`.
+  mlir::Value EmitOffset(xtile::TiledBufferInterface op, int dim, bool along_m,
+                         bool along_n) {
+    mlir::Value offset = mapping_.lookup(op.getOffsets()[dim]);
     if (!(along_m && r_.shift_m) && !(along_n && r_.shift_n)) {
       return offset;
     }
@@ -2363,6 +3040,10 @@ class KernelEmitter {
   // with the parts.
   std::array<mlir::Value, 2> a_sets_;
   int current_set_ = 0;
+  // How many matrix instructions the last multiplication runs along K for
+  // each place of the tile of C: the ones that complete the accumulator. 0
+  // if the kernel multiplies in a loop only, see EmitStoreInterleaving().
+  int64_t last_k_steps_ = 0;
   // The parts of the tile along N, see Emit().
   std::vector<Part> parts_;
 };

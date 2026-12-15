@@ -27,6 +27,7 @@ limitations under the License.
 #include "llvm/ADT/ArrayRef.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -36,6 +37,7 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/flydsl/transforms/passes.h"
 #include "xla/codegen/emitters/ir/xla_dialect.h"
 #include "xla/codegen/emitters/transforms/passes.h"
+#include "xla/codegen/xtile/ir/transforms/passes.h"
 #include "xla/codegen/xtile/ir/xtile_dialect.h"
 #include "xla/codegen/xtile/ir/xtile_ops.h"
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
@@ -45,10 +47,13 @@ namespace xla::gpu {
 
 void RegisterXTileDialects(mlir::DialectRegistry& registry) {
   // The tensor dialect is not something the lowering supports. XLA uses it to
-  // mask partial tiles, and such a module has to parse to be refused.
+  // mask partial tiles, and such a module has to parse to be refused. The
+  // same goes for the math dialect, which XLA writes exp, tanh and the like
+  // with.
   registry.insert<xtile::XTileDialect, XlaDialect,
                   mlir::stablehlo::StablehloDialect, mlir::arith::ArithDialect,
-                  mlir::scf::SCFDialect, mlir::tensor::TensorDialect>();
+                  mlir::math::MathDialect, mlir::scf::SCFDialect,
+                  mlir::tensor::TensorDialect>();
 }
 
 namespace {
@@ -72,6 +77,11 @@ void CreateXTileToFlyPipeline(
     mlir::OpPassManager* pm,
     const stream_executor::RocmComputeCapability& rocm_cc,
     FlyLoadPath load_path) {
+  // The elementwise operations that XLA fuses around a product arrive as
+  // stablehlo. This turns them into arith operations, as it does for the
+  // other backends that compile XTile, so that an operation means the same
+  // in every one of them. The lowering to Fly IR takes the arith operations.
+  pm->addPass(xtile::createStablehloLowerToArithPass());
   XTileLowerToFlyPassOptions options;
   options.gfx_version_ = rocm_cc.gfx_version();
   options.load_path_ = ToPassOption(load_path);

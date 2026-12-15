@@ -53,10 +53,12 @@
 // CHECK: fly.gemm
 // CHECK: fly.gemm
 // CHECK: }
-// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]],
+// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %{{[^)]*}}) :
 //
 // Then the 4 that are left, from where the sixth tile starts: one matrix
-// instruction along K, with registers of its own for A and B.
+// instruction along K, with registers of its own for A and B. This is the
+// multiplication that completes the accumulator, so it is the one that has
+// the order which completes it bit by bit, not the last one of whole tiles.
 // CHECK: %[[TAIL:.*]] = arith.constant 5 : index
 // CHECK: xla.apply_indexing #{{.*}}(%[[PID]], %[[PID]]){{\[}}%[[TAIL]]{{\]}}
 // CHECK: %[[TAIL_MMA:.*]] = fly.make_tiled_mma(%[[MMA_ATOM]],
@@ -70,7 +72,8 @@
 // CHECK: %[[B_TAIL:.*]] = fly.mma.make_fragment(b, %[[TAIL_MMA]], %[[B_VIEW]])
 // CHECK: %[[B_TO:.*]] = fly.tiled_copy.retile(%{{.*}}, %[[B_TAIL]])
 // CHECK: fly.copy(%{{[^,]*}}, %{{[^,]*}}, %[[B_TO]]) :
-// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_TAIL]], %[[B_TAIL]], %[[C_REGS]])
+// CHECK: %[[LAST_ORDER:.*]] = fly.static : !fly.layout<(2,1,1,2):(2,4,4,1)>
+// CHECK: fly.gemm(%[[MMA_ATOM]], %[[C_REGS]], %[[A_TAIL]], %[[B_TAIL]], %[[C_REGS]]) traversalLayout = %[[LAST_ORDER]]
 // CHECK-NOT: fly.gemm
 // CHECK: gpu.return
 
