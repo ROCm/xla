@@ -125,37 +125,49 @@ class TritonTopKTestBase : public HloPjRtGpuTestBase {
 class TritonTopKTest : public TritonTopKTestBase,
                        public ::testing::WithParamInterface<TopKCase> {};
 
-// Total order puts +0 above -0. MakeF32Input rows always have positive values
-// above their zeros, so the zeros are checked on their own.
-TEST_F(TritonTopKTestBase, OrdersPositiveZeroAboveNegativeZero) {
-  const std::string hlo = R"(
+class TritonTopKSignedZeroTest
+    : public TritonTopKTestBase,
+      public ::testing::WithParamInterface<PrimitiveType> {};
+
+// MakeF32Input rows have enough positive values to exclude both zeros.
+TEST_P(TritonTopKSignedZeroTest, OrdersPositiveZeroAboveNegativeZero) {
+  const PrimitiveType type = GetParam();
+  const std::string hlo = absl::Substitute(
+      R"(
 HloModule topk
 
 ENTRY main {
-  x = f32[4] parameter(0)
-  ROOT topk = (f32[2], s32[2]) topk(x), k=2, largest=true
-})";
+  x = $0[4] parameter(0)
+  ROOT topk = ($0[2], s32[2]) topk(x), k=2, largest=true
+})",
+      primitive_util::LowercasePrimitiveTypeName(type));
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized,
                        GetOptimizedModule(hlo, ConfigWithTritonTopK(true)));
   EXPECT_TRUE(HasTritonTopKFusion(*optimized));
   ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<VerifiedHloModule> module,
       ParseAndReturnVerifiedModule(hlo, ConfigWithTritonTopK(true)));
-  const Literal input = LiteralUtil::CreateR1<float>({-0.0f, 0.0f, -1, -2});
+  ASSERT_OK_AND_ASSIGN(
+      const Literal input,
+      LiteralUtil::CreateR1<float>({-0.0f, 0.0f, -1, -2}).Convert(type));
   ASSERT_OK_AND_ASSIGN(Literal result, Execute(std::move(module), {&input}));
   std::vector<Literal> outputs = result.DecomposeTuple();
   ASSERT_EQ(outputs.size(), 2);
-  ASSERT_OK_AND_ASSIGN(
-      Literal bits, outputs[0].BitcastConvert(ShapeUtil::MakeShape(U32, {2})));
-  EXPECT_TRUE(LiteralTestUtil::Equal(
-      LiteralUtil::CreateR1<uint32_t>({0x00000000, 0x80000000}), bits));
+  const Literal expected_bits =
+      type == BF16 ? LiteralUtil::CreateR1<uint16_t>({0x0000, 0x8000})
+                   : LiteralUtil::CreateR1<uint32_t>({0x00000000, 0x80000000});
+  ASSERT_OK_AND_ASSIGN(Literal bits,
+                       outputs[0].BitcastConvert(expected_bits.shape()));
+  EXPECT_TRUE(LiteralTestUtil::Equal(expected_bits, bits));
   EXPECT_TRUE(LiteralTestUtil::Equal(LiteralUtil::CreateR1<int32_t>({1, 0}),
                                      outputs[1]));
 }
 
-// The Triton TopK must give the same bits as the default TopK path, which
-// sorts with a total order.
-TEST_P(TritonTopKTest, MatchesDefaultPathBitForBit) {
+INSTANTIATE_TEST_SUITE_P(TritonTopKTestSuite, TritonTopKSignedZeroTest,
+                         ::testing::Values(F32, BF16));
+
+// Use the default path to identify the winning indices under total order.
+TEST_P(TritonTopKTest, MatchesDefaultIndicesAndPreservesValues) {
   const TopKCase& c = GetParam();
   std::vector<int64_t> out_dims = c.dims;
   out_dims.back() = c.k;
@@ -197,10 +209,27 @@ ENTRY main {
       ShapeUtil::MakeShape(c.type == BF16 ? U16 : U32, out_dims);
   ASSERT_OK_AND_ASSIGN(Literal triton_bits,
                        triton_result[0].BitcastConvert(bits_shape));
-  ASSERT_OK_AND_ASSIGN(Literal default_bits,
-                       default_result[0].BitcastConvert(bits_shape));
-  EXPECT_TRUE(LiteralTestUtil::Equal(default_bits, triton_bits));
-  EXPECT_TRUE(LiteralTestUtil::Equal(default_result[1], triton_result[1]));
+  ASSERT_TRUE(LiteralTestUtil::Equal(default_result[1], triton_result[1]));
+  if (c.type == BF16) {
+    // The default packed sort converts its winners through F32, which can
+    // canonicalize BF16 NaNs. Check the selected input bits directly.
+    ASSERT_OK_AND_ASSIGN(
+        Literal input_bits,
+        input.BitcastConvert(ShapeUtil::MakeShape(U16, c.dims)));
+    const auto indices = default_result[1].data<int32_t>();
+    const auto source = input_bits.data<uint16_t>();
+    const auto values = triton_bits.data<uint16_t>();
+    const int64_t n = c.dims.back();
+    for (int64_t i = 0; i < ShapeUtil::ElementsIn(bits_shape); ++i) {
+      ASSERT_GE(indices[i], 0);
+      ASSERT_LT(indices[i], n);
+      EXPECT_EQ(values[i], source[(i / c.k) * n + indices[i]]) << i;
+    }
+  } else {
+    ASSERT_OK_AND_ASSIGN(Literal default_bits,
+                         default_result[0].BitcastConvert(bits_shape));
+    EXPECT_TRUE(LiteralTestUtil::Equal(default_bits, triton_bits));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(TritonTopKTestSuite, TritonTopKTest,
