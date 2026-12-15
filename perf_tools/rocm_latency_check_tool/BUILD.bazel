@@ -1,0 +1,144 @@
+# Bazel package for the ROCm latency check tool. It is not part of this repo's
+# (non-Bazel) tree: stage_bazel_pkg.sh copies it into an XLA checkout as
+# _rocm_latency_rbe/BUILD, where the hermetic ROCm toolchain and the ROCm RBE
+# pool properties below resolve. See README.md, "Running on RBE with Bazel".
+
+load("@config_rocm_hipcc//rocm:build_defs.bzl", "rocm_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//xla/tsl/platform:build_config_root.bzl", "tf_exec_properties")
+
+package(default_visibility = ["//visibility:public"])
+
+# "manual" keeps the benchmarks out of //... wildcards; "external" marks them as
+# not part of any CI test set.
+TAGS = [
+    "external",
+    "gpu",
+    "manual",
+    "requires-gpu-amd",
+    "requires-gpu-rocm",
+]
+
+MULTI_GPU_TAGS = TAGS + ["multi_gpu"]
+
+# rocm_library compiles with "-x rocm", so the HIP kernel and wall_clock64()
+# build with the hermetic hipcc toolchain for --repo_env=TF_ROCM_AMDGPU_TARGETS.
+rocm_library(
+    name = "rocm_latency_check_lib",
+    srcs = ["rocm_latency_check_tool.cpp"],
+    # XLA builds its own sources with -Wall -Werror (--config=warnings); this
+    # standalone tool is not written to that bar.
+    copts = ["-Wno-error"],
+    alwayslink = 1,  # main() lives here
+    deps = ["@local_config_rocm//rocm:hip"],
+)
+
+cc_binary(
+    name = "rocm_latency_check_tool",
+    linkopts = ["-pthread"],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    deps = [
+        ":rocm_latency_check_lib",
+        # rpath into the runfiles' ROCm libs, so the binary runs on a worker
+        # that has no ROCm installation of its own.
+        "@local_config_rocm//rocm:rocm_rpath",
+    ],
+)
+
+sh_test(
+    name = "latency_check_1gpu",
+    size = "enormous",
+    srcs = ["rbe_test.sh"],
+    args = [
+        "bench",
+        "$(rootpath :rocm_latency_check_tool)",
+        "--num-gpus",
+        "1",
+        "--duration-sec",
+        "30",
+    ],
+    data = [":rocm_latency_check_tool"],
+    exec_properties = tf_exec_properties({"tags": TAGS}),
+    tags = TAGS,
+)
+
+# The multi_gpu tag routes these to the pool named by
+# --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL. On Buildbarn that is
+# linux_x64_multigpu_4 or linux_x64_multigpu_8 (dev_tools/run_test.sh defaults
+# to EngFlow's name); :latency_check_8gpu needs the eight-GPU one, since the
+# tool exits non-zero when it finds fewer devices than --num-gpus.
+sh_test(
+    name = "latency_check_2gpu",
+    size = "enormous",
+    srcs = ["rbe_test.sh"],
+    args = [
+        "bench",
+        "$(rootpath :rocm_latency_check_tool)",
+        "--num-gpus",
+        "2",
+        "--d2d-peer",
+        "--duration-sec",
+        "30",
+    ],
+    data = [":rocm_latency_check_tool"],
+    exec_properties = tf_exec_properties({"tags": MULTI_GPU_TAGS}),
+    tags = MULTI_GPU_TAGS,
+)
+
+sh_test(
+    name = "latency_check_4gpu",
+    size = "enormous",
+    srcs = ["rbe_test.sh"],
+    args = [
+        "bench",
+        "$(rootpath :rocm_latency_check_tool)",
+        "--num-gpus",
+        "4",
+        "--d2d-peer",
+        "--duration-sec",
+        "30",
+    ],
+    data = [":rocm_latency_check_tool"],
+    exec_properties = tf_exec_properties({"tags": MULTI_GPU_TAGS}),
+    tags = MULTI_GPU_TAGS,
+)
+
+sh_test(
+    name = "latency_check_8gpu",
+    size = "enormous",
+    srcs = ["rbe_test.sh"],
+    args = [
+        "bench",
+        "$(rootpath :rocm_latency_check_tool)",
+        "--num-gpus",
+        "8",
+        "--d2d-peer",
+        "--duration-sec",
+        "30",
+    ],
+    data = [":rocm_latency_check_tool"],
+    exec_properties = tf_exec_properties({"tags": MULTI_GPU_TAGS}),
+    tags = MULTI_GPU_TAGS,
+)
+
+# The dynamic hardware-queue A/B of README.md's "Regression validation".
+sh_test(
+    name = "validate",
+    size = "enormous",
+    srcs = ["rbe_test.sh"],
+    args = [
+        "validate",
+        "$(rootpath :rocm_latency_check_tool)",
+        "$(rootpath validate.sh)",
+    ],
+    data = [
+        "validate.sh",
+        ":rocm_latency_check_tool",
+    ],
+    exec_properties = tf_exec_properties({"tags": TAGS}),
+    tags = TAGS,
+)

@@ -60,8 +60,8 @@ exercises the same runtime paths XLA does:
 
 ## Building
 
-Single source file, no build system — compile with `hipcc` (no math libraries to
-link; `-pthread` is needed for `std::thread`):
+Single source file — compile it with `hipcc` (no math libraries to link;
+`-pthread` is needed for `std::thread`):
 
 ```bash
 hipcc -O3 -std=c++17 rocm_latency_check_tool.cpp -pthread -o rocm_latency_check_tool
@@ -70,6 +70,132 @@ hipcc -O3 -std=c++17 rocm_latency_check_tool.cpp -pthread -o rocm_latency_check_
 Requirements:
 
 - An AMD GPU (or several) and a ROCm installation providing `hipcc`. No hipBLASLt.
+
+Without a local ROCm or a local GPU, build and run it on the ROCm RBE pools
+instead — see below.
+
+## Running on RBE with Bazel
+
+[`BUILD.bazel`](BUILD.bazel) packages the tool as a HIP binary plus three test
+targets. It builds against the **hermetic** ROCm of an XLA checkout and runs on
+the ROCm RBE GPU pools, so neither a local ROCm install nor a local GPU is
+needed, and the ROCm version under test is a flag rather than a system
+installation.
+
+| Target | Pool | Runs |
+| --- | --- | --- |
+| `latency_check_1gpu` | single-GPU | `--num-gpus 1 --duration-sec 30` |
+| `latency_check_2gpu` | multi-GPU | `--num-gpus 2 --d2d-peer --duration-sec 30` |
+| `latency_check_4gpu` | multi-GPU | `--num-gpus 4 --d2d-peer --duration-sec 30` |
+| `latency_check_8gpu` | multi-GPU | `--num-gpus 8 --d2d-peer --duration-sec 30` |
+| `validate` | single-GPU | [`validate.sh`](validate.sh)'s dynamic hardware-queue A/B |
+
+`rbe_test.sh` appends `$LATENCY_FLAGS` after a target's own arguments, and the
+tool's parser takes the last occurrence of a flag, so a run can override any of
+them — including turning `--d2d-peer` back off with `--no-d2d-peer`. The perf
+nightly does exactly that (`--duration-sec 180 --no-d2d-peer`): its
+`latency.csv` is a continuous published series, and `perf-metrics/trends.py`
+keys rows by `(mode, num_gpus)` alone, so a peer-copy run would merge into the
+intra-device history and read as a step regression that is really a config
+change.
+
+This repo is not a Bazel workspace, so the package is staged into an XLA
+checkout (as the untracked directory `_rocm_latency_rbe/`, with the sources
+symlinked back here) and run through
+[`dev_tools/run_test.sh`](../../dev_tools/README.md), which supplies the ROCm
+configs, the hermetic toolchain and CI's remote-cache keys:
+
+```bash
+# <dir|ref>: an XLA checkout, or a git ref to check out into worktrees/<ref>.
+perf_tools/rocm_latency_check_tool/stage_bazel_pkg.sh --xla origin/main
+
+dev_tools/run_test.sh --xla origin/main --config=rocm_rbe_internal \
+  //_rocm_latency_rbe:latency_check_1gpu \
+  --test_output=all --nocache_test_results \
+  --remote_download_regex='.*/testlogs/_rocm_latency_rbe/.*'
+```
+
+Rerun `stage_bazel_pkg.sh` only after adding or removing a file; edits to the
+sources here are picked up through the symlinks.
+
+Two flags above are not optional for benchmarking:
+
+- `--nocache_test_results` — the RBE config caches passing test results, so
+  without it a second run replays the first run's numbers.
+- `--remote_download_regex=...` — `run_test.sh` builds with
+  `--remote_download_minimal`, so the test log and the CSV are only fetched
+  back for paths matching it.
+
+The console report is in the test log; the CSV lands in
+`bazel-testlogs/_rocm_latency_rbe/<target>/test.outputs/<target>.csv`. The log
+starts with the worker's hostname and GPU partitioning (compute/memory
+partition, CUs, XCCs, VRAM), so every result says which machine produced it.
+
+`latency_check_2gpu`, `latency_check_4gpu` and `latency_check_8gpu` go to the
+multi-GPU pool named by
+`TF_ROCM_RBE_MULTI_GPU_POOL`. On Buildbarn those pools are
+`linux_x64_multigpu_4` and `linux_x64_multigpu_8`, but `run_test.sh` sets
+`linux_x64_multi4`, so a Buildbarn run needs an explicit
+`--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4` (or `_8`) — without
+it the test fails to schedule with
+`No workers exist for ... Pool linux_x64_multi4`. Keep the override on every run
+of a series: it reruns the ROCm repository rule. `latency_check_8gpu` needs the
+eight-GPU pool specifically: the tool exits non-zero when `hipGetDeviceCount`
+reports fewer devices than `--num-gpus`.
+
+### Note: the tool exits with `_Exit`, skipping HIP runtime teardown
+
+With the hermetic ROCm that `openxla/xla` main currently pins (HIP
+`7.17.26434`), the process segfaulted **after** printing its last line
+(`Task0 byte-checksum=`), reproducibly, on every RBE worker tried — so a
+complete, correct run still reported `FAILED`. Under
+`--test_env=AMD_LOG_LEVEL=3` every HIP call the tool makes returns
+`hipSuccess` (`hipFree`, `hipStreamDestroy`, `hipHostFree`) and no further HIP
+call is logged before the crash: it happens in the runtime's own process
+teardown, not in anything the tool does.
+
+`main` therefore calls `std::_Exit` once the benchmark has returned and
+released all its GPU resources, which skips that teardown. If a future ROCm
+makes the tool crash *before* its final line, that is a real failure and the
+test will still report it.
+
+### Tuning a run without touching the BUILD
+
+Tool flags are appended per run, and HIP runtime variables are passed straight
+through — the same split `validate.sh` uses:
+
+```bash
+dev_tools/run_test.sh --xla origin/main --config=rocm_rbe_internal \
+  //_rocm_latency_rbe:latency_check_1gpu \
+  --test_output=all --nocache_test_results \
+  --remote_download_regex='.*/testlogs/_rocm_latency_rbe/.*' \
+  --test_env=LATENCY_FLAGS="--streams-per-gpu 64 --consumer-threads 64 --busy-kernel-ns 0 --skip-h2d --skip-d2d --skip-d2h" \
+  --test_env=DEBUG_HIP_DYNAMIC_QUEUES=0
+```
+
+`LATENCY_FLAGS` is appended after the target's own flags, so it overrides them.
+A run longer than the test timeout also needs `--test_timeout=<seconds>`.
+
+### Comparing ROCm versions on RBE
+
+The hermetic ROCm tarball is a repo env, so a cross-version comparison is two
+runs of the *same* target rather than one binary per ROCm installation. Stamp
+each run with a matching label so the CSV rows can be told apart:
+
+```bash
+for v in 7.2.2 7.15; do
+  dev_tools/run_test.sh --xla origin/main --config=rocm_rbe_internal \
+    //_rocm_latency_rbe:latency_check_1gpu \
+    --test_output=all --nocache_test_results \
+    --remote_download_regex='.*/testlogs/_rocm_latency_rbe/.*' \
+    --repo_env=ROCM_DISTRO_URL="<tarball URL for $v>" \
+    --test_env=LATENCY_LABEL="$v"
+done
+```
+
+Keep the `--repo_env=ROCM_DISTRO_URL=` override on *every* run of a series: it
+reruns the ROCm repository rule, so dropping it on the next run re-extracts the
+default tarball.
 
 ## Usage
 
@@ -121,6 +247,7 @@ Flags accept both `--flag value` and `--flag=value`.
 | `--reduced-d2h-bytes N` | `11800` | Bytes copied back when reduced-D2H is enabled. |
 | `--d2d-bytes N` | `0` | Bytes for the D2D copy. `0` = mirror the input (B) size. |
 | `--d2d-peer` | off | Make D2D a cross-GPU copy to the neighbor device. Requires `--num-gpus >= 2`. |
+| `--no-d2d-peer` | | Keep D2D on the same GPU. Lets a caller undo a target's `--d2d-peer` via `LATENCY_FLAGS`. |
 | `--preload-weights` | off | Copy weights A to GPU once at startup instead of H2D'ing them every request. |
 | `--no-preload-weights` | | H2D weights A every request. |
 | `--extra-h2d-bytes N` | `0` | Bytes for each extra H2D copy. `0` disables extra H2D traffic. |
@@ -240,6 +367,9 @@ Columns:
 3. Compare the `final` rows (or the percentile columns) across `label`s to spot
    latency/throughput regressions between ROCm versions.
 
+On RBE this needs no per-version binary: the ROCm tarball is a build flag, see
+[Comparing ROCm versions on RBE](#comparing-rocm-versions-on-rbe).
+
 ## Regression validation (`validate.sh`)
 
 `validate.sh` is a small harness that runs the **same** binary under several
@@ -255,6 +385,9 @@ Run it against a built binary:
 bash validate.sh ./rocm_latency_check_tool           # the built binary
 DURATION=20 bash validate.sh ./rocm_latency_check_tool
 ```
+
+On RBE it is the `//_rocm_latency_rbe:validate` target; `--test_env=DURATION=20`
+sets the per-run duration there.
 
 It ships with one worked usage case — the HIP dynamic hardware-queue regression
 below — and is structured so you can add more comparisons by copying that block.
