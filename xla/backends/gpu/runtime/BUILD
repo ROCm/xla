@@ -4561,6 +4561,7 @@ cc_library(
         ":host_send_recv_thunk",
         ":host_to_device_copy_thunk",
         ":infeed_thunk",
+        ":kernel_spec_table",
         ":kernel_thunk",
         ":legacy_custom_call_thunk",
         ":memset_thunk",
@@ -5284,6 +5285,7 @@ cc_library(
     hdrs = ["custom_kernel_thunk.h"],
     deps = [
         ":command",
+        ":kernel_spec_table",
         ":print_buffer_contents",
         ":thunk",
         ":thunk_proto_cc",
@@ -5305,6 +5307,7 @@ cc_library(
         "//xla/stream_executor:tensor_map",
         "//xla/stream_executor/gpu:tma_metadata",
         "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/log",
