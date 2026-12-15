@@ -34,12 +34,17 @@
 # That makes the model full MHA and so NOT comparable with its 1/2/4-GPU
 # modules; see the README's collection-status note.
 #
-# fp8 is NOT available here. decode.py asserts against it outright:
+# fp8 is refused by this entry point. decode.py asserts against it outright:
 #
 #     assert config.quantization != "fp8",       "... not supported in decode.py yet"
 #     assert config.quantization != "nanoo_fp8", "... not supported in decode.py yet"
 #
-# which is why the corpus's three FP8 variants are training-only.
+# The guard is decode.py's alone, not a limit of the engine: decode_multi.py
+# builds the same MaxEngine without it and does emit genuinely quantized
+# modules under quantization=fp8. It forces per_device_batch_size>=5 though
+# (hardcoded _NUM_STREAMS=5), so its modules are not shape-comparable with the
+# batch-1 ones here, which is why the corpus's three FP8 variants stay
+# training-only. See the README's collection-status caveats.
 set -uo pipefail
 
 MT=$1 PY=$2 TOKENIZER=$3 MODEL=$4 NDEV=$5 DUMP=$6

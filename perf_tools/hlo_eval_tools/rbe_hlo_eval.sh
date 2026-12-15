@@ -114,7 +114,9 @@ EOF
   printf '%s\n' 'load("@rules_shell//shell:sh_test.bzl", "sh_test")' \
     'load("//xla/tsl/platform:build_config_root.bzl", "tf_exec_properties")' > "$XLA_DIR/$pkg/BUILD"
   leaves=("${LEAVES[@]}")
-  [ "${#leaves[@]}" -gt 0 ] || leaves=($(cd "$mdir" && echo inference/*gpu training))
+  # Every model splits training by device count now; the bare `training` is
+  # kept for a model added without that split.
+  [ "${#leaves[@]}" -gt 0 ] || leaves=($(cd "$mdir" && echo inference/*gpu training/*gpu training))
   for leaf in "${leaves[@]}"; do
     files=("$mdir/$leaf"/*.txt "$mdir/$leaf"/*.hlo)
     n=$( ((${#files[@]})) && grep -om1 'num_partitions=[0-9]*' "${files[0]}" | cut -d= -f2 || true)

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 #
-# run_1gpu_perf_under.sh - `bazel run --run_under` shim for run_1gpu_perf.sh.
+# run_perf_under.sh - `bazel run --run_under` shim for run_perf.sh.
+#
+# Invoked once per device count by the nightly
+# (.github/workflows/rocm_xla_perf_nightly.yml), which sets HLO_EVAL_GPUS.
 #
 # Usage:
 #   bazel run -c opt <flags> \
-#     --run_under=/abs/path/to/run_1gpu_perf_under.sh \
+#     --run_under=/abs/path/to/run_perf_under.sh \
 #     //xla/tools/multihost_hlo_runner:hlo_runner_main
 #
 # Bazel appends the binary it just built *after* the --run_under command's own
-# arguments, so the runner arrives here as $1 and run_1gpu_perf.sh's
-# <runner> <results-dir> [num_repeats] order cannot be expressed directly.
+# arguments, so the runner arrives here as $1 and run_perf.sh's
+# <gpus> <runner> <results-dir> [num_repeats] order cannot be expressed directly.
 # This shim reorders them, which also keeps the hlo_runner_main path out of the
 # workflow entirely: no reconstructing it from `bazel info output_base`.
 #
@@ -20,6 +23,7 @@
 #                      absolute: `bazel run` starts the command in the runfiles
 #                      tree, not in the directory bazel was invoked from.
 #   HLO_EVAL_REPEATS   Executions per module (default 5).
+#   HLO_EVAL_GPUS      Device count: 1, 2, 4 or 8 (default 1).
 
 set -uo pipefail
 
@@ -34,4 +38,4 @@ esac
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-exec "$HERE/run_1gpu_perf.sh" "$1" "$HLO_EVAL_OUT" "${HLO_EVAL_REPEATS:-5}"
+exec "$HERE/run_perf.sh" "${HLO_EVAL_GPUS:-1}" "$1" "$HLO_EVAL_OUT" "${HLO_EVAL_REPEATS:-5}"
