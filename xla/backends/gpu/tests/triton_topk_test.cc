@@ -25,12 +25,14 @@ limitations under the License.
 #include <gtest/gtest.h>
 #include "absl/algorithm/container.h"
 #include "absl/log/check.h"
+#include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"  // IWYU pragma: keep
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/substitute.h"
+#include "xla/backends/gpu/codegen/triton/support.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -38,6 +40,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/literal.h"
+#include "xla/literal_util.h"
 #include "xla/primitive_util.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/hlo_module_config.h"
@@ -100,9 +103,17 @@ Literal MakeF32Input(const Shape& shape) {
   return input;
 }
 
-class TritonTopKTest : public HloPjRtGpuTestBase,
-                       public ::testing::WithParamInterface<TopKCase> {
+class TritonTopKTestBase : public HloPjRtGpuTestBase {
  protected:
+  void SetUp() override {
+    HloPjRtGpuTestBase::SetUp();
+    absl::Status triton_support = EnsureTritonSupportsComputeCapability(
+        device_description().gpu_compute_capability());
+    if (!triton_support.ok()) {
+      GTEST_SKIP() << triton_support;
+    }
+  }
+
   HloModuleConfig ConfigWithTritonTopK(bool enable) {
     HloModuleConfig config = GetModuleConfigForTest();
     config.mutable_debug_options().set_xla_gpu_experimental_enable_triton_topk(
@@ -110,6 +121,37 @@ class TritonTopKTest : public HloPjRtGpuTestBase,
     return config;
   }
 };
+
+class TritonTopKTest : public TritonTopKTestBase,
+                       public ::testing::WithParamInterface<TopKCase> {};
+
+// Total order puts +0 above -0. MakeF32Input rows always have positive values
+// above their zeros, so the zeros are checked on their own.
+TEST_F(TritonTopKTestBase, OrdersPositiveZeroAboveNegativeZero) {
+  const std::string hlo = R"(
+HloModule topk
+
+ENTRY main {
+  x = f32[4] parameter(0)
+  ROOT topk = (f32[2], s32[2]) topk(x), k=2, largest=true
+})";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized,
+                       GetOptimizedModule(hlo, ConfigWithTritonTopK(true)));
+  EXPECT_TRUE(HasTritonTopKFusion(*optimized));
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<VerifiedHloModule> module,
+      ParseAndReturnVerifiedModule(hlo, ConfigWithTritonTopK(true)));
+  const Literal input = LiteralUtil::CreateR1<float>({-0.0f, 0.0f, -1, -2});
+  ASSERT_OK_AND_ASSIGN(Literal result, Execute(std::move(module), {&input}));
+  std::vector<Literal> outputs = result.DecomposeTuple();
+  ASSERT_EQ(outputs.size(), 2);
+  ASSERT_OK_AND_ASSIGN(
+      Literal bits, outputs[0].BitcastConvert(ShapeUtil::MakeShape(U32, {2})));
+  EXPECT_TRUE(LiteralTestUtil::Equal(
+      LiteralUtil::CreateR1<uint32_t>({0x00000000, 0x80000000}), bits));
+  EXPECT_TRUE(LiteralTestUtil::Equal(LiteralUtil::CreateR1<int32_t>({1, 0}),
+                                     outputs[1]));
+}
 
 // The Triton TopK must give the same bits as the default TopK path, which
 // sorts with a total order.
@@ -165,10 +207,12 @@ INSTANTIATE_TEST_SUITE_P(TritonTopKTestSuite, TritonTopKTest,
                          ::testing::Values(
                              // The row is padded to 1024 elements.
                              TopKCase{F32, {64, 1000}, 8},
+                             TopKCase{BF16, {64, 1000}, 8},
                              // Rank 1.
                              TopKCase{F32, {1000}, 4},
                              // The longest row and the largest k.
-                             TopKCase{F32, {4, 16384}, 128}),
+                             TopKCase{F32, {4, 16384}, 128},
+                             TopKCase{BF16, {4, 16384}, 128}),
                          CaseName);
 
 }  // namespace

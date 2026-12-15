@@ -159,9 +159,6 @@ bool IsTritonTopKCall(const HloInstruction& instr,
           values_shape.dimensions().first(rank - 1)) {
     return false;
   }
-  if (input_shape.element_type() != F32) {
-    return false;
-  }
   return hlo_instruction_utils::GetTopKOrder(topk) == ComparisonOrder::kTotal &&
          CanTritonHandleTopK(input_shape, values_shape.dimensions().back(),
                              /*largest=*/true);

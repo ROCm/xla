@@ -4526,6 +4526,7 @@ xla_cc_test(
     srcs = ["topk_rewriter_triton_test.cc"],
     deps = [
         ":topk_rewriter_triton",
+        "//xla:xla_data_proto_cc",
         "//xla/hlo/analysis:symbolic_map",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:hlo_hardware_independent_test_base",

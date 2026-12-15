@@ -43,6 +43,7 @@ limitations under the License.
 #include "xla/service/hlo_cost_analysis.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu_device_info_for_tests.h"
+#include "xla/xla_data.pb.h"
 
 namespace xla {
 namespace gpu {
@@ -209,10 +210,19 @@ TEST_F(TopKRewriterTritonTest, RewritesComparatorFormsOfThePipeline) {
   EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(true));
 }
 
-TEST_F(TopKRewriterTritonTest, Bf16TopKIsNotACandidate) {
+TEST_F(TopKRewriterTritonTest, Bf16TopKIsRewrittenToTritonFusion) {
   auto module = ParseCall("bf16", "64,1000", "64,8", "64,8");
-  ASSERT_OK_AND_ASSIGN(bool changed, Rewrite(module.get()));
-  EXPECT_FALSE(changed);
+  ASSERT_THAT(Rewrite(module.get()), IsOkAndHolds(true));
+  const HloInstruction* fusion =
+      module->entry_computation()->root_instruction();
+  ASSERT_EQ(fusion->opcode(), HloOpcode::kFusion);
+  ASSERT_OK_AND_ASSIGN(GpuBackendConfig backend_config,
+                       fusion->backend_config<GpuBackendConfig>());
+  EXPECT_EQ(backend_config.fusion_backend_config().kind(), "__triton");
+  const auto* topk = DynCast<HloTopKInstruction>(
+      fusion->fused_expression_root()->operand(0)->operand(0));
+  ASSERT_NE(topk, nullptr);
+  EXPECT_EQ(topk->operand(0)->shape().element_type(), BF16);
 }
 
 TEST_F(TopKRewriterTritonTest, NotRewrittenWithoutTheFlag) {

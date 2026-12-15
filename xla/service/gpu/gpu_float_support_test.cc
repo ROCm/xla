@@ -801,6 +801,43 @@ ENTRY main {
   }
 }
 
+TEST_F(FloatSupportTest, BF16TopKIsOnlyKeptInsideTritonFusions) {
+  constexpr absl::string_view kTritonFusion = R"(
+HloModule module
+
+triton_topk_computation {
+  p0 = bf16[16,256] parameter(0)
+  topk = (bf16[16,8], s32[16,8]) topk(p0), k=8, largest=true
+  values = bf16[16,8] get-tuple-element(topk), index=0
+  indices = s32[16,8] get-tuple-element(topk), index=1
+  ROOT t = (bf16[16,8], s32[16,8]) tuple(values, indices)
+}
+
+ENTRY main {
+  p0 = bf16[16,256] parameter(0)
+  ROOT fusion = (bf16[16,8], s32[16,8]) fusion(p0), kind=kCustom,
+    calls=triton_topk_computation,
+    backend_config={"fusion_backend_config":{"kind":"__triton"}}
+})";
+  constexpr absl::string_view kUnfused = R"(
+HloModule module
+
+ENTRY main {
+  p0 = bf16[16,256] parameter(0)
+  ROOT topk = (bf16[16,8], s32[16,8]) topk(p0), k=8, largest=true
+})";
+
+  for (const se::GpuComputeCapability& cc :
+       {se::GpuComputeCapability{se::CudaComputeCapability::Ampere()},
+        se::GpuComputeCapability{se::RocmComputeCapability("gfx950")}}) {
+    ASSERT_OK_AND_ASSIGN(auto fused,
+                         ParseAndReturnVerifiedModule(kTritonFusion));
+    EXPECT_FALSE(Normalize(fused.get(), cc, BF16, F32));
+    ASSERT_OK_AND_ASSIGN(auto unfused, ParseAndReturnVerifiedModule(kUnfused));
+    EXPECT_TRUE(Normalize(unfused.get(), cc, BF16, F32));
+  }
+}
+
 TEST_F(FloatSupportTest, F8FmaIsNotNormalized) {
   for (auto [type_name, low_precision_type] :
        {std::pair<absl::string_view, PrimitiveType>{"f8e4m3fn", F8E4M3FN},

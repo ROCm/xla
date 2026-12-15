@@ -31,7 +31,7 @@ limitations under the License.
 namespace xla {
 namespace gpu {
 
-// Returns true for a static F32 "TopK" call with a descending
+// Returns true for a static F32 or BF16 "TopK" call with a descending
 // total-order comparator, supported shape and GPU, and Triton TopK enabled.
 // The specializer and late decomposer leave these calls for the rewriter.
 bool IsTritonTopKCandidate(const HloInstruction& instr,
