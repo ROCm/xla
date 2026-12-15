@@ -1,0 +1,5 @@
+num_partitions=2
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_0000.jit_lgssm_filter_parallel.before_optimizations.txt
+source_sha256=b1e2a0717f256af87ef8ccc128f958859ccc02417d1546bf7083a5cf704e2192
