@@ -46,7 +46,7 @@ absl::StatusOr<InternableKernelLoaderSpec>
 InternableKernelLoaderSpec::FromProto(
     const InternableKernelLoaderSpecProto& proto,
     std::optional<se::KernelLoaderSpec::SymbolResolver> symbol_resolver,
-    const KernelSpecTable* absl_nullable table) {
+    KernelSpecTable* absl_nullable table) {
   switch (proto.spec_case()) {
     case InternableKernelLoaderSpecProto::kKernelSpec: {
       ABSL_ASSIGN_OR_RETURN(se::KernelLoaderSpec spec,
