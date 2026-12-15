@@ -20,6 +20,7 @@ limitations under the License.
 
 #include <optional>
 
+#include "absl/hash/hash_testing.h"
 #include "absl/status/status_matchers.h"
 #include "google/protobuf/unknown_field_set.h"
 #include "xla/stream_executor/cuda/cublas_lt_matmul_algorithm.h"
@@ -60,6 +61,69 @@ TEST(BlasLtMatmulAlgorithmTest, ProtoConversionAndEquality) {
   BlasLtMatmulAlgorithm modified = *round_tripped;
   modified.library_version = 120900;
   EXPECT_NE(original, modified);
+}
+
+TEST(BlasLtMatmulAlgorithmTest, HipblasLtProtoConversionAndEquality) {
+  BlasLtMatmulAlgorithm original{
+      /*library_version=*/100401,
+      /*algorithm=*/HipblasLtMatmulAlgorithm{/*solution_index=*/42},
+  };
+
+  BlasLtMatmulAlgorithmProto proto = original.ToProto();
+  EXPECT_THAT(proto, EqualsProto(R"pb(
+                library_version: 100401
+                hipblaslt { solution_index: 42 }
+              )pb"));
+  ASSERT_OK_AND_ASSIGN(std::optional<BlasLtMatmulAlgorithm> round_tripped,
+                       BlasLtMatmulAlgorithm::FromProto(proto));
+  ASSERT_TRUE(round_tripped.has_value());
+  EXPECT_EQ(original, *round_tripped);
+  EXPECT_THAT(round_tripped->ToProto(), EqualsProto(proto));
+
+  BlasLtMatmulAlgorithm other{
+      /*library_version=*/100401,
+      /*algorithm=*/HipblasLtMatmulAlgorithm{/*solution_index=*/43},
+  };
+  EXPECT_NE(original, other);
+
+  BlasLtMatmulAlgorithm cublaslt{
+      /*library_version=*/100401,
+      /*algorithm=*/cuda::CublasLtMatmulAlgorithm{},
+  };
+  EXPECT_NE(original, cublaslt);
+}
+
+TEST(BlasLtMatmulAlgorithmTest,
+     HipblasLtStreamkSchedulingProtoConversionEqualityAndHashing) {
+  BlasLtMatmulAlgorithm sk_algo{
+      /*library_version=*/100401,
+      /*algorithm=*/
+      HipblasLtMatmulAlgorithm{
+          /*solution_index=*/13973,
+          /*streamk_tile_scheduling_mode=*/1,
+      },
+  };
+
+  BlasLtMatmulAlgorithmProto proto = sk_algo.ToProto();
+  EXPECT_THAT(proto, EqualsProto(R"pb(
+                library_version: 100401
+                hipblaslt {
+                  solution_index: 13973
+                  streamk_tile_scheduling_mode: 1
+                }
+              )pb"));
+  ASSERT_OK_AND_ASSIGN(std::optional<BlasLtMatmulAlgorithm> round_tripped,
+                       BlasLtMatmulAlgorithm::FromProto(proto));
+  ASSERT_TRUE(round_tripped.has_value());
+  EXPECT_EQ(sk_algo, *round_tripped);
+
+  EXPECT_TRUE(absl::VerifyTypeImplementsAbslHashCorrectly({
+      HipblasLtMatmulAlgorithm{13973, 0},
+      HipblasLtMatmulAlgorithm{13973, 1},
+      HipblasLtMatmulAlgorithm{13973, 2},
+      HipblasLtMatmulAlgorithm{12091, 0},
+      HipblasLtMatmulAlgorithm{12091, 1},
+  }));
 }
 
 TEST(BlasLtMatmulAlgorithmTest, EmptyAlgorithmOneofIsNoAlgorithm) {

@@ -22,9 +22,20 @@ import "xla/stream_executor/cuda/cublas_lt_matmul_algorithm.proto";
 option java_multiple_files = true;
 option java_outer_classname = "BlasLtMatmulAlgorithmOuter";
 
+// ROCm-specific algorithm descriptor: a hipBLASLt solution index, valid for
+// the library version it was taken from.
+message HipblasLtMatmulAlgorithmProto {
+  int32 solution_index = 1;
+  // Optional StreamK=5 hybrid tile scheduling mode
+  // (HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT):
+  // 0 = OFF (default), 1 = ON (dynamic SK4 work-queue), 2 = AUTO.
+  optional int32 streamk_tile_scheduling_mode = 2;
+}
+
 message BlasLtMatmulAlgorithmProto {
   int64 library_version = 1;
   oneof algorithm {
     stream_executor.cuda.CublasLtMatmulAlgorithmProto cublaslt = 2;
+    HipblasLtMatmulAlgorithmProto hipblaslt = 3;
   }
 }

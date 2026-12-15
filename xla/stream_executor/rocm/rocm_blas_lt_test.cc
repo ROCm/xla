@@ -26,11 +26,13 @@ limitations under the License.
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "xla/primitive_util.h"
 #include "xla/stream_executor/blas.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/device_address_handle.h"
+#include "xla/stream_executor/gpu/blas_lt_matmul_algorithm.h"
 #include "xla/stream_executor/gpu/gpu_blas_lt.h"
 #include "xla/stream_executor/platform.h"
 #include "xla/stream_executor/platform_manager.h"
@@ -403,6 +405,119 @@ TEST_F(RocmBlasLtTest, BlockScaledGemmGetAlgorithms) {
                                      : algorithms.status().ToString());
   }
   ASSERT_OK(plan->SetAlgorithm((*algorithms)[0]));
+}
+
+TEST_F(RocmBlasLtTest, StreamkTileSchedulingExecutesAndResetsCleanly) {
+  constexpr int64_t m = 32, n = 32, k = 32;
+  constexpr size_t kWorkspaceSize = 32 * 1024 * 1024;
+  gpu::MatrixLayout a_layout(xla::F32, m, k,
+                             gpu::MatrixLayout::Order::kColumnMajor);
+  gpu::MatrixLayout b_layout(xla::F32, k, n,
+                             gpu::MatrixLayout::Order::kColumnMajor);
+  gpu::MatrixLayout c_layout(xla::F32, m, n,
+                             gpu::MatrixLayout::Order::kColumnMajor);
+  gpu::GemmConfig cfg = {
+      a_layout,                         // lhs_layout
+      b_layout,                         // rhs_layout
+      c_layout,                         // c_layout
+      c_layout,                         // output_layout
+      {1.0, 0.0},                       // alpha
+      0.0,                              // beta
+      0,                                // compute_precision
+      xla::PrecisionConfig::ALG_UNSET,  // precision_algorithm
+      std::nullopt,                     // algorithm
+      false,                            // grad_x
+      false,                            // grad_y
+      gpu::ScaleMode::kNone,            // scale_mode
+      blas::ComputationType::kF32       // compute_type
+  };
+  ASSERT_OK_AND_ASSIGN(
+      auto plan, blas_lt_->GetMatmulPlan(cfg, gpu::BlasLt::Epilogue::kDefault));
+  ASSERT_OK_AND_ASSIGN(auto algorithms,
+                       plan->GetAlgorithms(8, kWorkspaceSize));
+  ASSERT_FALSE(algorithms.empty());
+  ASSERT_OK_AND_ASSIGN(BlasLtMatmulAlgorithm base_desc,
+                       plan->GetBlasLtMatmulAlgorithm(algorithms[0]));
+  const int32_t base_sol =
+      std::get<HipblasLtMatmulAlgorithm>(base_desc.algorithm).solution_index;
+
+  std::vector<float> h_a(m * k, 1.0f);
+  std::vector<float> h_b(k * n, 1.0f);
+  DeviceAddress<float> d_a = executor_->AllocateArray<float>(h_a.size());
+  DeviceAddress<float> d_b = executor_->AllocateArray<float>(h_b.size());
+  DeviceAddress<float> d_c = executor_->AllocateArray<float>(m * n);
+  DeviceAddressBase workspace = executor_->Allocate(kWorkspaceSize);
+  DeviceAddressHandle a_keep(executor_, d_a);
+  DeviceAddressHandle b_keep(executor_, d_b);
+  DeviceAddressHandle c_keep(executor_, d_c);
+  DeviceAddressHandle workspace_keep(executor_, workspace);
+  ASSERT_OK(stream_->Memcpy(&d_a, h_a.data(), h_a.size() * sizeof(float)));
+  ASSERT_OK(stream_->Memcpy(&d_b, h_b.data(), h_b.size() * sizeof(float)));
+
+  auto execute_and_check = [&]() {
+    ASSERT_OK(stream_->MemZero(&d_c, m * n * sizeof(float)));
+    gpu::BlasLt::MemoryArgs args{
+        /*a=*/d_a,
+        /*b=*/d_b,
+        /*c=*/d_c,
+        /*d=*/d_c,
+        /*bias=*/DeviceAddressBase{},
+        /*aux=*/DeviceAddressBase{},
+        /*a_scale=*/DeviceAddressBase{},
+        /*b_scale=*/DeviceAddressBase{},
+        /*c_scale=*/DeviceAddressBase{},
+        /*d_scale=*/DeviceAddressBase{},
+        /*d_amax=*/{DeviceAddressBase{}},
+        /*workspace=*/workspace,
+        /*scratch_allocator=*/nullptr,
+    };
+    ASSERT_OK(plan->ExecuteOnStream(stream_.get(), args));
+    std::vector<float> h_c(m * n, 0.0f);
+    ASSERT_OK(stream_->Memcpy(h_c.data(), d_c, h_c.size() * sizeof(float)));
+    ASSERT_OK(stream_->BlockHostUntilDone());
+    for (float v : h_c) {
+      EXPECT_FLOAT_EQ(v, static_cast<float>(k));
+    }
+  };
+
+  for (int32_t sk_mode : {1, 2, 0}) {
+    BlasLtMatmulAlgorithm variant{
+        base_desc.library_version,
+        HipblasLtMatmulAlgorithm{base_sol, sk_mode},
+    };
+    absl::StatusOr<BlasLt::MatmulAlgorithm> matmul_algo =
+        plan->GetMatmulAlgorithm(variant, kWorkspaceSize);
+    if (sk_mode > 0 && absl::IsUnimplemented(matmul_algo.status())) {
+      GTEST_SKIP() << matmul_algo.status();
+    }
+    ASSERT_OK(matmul_algo);
+    ASSERT_OK_AND_ASSIGN(BlasLtMatmulAlgorithm round_tripped,
+                         plan->GetBlasLtMatmulAlgorithm(*matmul_algo));
+    EXPECT_EQ(round_tripped, variant);
+
+    ASSERT_OK(plan->SetCachedAlgorithm(variant, kWorkspaceSize));
+    execute_and_check();
+  }
+
+  // Re-applying a plain heuristic algorithm resets StreamK scheduling cleanly.
+  ASSERT_OK(plan->SetAlgorithm(algorithms[0]));
+  execute_and_check();
+
+  for (int32_t bad_mode : {-1, 3}) {
+    BlasLtMatmulAlgorithm invalid{
+        base_desc.library_version,
+        HipblasLtMatmulAlgorithm{base_sol, bad_mode},
+    };
+    EXPECT_THAT(plan->GetMatmulAlgorithm(invalid, kWorkspaceSize),
+                absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+
+  BlasLtMatmulAlgorithm wrong_version{
+      base_desc.library_version + 1,
+      HipblasLtMatmulAlgorithm{base_sol, 0},
+  };
+  EXPECT_THAT(plan->GetMatmulAlgorithm(wrong_version, kWorkspaceSize),
+              absl_testing::StatusIs(absl::StatusCode::kFailedPrecondition));
 }
 
 }  // namespace

@@ -37,6 +37,15 @@ BlasLtMatmulAlgorithm::FromProto(const BlasLtMatmulAlgorithmProto& proto) {
           /*algorithm=*/cublaslt,
       };
     }
+    case BlasLtMatmulAlgorithmProto::kHipblaslt:
+      return BlasLtMatmulAlgorithm{
+          /*library_version=*/proto.library_version(),
+          /*algorithm=*/
+          HipblasLtMatmulAlgorithm{
+              /*solution_index=*/proto.hipblaslt().solution_index(),
+              /*streamk_tile_scheduling_mode=*/
+              proto.hipblaslt().streamk_tile_scheduling_mode()},
+      };
     case BlasLtMatmulAlgorithmProto::ALGORITHM_NOT_SET:
       // Also the case for an algorithm written by a newer XLA: its oneof field
       // is unknown here and parses into the unknown fields.
@@ -51,6 +60,14 @@ BlasLtMatmulAlgorithmProto BlasLtMatmulAlgorithm::ToProto() const {
   if (const auto* cublaslt =
           std::get_if<cuda::CublasLtMatmulAlgorithm>(&algorithm)) {
     *proto.mutable_cublaslt() = cublaslt->ToProto();
+  } else if (const auto* hipblaslt =
+                 std::get_if<HipblasLtMatmulAlgorithm>(&algorithm)) {
+    auto* hip_proto = proto.mutable_hipblaslt();
+    hip_proto->set_solution_index(hipblaslt->solution_index);
+    if (hipblaslt->streamk_tile_scheduling_mode != 0) {
+      hip_proto->set_streamk_tile_scheduling_mode(
+          hipblaslt->streamk_tile_scheduling_mode);
+    }
   }
   return proto;
 }

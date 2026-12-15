@@ -29,6 +29,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_format.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
 #include "rocm/include/hip/library_types.h"
@@ -43,6 +44,7 @@ limitations under the License.
 #include "xla/stream_executor/blas.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/event_based_timer.h"
+#include "xla/stream_executor/gpu/blas_lt_matmul_algorithm.h"
 #include "xla/stream_executor/gpu/gpu_blas_lt.h"
 #include "xla/stream_executor/gpu/gpu_helpers.h"
 #include "xla/stream_executor/memory_allocation.h"
@@ -80,7 +82,7 @@ using ::xla::complex128;
 using ::xla::complex64;
 
 // hipBLASLt is built against libstdc++, but XLA may be built against libc++.
-// Two hipblaslt_ext functions take std::vector arguments, so their mangled
+// Three hipblaslt_ext functions take std::vector arguments, so their mangled
 // names contain the standard library's namespace and do not link across the
 // two libraries: libc++ names std::__1::vector, libstdc++ std::vector. Call
 // them through their libstdc++ names instead, passing a Vector (below) where
@@ -222,6 +224,18 @@ GetAllAlgosFn GetAllAlgos __asm__(
 static_assert(std::is_same_v<decltype(static_cast<GetAllAlgosHeaderFn*>(
                                  &hipblaslt_ext::getAllAlgos)),
                              GetAllAlgosHeaderFn*>);
+
+// hipblaslt_ext::getAlgosFromIndex.
+using GetAlgosFromIndexHeaderFn = hipblasStatus_t(
+    hipblasLtHandle_t handle, std::vector<int>& algo_index,
+    std::vector<hipblasLtMatmulHeuristicResult_t>& heuristic_results);
+using GetAlgosFromIndexFn = WithVectors<GetAlgosFromIndexHeaderFn>::type;
+GetAlgosFromIndexFn GetAlgosFromIndex __asm__(
+    "_ZN13hipblaslt_ext17getAlgosFromIndexEPvRSt6vectorIiSaIiEERS1_I33_"
+    "hipblasLtMatmulHeuristicResult_tSaIS5_EE");
+static_assert(std::is_same_v<decltype(static_cast<GetAlgosFromIndexHeaderFn*>(
+                                 &hipblaslt_ext::getAlgosFromIndex)),
+                             GetAlgosFromIndexHeaderFn*>);
 
 // The labels encode int64_t as 'l' (long).
 static_assert(std::is_same_v<int64_t, long>);
@@ -454,6 +468,162 @@ auto BlasLt::RegularMatmulPlan::GetAlgorithms(size_t max_algorithm_count,
     }
   }
   return algorithms;
+}
+
+namespace {
+
+template <typename AttrEnum = hipblasLtMatmulDescAttributes_t>
+constexpr std::optional<hipblasLtMatmulDescAttributes_t>
+StreamkTileSchedulingDescAttr() {
+  if constexpr (requires {
+                  AttrEnum::HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT;
+                }) {
+    return AttrEnum::HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT;
+  } else {
+    return std::nullopt;
+  }
+}
+
+struct ScopedStreamkTileScheduling {
+  hipblasLtMatmulDesc_t desc = nullptr;
+  bool reset_sk = false;
+
+  ~ScopedStreamkTileScheduling() {
+    if (!reset_sk || desc == nullptr) return;
+    if constexpr (constexpr auto sk_attr = StreamkTileSchedulingDescAttr();
+                  sk_attr.has_value()) {
+      int32_t zero = 0;
+      (void)hipblasLtMatmulDescSetAttribute(desc, *sk_attr, &zero,
+                                            sizeof(zero));
+    }
+  }
+};
+
+absl::Status ApplyScopedStreamkTileScheduling(
+    hipblasLtMatmulDesc_t desc, int32_t streamk_tile_scheduling_mode,
+    ScopedStreamkTileScheduling& guard) {
+  guard.desc = desc;
+  if (streamk_tile_scheduling_mode > 0) {
+    if constexpr (constexpr auto sk_attr = StreamkTileSchedulingDescAttr();
+                  sk_attr.has_value()) {
+      ABSL_RETURN_IF_ERROR(
+          SetAttr<int32_t>(desc, *sk_attr, streamk_tile_scheduling_mode));
+      guard.reset_sk = true;
+    } else {
+      return absl::UnimplementedError(
+          "HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT is not available "
+          "in this hipBLASLt build.");
+    }
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
+absl::StatusOr<gpu::BlasLtMatmulAlgorithm>
+BlasLt::RegularMatmulPlan::GetBlasLtMatmulAlgorithm(
+    const MatmulAlgorithm& algorithm) const {
+  hipblasLtMatmulAlgo_t copy;
+  int32_t streamk_tile_scheduling_mode = 0;
+  if (const auto* hip_algo =
+          std::any_cast<HipMatmulAlgorithm>(&algorithm.opaque_algo)) {
+    copy = hip_algo->algo;
+    streamk_tile_scheduling_mode = hip_algo->streamk_tile_scheduling_mode;
+  } else if (const auto* algo =
+                 std::any_cast<hipblasLtMatmulAlgo_t>(&algorithm.opaque_algo)) {
+    // getIndexFromAlgo takes a non-const reference, and `algo` is const.
+    copy = *algo;
+  } else {
+    return absl::InternalError("Invalid algorithm type!");
+  }
+  const int solution_index = hipblaslt_ext::getIndexFromAlgo(copy);
+  if (solution_index < 0) {
+    // Negative values are rocRoller solutions (top bit set) that do not
+    // round-trip through getIndexFromAlgo, so keep only the heuristic index.
+    return absl::UnimplementedError(absl::StrFormat(
+        "hipBLASLt solution index %d (rocRoller) cannot be recorded",
+        solution_index));
+  }
+  int version = 0;
+  {
+    absl::MutexLock lock(blas_lt_.mu_);
+    TF_RET_CHECK(blas_lt_.handle_ != nullptr);
+    SE_HIPBLAS_RETURN_IF_ERROR(
+        hipblasLtGetVersion(blas_lt_.handle_.get(), &version));
+  }
+  return gpu::BlasLtMatmulAlgorithm{
+      /*library_version=*/version,
+      /*algorithm=*/
+      gpu::HipblasLtMatmulAlgorithm{
+          /*solution_index=*/solution_index,
+          /*streamk_tile_scheduling_mode=*/streamk_tile_scheduling_mode},
+  };
+}
+
+absl::StatusOr<gpu::BlasLt::MatmulAlgorithm>
+BlasLt::RegularMatmulPlan::GetMatmulAlgorithm(
+    const gpu::BlasLtMatmulAlgorithm& algorithm,
+    size_t max_workspace_size) const {
+  const auto* hipblaslt =
+      std::get_if<gpu::HipblasLtMatmulAlgorithm>(&algorithm.algorithm);
+  if (hipblaslt == nullptr) {
+    return absl::InvalidArgumentError(
+        "BlasLtMatmulAlgorithm does not contain a hipBLASLt algorithm "
+        "descriptor.");
+  }
+  if (hipblaslt->streamk_tile_scheduling_mode < 0 ||
+      hipblaslt->streamk_tile_scheduling_mode > 2) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "hipBLASLt streamk_tile_scheduling_mode must be in [0, 2], got %d",
+        hipblaslt->streamk_tile_scheduling_mode));
+  }
+  absl::MutexLock plan_lock(plan_mu_);
+  std::unique_ptr<ActivateContext> activation = blas_lt_.executor_->Activate();
+  absl::MutexLockMaybe rocroller_lock(opt_rocroller_mu_);
+  absl::MutexLock lock(blas_lt_.mu_);
+  TF_RET_CHECK(blas_lt_.handle_ != nullptr);
+  int version = 0;
+  SE_HIPBLAS_RETURN_IF_ERROR(
+      hipblasLtGetVersion(blas_lt_.handle_.get(), &version));
+  if (algorithm.library_version != version) {
+    return absl::FailedPreconditionError(absl::StrFormat(
+        "hipBLASLt solution %d was recorded for library version %d, but %d is "
+        "loaded",
+        hipblaslt->solution_index, algorithm.library_version, version));
+  }
+  hipblaslt_libstdcxx::Vector<int> indices(1, hipblaslt->solution_index);
+  hipblaslt_libstdcxx::Vector<hipblasLtMatmulHeuristicResult_t> results;
+  if (hipblaslt->solution_index < 0 ||
+      hipblaslt_libstdcxx::GetAlgosFromIndex(blas_lt_.handle_.get(), indices,
+                                             results) !=
+          HIPBLAS_STATUS_SUCCESS ||
+      results.size() == 0 ||
+      hipblaslt_ext::getIndexFromAlgo(results[0].algo) !=
+          hipblaslt->solution_index) {
+    return absl::NotFoundError(absl::StrFormat("hipBLASLt has no solution %d",
+                                               hipblaslt->solution_index));
+  }
+  ScopedStreamkTileScheduling sk_guard;
+  ABSL_RETURN_IF_ERROR(ApplyScopedStreamkTileScheduling(
+      op_desc_.get(), hipblaslt->streamk_tile_scheduling_mode, sk_guard));
+  hipblasLtMatmulAlgo_t algo = results[0].algo;
+  size_t workspace_size = 0;
+  if (hipblaslt_ext::matmulIsAlgoSupported(
+          blas_lt_.handle_.get(), op_desc_.get(), &alpha_[0], a_desc_.get(),
+          b_desc_.get(), &beta_[0], c_desc_.get(), d_desc_.get(), algo,
+          workspace_size) != HIPBLAS_STATUS_SUCCESS) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "hipBLASLt solution %d is not supported for this matmul",
+        hipblaslt->solution_index));
+  }
+  if (workspace_size > max_workspace_size) {
+    return absl::ResourceExhaustedError(absl::StrFormat(
+        "hipBLASLt solution %d needs %d workspace bytes, %d available",
+        hipblaslt->solution_index, workspace_size, max_workspace_size));
+  }
+  return MatmulAlgorithm{
+      HipMatmulAlgorithm{algo, hipblaslt->streamk_tile_scheduling_mode},
+      workspace_size};
 }
 
 absl::StatusOr<BlasLt::MatmulPlanPtr> BlasLt::GetHipBlasLtMatmulPlan(
@@ -953,6 +1123,10 @@ absl::Status BlasLt::RegularMatmulPlan::ExecuteOnStream(
 
     std::unique_ptr<ActivateContext> activation =
         blas_lt_.executor_->Activate();
+
+    ScopedStreamkTileScheduling sk_guard;
+    ABSL_RETURN_IF_ERROR(ApplyScopedStreamkTileScheduling(
+        op_desc_.get(), streamk_tile_scheduling_mode_, sk_guard));
 
     SE_HIPBLAS_RETURN_IF_ERROR(hipblasLtMatmul(
         blas_lt_.handle_.get(), op_desc_.get(), &alpha_[0], a.opaque(),

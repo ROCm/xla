@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <variant>
 
 #include "absl/status/statusor.h"
@@ -26,11 +27,29 @@ limitations under the License.
 
 namespace stream_executor::gpu {
 
+// ROCm-specific serializable description of a `BlasLtMatmulAlgorithm`: the
+// index of a hipBLASLt solution in the loaded library plus an optional StreamK
+// tile scheduling mode (`streamk_tile_scheduling_mode`).
+struct HipblasLtMatmulAlgorithm {
+  int32_t solution_index = 0;
+  int32_t streamk_tile_scheduling_mode = 0;
+
+  friend bool operator==(const HipblasLtMatmulAlgorithm&,
+                         const HipblasLtMatmulAlgorithm&) = default;
+
+  template <typename H>
+  friend H AbslHashValue(H h, const HipblasLtMatmulAlgorithm& a) {
+    return H::combine(std::move(h), a.solution_index,
+                      a.streamk_tile_scheduling_mode);
+  }
+};
+
 // Platform-agnostic, serializable representation of a BlasLt matmul algorithm
 // (paired with the backend library version) for autotuning persistence and AOT
 // compilation.
 struct BlasLtMatmulAlgorithm {
-  using Algorithm = std::variant<cuda::CublasLtMatmulAlgorithm>;
+  using Algorithm =
+      std::variant<cuda::CublasLtMatmulAlgorithm, HipblasLtMatmulAlgorithm>;
 
   int64_t library_version = 0;
   Algorithm algorithm;

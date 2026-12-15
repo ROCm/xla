@@ -31,6 +31,7 @@ limitations under the License.
 #include "rocm/rocm_config.h"
 #include "xla/stream_executor/blas.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/gpu/blas_lt_matmul_algorithm.h"
 #include "xla/stream_executor/gpu/gpu_blas_lt.h"
 #include "xla/stream_executor/rocm/hip_blas_utils.h"
 #include "xla/stream_executor/stream.h"
@@ -126,13 +127,34 @@ class BlasLt : public gpu::BlasLt {
     absl::StatusOr<std::vector<MatmulAlgorithm>> GetAlgorithms(
         size_t max_algorithm_count, size_t max_workspace_size) const override;
 
+    absl::StatusOr<gpu::BlasLtMatmulAlgorithm> GetBlasLtMatmulAlgorithm(
+        const MatmulAlgorithm& algorithm) const override;
+
+    absl::StatusOr<MatmulAlgorithm> GetMatmulAlgorithm(
+        const gpu::BlasLtMatmulAlgorithm& algorithm,
+        size_t max_workspace_size) const override;
+
+    struct HipMatmulAlgorithm {
+      hipblasLtMatmulAlgo_t algo;
+      int32_t streamk_tile_scheduling_mode = 0;
+    };
+
     absl::Status SetAlgorithm(const MatmulAlgorithm& algorithm) override {
+      if (const auto* hip_algo =
+              std::any_cast<HipMatmulAlgorithm>(&algorithm.opaque_algo)) {
+        absl::MutexLock lock(plan_mu_);
+        algorithm_ = hip_algo->algo;
+        streamk_tile_scheduling_mode_ = hip_algo->streamk_tile_scheduling_mode;
+        workspace_size_ = algorithm.workspace_size;
+        return absl::OkStatus();
+      }
       auto palgo = std::any_cast<hipblasLtMatmulAlgo_t>(&algorithm.opaque_algo);
       if (palgo == nullptr) {
         return absl::InternalError("Invalid algorithm type!");
       }
       absl::MutexLock lock(plan_mu_);
       algorithm_ = *palgo;
+      streamk_tile_scheduling_mode_ = 0;
       workspace_size_ = algorithm.workspace_size;
       return absl::OkStatus();
     }
@@ -153,6 +175,7 @@ class BlasLt : public gpu::BlasLt {
                                                       blas_lt_.mu_);
     mutable std::optional<hipblasLtMatmulAlgo_t> algorithm_
         ABSL_GUARDED_BY(plan_mu_);
+    int32_t streamk_tile_scheduling_mode_ ABSL_GUARDED_BY(plan_mu_) = 0;
     size_t workspace_size_ ABSL_GUARDED_BY(plan_mu_) = 0;
   };  // class RegularMatmulPlan
 
