@@ -41,7 +41,8 @@ bool IsTritonTopKCandidate(const HloInstruction& instr,
 // custom fusion of a TopK op, code-generated with the Triton fusion emitter.
 // Each fusion gets the block-level config with the cost model's best tiling.
 // A candidate that cannot be tiled is an error: no pass after this one
-// prepares a sort for code generation.
+// prepares a sort for code generation. It does not check the comparator: the
+// late TopkDecomposer has replaced every call whose comparator is rejected.
 class TopKRewriterTriton : public HloModulePass {
  public:
   TopKRewriterTriton(const se::DeviceDescription& device_info,

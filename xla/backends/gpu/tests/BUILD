@@ -1042,7 +1042,6 @@ xla_test(
         "//xla:literal",
         "//xla:shape_util",
         "//xla:xla_data_proto_cc",
-        "//xla:xla_proto_cc",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:verified_hlo_module",
         "//xla/service:hlo_module_config",

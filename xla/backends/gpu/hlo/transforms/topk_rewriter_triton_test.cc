@@ -37,6 +37,7 @@ limitations under the License.
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/hlo/transforms/expanders/comparison_expander.h"
+#include "xla/hlo/transforms/simplifiers/algebraic_simplifier.h"
 #include "xla/hlo/transforms/simplifiers/tuple_simplifier.h"
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/hlo_cost_analysis.h"
@@ -174,6 +175,7 @@ TEST_F(TopKRewriterTritonTest, ChecksCustomCallShapesAndComparator) {
   check("4,1000", "2,4", "2,4", kGt, false);
   check("8,25,4000", "8,20,8", "8,20,8", kGt, false);
   check("8,25,4000", "8,25,8", "8,25,8", kGt, true);
+  check("16,1024", "16,200", "16,200", kGt, false);  // k above 128
   check("4,1000", "4,4", "4,4", "direction=LT, order=TOTAL", false);
   check("4,1000", "4,4", "4,4", "direction=GT, order=PARTIAL", false);
 }
@@ -191,9 +193,19 @@ ENTRY main {
   EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(false));
 }
 
-TEST_F(TopKRewriterTritonTest, RecognizesExpandedTotalOrder) {
+// The decomposer sees the expanded comparator, the rewriter its bitcast form.
+TEST_F(TopKRewriterTritonTest, RewritesComparatorFormsOfThePipeline) {
   auto module = ParseTopK(4, 1000, 4);
+  const HloInstruction* topk = module->entry_computation()->root_instruction();
   ASSERT_THAT(ComparisonExpander().Run(module.get()), IsOkAndHolds(true));
+  EXPECT_TRUE(
+      IsTritonTopKCandidate(*topk, device_info_.gpu_compute_capability()));
+
+  AlgebraicSimplifierOptions options;
+  options.set_is_layout_sensitive(true);
+  options.set_rewrite_no_op_bitcast_convert_to_bitcast(true);
+  ASSERT_THAT(AlgebraicSimplifier(options).Run(module.get()),
+              IsOkAndHolds(true));
   EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(true));
 }
 
@@ -231,13 +243,6 @@ TEST_F(TopKRewriterTritonTest, EveryCandidateShapeTiles) {
     }
   }
   EXPECT_GT(num_candidates, 0);
-}
-
-TEST_F(TopKRewriterTritonTest, UnsupportedTopKIsNotACandidate) {
-  // k = 200 is above the supported 128.
-  std::unique_ptr<HloModule> module = ParseTopK(16, 1024, 200);
-  ASSERT_OK_AND_ASSIGN(bool changed, Rewrite(module.get()));
-  EXPECT_FALSE(changed);
 }
 
 TEST_F(TopKRewriterTritonTest, PartialOrderTopKIsNotACandidate) {

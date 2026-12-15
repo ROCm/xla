@@ -15,6 +15,8 @@ limitations under the License.
 
 #include "xla/backends/gpu/hlo/transforms/topk_rewriter_triton.h"
 
+#include <cstddef>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -122,10 +124,9 @@ absl::Status RewriteTopKToTritonFusion(
   return parent->ReplaceInstruction(topk_call, fusion);
 }
 
-}  // namespace
-
-bool IsTritonTopKCandidate(const HloInstruction& instr,
-                           const se::GpuComputeCapability& gpu_version) {
+// Everything `IsTritonTopKCandidate` checks except the comparator.
+bool IsTritonTopKCall(const HloInstruction& instr,
+                      const se::GpuComputeCapability& gpu_version) {
   const auto* topk = DynCast<HloCustomCallInstruction>(&instr);
   if (topk == nullptr || topk->custom_call_target() != "TopK" ||
       topk->GetModule() == nullptr ||
@@ -152,7 +153,7 @@ bool IsTritonTopKCandidate(const HloInstruction& instr,
     return false;
   }
   // TopK preserves every dimension except the last, including chunk dimensions.
-  const auto rank = input_shape.dimensions().size();
+  const size_t rank = input_shape.dimensions().size();
   if (rank == 0 || values_shape.dimensions().size() != rank ||
       input_shape.dimensions().first(rank - 1) !=
           values_shape.dimensions().first(rank - 1)) {
@@ -161,20 +162,28 @@ bool IsTritonTopKCandidate(const HloInstruction& instr,
   if (input_shape.element_type() != F32) {
     return false;
   }
-  // The config defaults to TOTAL and does not encode the sort direction.
-  // Check the comparator itself, including its ComparisonExpander form.
-  const HloComputation* comparator = topk->to_apply();
-  const auto type = input_shape.element_type();
+  return hlo_instruction_utils::GetTopKOrder(topk) == ComparisonOrder::kTotal &&
+         CanTritonHandleTopK(input_shape, values_shape.dimensions().back(),
+                             /*largest=*/true);
+}
+
+}  // namespace
+
+bool IsTritonTopKCandidate(const HloInstruction& instr,
+                           const se::GpuComputeCapability& gpu_version) {
+  if (!IsTritonTopKCall(instr, gpu_version)) {
+    return false;
+  }
+  // The config does not encode the direction, so match the comparator.
+  const HloComputation* comparator = instr.to_apply();
+  const PrimitiveType type = instr.operand(0)->shape().element_type();
   if (comparator->num_parameters() < 2 ||
       comparator->parameter_instruction(0)->shape().element_type() != type ||
       comparator->parameter_instruction(1)->shape().element_type() != type) {
     return false;
   }
-  const auto match = MatchNanSafeGt(comparator);
-  return match.has_value() && match->order == ComparisonOrder::kTotal &&
-         hlo_instruction_utils::GetTopKOrder(topk) == ComparisonOrder::kTotal &&
-         CanTritonHandleTopK(input_shape, values_shape.dimensions().back(),
-                             /*largest=*/true);
+  std::optional<NanSafeGtMatch> match = MatchNanSafeGt(comparator);
+  return match.has_value() && match->order == ComparisonOrder::kTotal;
 }
 
 absl::StatusOr<bool> TopKRewriterTriton::RunImpl(
@@ -184,8 +193,9 @@ absl::StatusOr<bool> TopKRewriterTriton::RunImpl(
   for (HloComputation* comp :
        module->MakeNonfusionComputations(execution_threads)) {
     for (HloInstruction* instr : comp->instructions()) {
-      if (IsTritonTopKCandidate(*instr,
-                                device_info_.gpu_compute_capability())) {
+      // Not the comparator: layout normalization turns its bitcast-converts
+      // into bitcasts, which MatchNanSafeGt does not match.
+      if (IsTritonTopKCall(*instr, device_info_.gpu_compute_capability())) {
         topks_to_rewrite.push_back(Cast<HloCustomCallInstruction>(instr));
       }
     }
