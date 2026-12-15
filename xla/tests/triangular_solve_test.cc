@@ -28,11 +28,13 @@ limitations under the License.
 #include "xla/array2d.h"
 #include "xla/array3d.h"
 #include "xla/error_spec.h"
+#include "xla/hlo/builder/lib/arithmetic.h"
 #include "xla/hlo/builder/lib/matrix.h"
 #include "xla/hlo/builder/xla_builder.h"
 #include "xla/hlo/testlib/test.h"
 #include "xla/literal.h"
 #include "xla/literal_util.h"
+#include "xla/service/hlo_runner_interface.h"
 #include "xla/tests/client_library_test_runner_mixin.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
 #include "xla/tests/hlo_pjrt_test_base.h"
@@ -440,6 +442,57 @@ TEST_F(TriangularSolveTest, BatchedLeftUpper) {
 
   ComputeAndCompareR3<float>(&builder, bvals, {&a_data, &b_data},
                              ErrorSpec(1e-2, 1e-2));
+}
+
+// A batch of 65536 entries is one more than the largest grid y/z dimension of
+// a GPU launch. Left-side, lower-triangular solves with m > 64 take the code
+// paths that rocBLAS gets wrong at this size.
+TEST_F(TriangularSolveTest, BatchedLeftLowerUnitDiagonal65536) {
+  if (test_runner().HasProperty(HloRunnerPropertyTag::kUsingGpuRocm)) {
+    GTEST_SKIP() << "rocBLAS batched TRSM returns wrong results for some "
+                    "entries of batches with 65536 or more entries.";
+  }
+  constexpr int64_t kBatch = 65536;
+  constexpr int64_t kM = 65;
+  constexpr int64_t kN = 8;
+
+  // a is unit lower triangular and x is the known solution of a * x = b.
+  Array2D<float> a(kM, kM, 0.0f);
+  Array2D<float> x(kM, kN);
+  for (int64_t i = 0; i < kM; ++i) {
+    a(i, i) = 1.0f;
+    for (int64_t j = 0; j < i; ++j) {
+      a(i, j) = 0.01f * static_cast<float>((i + 2 * j) % 7 - 3);
+    }
+    for (int64_t j = 0; j < kN; ++j) {
+      x(i, j) = static_cast<float>((i * kN + j) % 11 - 5);
+    }
+  }
+  Array2D<float> b(kM, kN);
+  for (int64_t i = 0; i < kM; ++i) {
+    for (int64_t j = 0; j < kN; ++j) {
+      double sum = 0.0;
+      for (int64_t k = 0; k <= i; ++k) {
+        sum += static_cast<double>(a(i, k)) * x(k, j);
+      }
+      b(i, j) = static_cast<float>(sum);
+    }
+  }
+
+  XlaBuilder builder(TestName());
+  XlaOp solution = TriangularSolve(
+      Broadcast(ConstantR2FromArray2D(&builder, a), {kBatch}),
+      Broadcast(ConstantR2FromArray2D(&builder, b), {kBatch}),
+      /*left_side=*/true, /*lower=*/true, /*unit_diagonal=*/true,
+      /*transpose_a=*/TriangularSolveOptions::NO_TRANSPOSE);
+  // The largest absolute error of each batch entry.
+  Reduce(Abs(Sub(solution,
+                 Broadcast(ConstantR2FromArray2D(&builder, x), {kBatch}))),
+         ConstantR0<float>(&builder, 0.0f),
+         CreateScalarMaxComputation(F32, &builder), {1, 2});
+
+  ComputeAndCompareR1<float>(&builder, std::vector<float>(kBatch, 0.0f), {},
+                             ErrorSpec(1e-3, 1e-3));
 }
 
 struct TriangularSolveTestSpec {
