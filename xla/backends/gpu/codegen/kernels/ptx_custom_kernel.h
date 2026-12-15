@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,13 +47,19 @@ absl::StatusOr<CustomKernel> GetOwnedPtxCustomKernel(
     size_t shared_memory_bytes = 0);
 
 absl::StatusOr<CustomKernel> CreateOwnedCubinCustomKernel(
-    std::string kernel_name, std::vector<uint8_t>&& cubin, int num_args,
+    std::string kernel_name, std::vector<uint8_t> cubin, int num_args,
     se::BlockDim block_dim, se::ThreadDim thread_dim,
     size_t shared_memory_bytes);
 
-absl::StatusOr<CustomKernel> CreateOwnedCubinCustomKernel(
-    std::string kernel_name, const std::vector<uint8_t>& cubin, int num_args,
-    se::BlockDim block_dim, se::ThreadDim thread_dim,
+// Like CreateOwnedCubinCustomKernel, but the CUBIN buffer is shared instead of
+// copied. Prefer this whenever the CUBIN is already held in a reference counted
+// buffer (e.g. it comes from the KernelReuseCache), so that a kernel that is
+// invoked multiple times in a module is only stored once.
+//
+// `cubin` must not be null.
+absl::StatusOr<CustomKernel> CreateSharedCubinCustomKernel(
+    std::string kernel_name, std::shared_ptr<const std::vector<uint8_t>> cubin,
+    int num_args, se::BlockDim block_dim, se::ThreadDim thread_dim,
     size_t shared_memory_bytes);
 
 }  // namespace xla::gpu::kernel
