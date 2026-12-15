@@ -243,6 +243,53 @@ TEST_F(HipblasLtBackendTest, Compile) {
   EXPECT_THAT(executable, absl_testing::IsOk());
 }
 
+TEST_F(HipblasLtBackendTest, GetSupportedConfigsWithStreamkDynamicAlgorithms) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> hlo_module,
+                       ParseAndReturnVerifiedModule(kHipblasLtCustomCallHlo));
+  HloInstruction* gemm =
+      hlo_module->entry_computation()->root_instruction()->mutable_operand(0);
+  ASSERT_OK_AND_ASSIGN(std::vector<std::unique_ptr<BackendConfig>> heuristic,
+                       backend_.GetSupportedConfigs(*gemm));
+  ASSERT_FALSE(heuristic.empty());
+
+  debug_options_.set_xla_gpu_hipblaslt_streamk_dynamic_algorithms(4);
+  ASSERT_OK_AND_ASSIGN(std::vector<std::unique_ptr<BackendConfig>> with_sk,
+                       backend_.GetSupportedConfigs(*gemm));
+  ASSERT_GT(with_sk.size(), heuristic.size());
+  EXPECT_LE(with_sk.size(), heuristic.size() + 4);
+
+  for (int64_t i = 0; i < static_cast<int64_t>(with_sk.size()); ++i) {
+    const AutotuneResult::GemmKey& key = with_sk[i]->gemm();
+    EXPECT_EQ(key.algorithm(), i);
+    EXPECT_EQ(key.autotune_workspace_size(),
+              heuristic[0]->gemm().autotune_workspace_size());
+    ASSERT_TRUE(key.algorithm_proto().has_hipblaslt()) << "at " << i;
+    if (i < static_cast<int64_t>(heuristic.size())) {
+      EXPECT_EQ(key.algorithm_proto().hipblaslt().solution_index(),
+                heuristic[i]
+                    ->gemm()
+                    .algorithm_proto()
+                    .hipblaslt()
+                    .solution_index());
+      EXPECT_EQ(
+          key.algorithm_proto().hipblaslt().streamk_tile_scheduling_mode(), 0);
+    } else {
+      EXPECT_EQ(
+          key.algorithm_proto().hipblaslt().streamk_tile_scheduling_mode(), 1);
+    }
+  }
+
+  const BackendConfig& sk_cfg = *with_sk.back();
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Executable> executable,
+                       backend_.Compile(*gemm, sk_cfg));
+  EXPECT_NE(executable, nullptr);
+  EXPECT_OK(backend_.ApplyConfig(*gemm, sk_cfg));
+  EXPECT_THAT(
+      RunFileCheck(hlo_module->ToString(),
+                   R"(CHECK: "streamk_tile_scheduling_mode":1)"),
+      absl_testing::IsOkAndHolds(true));
+}
+
 const char kScaledDotFp8FusionHlo[] = R"(
 HloModule ScaledDotFusion
 

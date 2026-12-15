@@ -15,6 +15,8 @@ limitations under the License.
 
 #include "xla/backends/gpu/core/autotuner/hipblaslt.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -48,6 +50,7 @@ limitations under the License.
 #include "xla/shape_util.h"
 #include "xla/stream_executor/blas.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/gpu/blas_lt_matmul_algorithm.h"
 #include "xla/stream_executor/gpu/gpu_blas_lt.h"
 #include "xla/tools/hlo_decomposer.h"
 #include "xla/tsl/platform/errors.h"
@@ -426,8 +429,52 @@ HipblasLtBackend::GetSupportedConfigs(const HloInstruction& instr) {
       auto* gemm_key = config->mutable_gemm();
       gemm_key->set_algorithm(i);
       gemm_key->set_autotune_workspace_size(workspace_size);
+      absl::StatusOr<se::gpu::BlasLtMatmulAlgorithm> descriptor =
+          plan->GetBlasLtMatmulAlgorithm(algorithms[i]);
+      if (descriptor.ok()) {
+        *gemm_key->mutable_algorithm_proto() = descriptor->ToProto();
+      } else if (absl::IsUnimplemented(descriptor.status())) {
+        VLOG(2) << "hipBLASLt: candidate " << i
+                << " has no descriptor: " << descriptor.status();
+      } else {
+        return descriptor.status();
+      }
       configs.push_back(std::move(config));
     }
+    const int streamk_dynamic_algorithms =
+        debug_options().xla_gpu_hipblaslt_streamk_dynamic_algorithms();
+    if (streamk_dynamic_algorithms > 0) {
+      const size_t base_configs_count = configs.size();
+      const size_t limit =
+          std::min<size_t>(streamk_dynamic_algorithms, base_configs_count);
+      for (size_t i = 0; i < limit; ++i) {
+        const auto& base_proto = configs[i]->gemm().algorithm_proto();
+        if (!base_proto.has_hipblaslt()) {
+          continue;
+        }
+        se::gpu::BlasLtMatmulAlgorithm desc{
+            /*library_version=*/base_proto.library_version(),
+            /*algorithm=*/
+            se::gpu::HipblasLtMatmulAlgorithm{
+                /*solution_index=*/base_proto.hipblaslt().solution_index(),
+                /*streamk_tile_scheduling_mode=*/1,
+            },
+        };
+        absl::StatusOr<BlasLt::MatmulAlgorithm> algo =
+            plan->GetMatmulAlgorithm(desc, workspace_size);
+        if (!algo.ok()) {
+          continue;
+        }
+        auto config = std::make_unique<BackendConfig>();
+        auto* gemm_key = config->mutable_gemm();
+        gemm_key->set_algorithm(configs.size());
+        gemm_key->set_autotune_workspace_size(workspace_size);
+        *gemm_key->mutable_algorithm_proto() = desc.ToProto();
+        configs.push_back(std::move(config));
+      }
+    }
+    VLOG(1) << "hipBLASLt: " << configs.size() << " configs for "
+            << instr.name();
     if (configs.empty()) {
       Decision can_unfuse = CanUnfuseFp8Output(instr);
       if (can_unfuse.IsForbidden()) {
@@ -630,6 +677,11 @@ absl::Status HipblasLtBackend::ApplyConfig(HloInstruction& instr,
     backend_config.set_selected_algorithm(gemm_key.algorithm());
     backend_config.set_autotune_workspace_size(
         gemm_key.autotune_workspace_size());
+    if (gemm_key.has_algorithm_proto()) {
+      *backend_config.mutable_algorithm_proto() = gemm_key.algorithm_proto();
+    } else {
+      backend_config.clear_algorithm_proto();
+    }
     ABSL_RETURN_IF_ERROR(instr.set_backend_config(std::move(gpu_config)));
 
     if (instr.shape().IsTuple() && !instr.shape().tuple_shapes().empty()) {

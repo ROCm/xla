@@ -220,6 +220,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_autotune_level(4);
   opts.set_xla_gpu_autotune_max_solutions(0);
   opts.set_xla_gpu_blas_max_algorithms(0);
+  opts.set_xla_gpu_hipblaslt_streamk_dynamic_algorithms(0);
   opts.set_xla_gpu_fusion_autotune_top_k_configs(1);
   opts.set_xla_cpu_multi_thread_eigen(true);
   opts.set_xla_enable_hlo_modules_upload(true);
@@ -1854,6 +1855,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "autotuning. Setting this to a lower value (e.g., 16 or 32) speeds up "
         "compilation at the cost of potentially missing the optimal algorithm. "
         "Setting to 0 uses the default (128 for most BLAS libraries)."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_hipblaslt_streamk_dynamic_algorithms",
+        int32_setter_for(
+            &DebugOptions::set_xla_gpu_hipblaslt_streamk_dynamic_algorithms),
+        debug_options->xla_gpu_hipblaslt_streamk_dynamic_algorithms(),
+        "Number of top hipBLASLt heuristic GEMM algorithms for which to also "
+        "autotune the SK4 dynamic StreamK work-queue scheduling mode "
+        "(HIPBLASLT_STREAMK_TILE_SCHEDULING_ON). 0 disables."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_fusion_autotune_top_k_configs",
                   int32_setter_for(

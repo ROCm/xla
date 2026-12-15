@@ -2171,7 +2171,12 @@ message DebugOptions {
   // buffers.
   optional bool xla_gpu_experimental_explicit_launch_ordering = 595;
 
-  // Next id: 598
+  // Number of top hipBLASLt heuristic GEMM algorithms for which to also
+  // autotune the SK4 dynamic StreamK work-queue scheduling mode
+  // (HIPBLASLT_STREAMK_TILE_SCHEDULING_ON). 0 disables.
+  optional int32 xla_gpu_hipblaslt_streamk_dynamic_algorithms = 598;
+
+  // Next id: 599
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.
