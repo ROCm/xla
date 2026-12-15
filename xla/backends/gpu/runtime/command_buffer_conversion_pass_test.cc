@@ -1915,6 +1915,17 @@ TEST(CommandBufferConversionPassTest, ConvertsCuDnnThunkToCommandBufferThunk) {
   CommandBufferConversionPass pass("test", /*devices_in_process=*/1,
                                    /*slice_size=*/0);
 
+  if (device_info.gpu_compute_capability().IsRocm()) {
+    // On ROCm the graphs are hipDNN graphs, which choose and build their
+    // kernels when they first run and so cannot be traced: they stay regular
+    // thunks.
+    ASSERT_THAT(pass.Run(&thunks, debug_options, /*hlo_module=*/nullptr,
+                         device_info, allocator),
+                IsOkAndHolds(false));
+    EXPECT_THAT(thunks, ThunkKindsAre(Thunk::kCuDnn));
+    return;
+  }
+
   // The expected transformation is: SequentialThunk(CuDnnThunk) ->
   // SequentialThunk(CommandBufferThunk(CuDnnThunk))
   ASSERT_THAT(pass.Run(&thunks, debug_options, /*hlo_module=*/nullptr,

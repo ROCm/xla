@@ -20,18 +20,34 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
 #include "xla/array4d.h"
+#include "xla/backends/gpu/tests/hipdnn_test_util.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/error_spec.h"
+#include "xla/hlo/ir/hlo_computation.h"
+#include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/testlib/test_helpers.h"
+#include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/layout_util.h"
 #include "xla/literal.h"
 #include "xla/literal_util.h"
+#include "xla/service/gpu/cublas_cudnn.h"
+#include "xla/service/hlo_module_config.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
+#include "xla/stream_executor/rocm/rocm_hipdnn.h"
 #include "xla/stream_executor/semantic_version.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
+#include "xla/tests/test_utils.h"
 #include "xla/tsl/lib/core/status_test_util.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/platform/test.h"
@@ -42,10 +58,23 @@ limitations under the License.
 namespace xla::gpu {
 namespace {
 
+// Fused attention is a custom call that the DNN library of the device runs:
+// cuDNN on CUDA, hipDNN on ROCm (--xla_gpu_enable_hipdnn). The tests compare
+// such a call with the same attention spelled out in HLO, and are shared
+// between the two; what one of the libraries has no engine for is stated where
+// the test is.
 class MultiHeadedAttentionTest
     : public HloInterpreterReferenceMixin<HloPjRtGpuTestBase> {
  public:
   MultiHeadedAttentionTest() {
+    if (IsRocm()) {
+      hipdnn_ = HipDnnForTest(stream_executor_platform_id());
+      skip_reason_ = HipDnnUnavailableReason(hipdnn_, "hip_kernel_provider");
+      if (!skip_reason_.has_value()) {
+        hipdnn_stats_before_ = hipdnn_->stats();
+      }
+      return;
+    }
     if (!device_description().gpu_compute_capability().IsCuda() ||
         device_description().runtime_version() <
             stream_executor::SemanticVersion{12, 0, 0}) {
@@ -67,7 +96,77 @@ class MultiHeadedAttentionTest
     return device_description().cuda_compute_capability();
   }
 
+  void TearDown() override {
+    // Results that match the reference do not say which library computed
+    // them. On ROCm a test that ran its custom call must have loaded and
+    // executed a hipDNN graph.
+    if (hipdnn_ != nullptr && expect_hipdnn_execution_ && !IsSkipped() &&
+        !HasFailure()) {
+      const se::gpu::HipDnnStats stats = hipdnn_->stats();
+      EXPECT_GT(stats.graphs_loaded, hipdnn_stats_before_.graphs_loaded);
+      EXPECT_GT(stats.executions, hipdnn_stats_before_.executions);
+    }
+    HloInterpreterReferenceMixin<HloPjRtGpuTestBase>::TearDown();
+  }
+
  protected:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options = HloInterpreterReferenceMixin<
+        HloPjRtGpuTestBase>::GetDebugOptionsForTest();
+    // Has no effect on CUDA.
+    debug_options.set_xla_gpu_enable_hipdnn(true);
+    return debug_options;
+  }
+
+  bool IsRocm() const {
+    return device_description().gpu_compute_capability().IsRocm();
+  }
+
+  // Whether the cuDNN of a CUDA device predates a fused attention feature.
+  // hipDNN is not versioned like cuDNN: the tests name what it lacks.
+  bool CudnnIsOlderThan(int major, int minor, int patch) const {
+    return !IsRocm() &&
+           device_description().dnn_version() <
+               stream_executor::SemanticVersion(major, minor, patch);
+  }
+
+  // Checks that compiling `hlo`, which has a fused attention custom call
+  // hipDNN cannot run, fails with an error that says so.
+  void ExpectHipDnnRejects(absl::string_view hlo, absl::StatusCode code,
+                           absl::string_view reason,
+                           bool run_hlo_passes = true) {
+    expect_hipdnn_execution_ = false;
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                         ParseAndReturnVerifiedModule(hlo));
+    EXPECT_THAT(CreateExecutable(std::move(module), run_hlo_passes),
+                absl_testing::StatusIs(code, ::testing::HasSubstr(reason)));
+  }
+
+  // Whether hipDNN has no attention engine that guarantees bit-reproducible
+  // results for the calls of `hlo`, not even with a larger head dim, when the
+  // module asks for determinism. The first hipDNNs with attention had none;
+  // the compiler then says so, since fused attention has no other
+  // implementation on ROCm.
+  bool HipDnnLacksDeterministicAttention(absl::string_view hlo) {
+    if (!IsRocm()) {
+      return false;
+    }
+    absl::StatusOr<std::unique_ptr<VerifiedHloModule>> module =
+        ParseAndReturnVerifiedModule(hlo);
+    if (!module.ok()) {
+      return false;
+    }
+    const absl::Status status =
+        CreateExecutable(std::move(module).value(), /*run_hlo_passes=*/true)
+            .status();
+    if (absl::IsUnimplemented(status) &&
+        absl::StrContains(status.message(), "deterministic")) {
+      expect_hipdnn_execution_ = false;
+      return true;
+    }
+    return false;
+  }
+
   template <typename T>
   Literal GetInput4DLiteral(std::vector<int64_t> dimensions,
                             std::vector<int64_t> minor_to_major) {
@@ -85,7 +184,12 @@ class MultiHeadedAttentionTest
   // An alternative would be to use the SetUp() override, but for this to be
   // correct we'd have to ensure that all the parents' SetUp() methods are
   // called, which is error prone.
-  std::optional<absl::string_view> skip_reason_;
+  std::optional<std::string> skip_reason_;
+
+  // The hipDNN of the test device on ROCm, null otherwise.
+  se::gpu::HipDnn* hipdnn_ = nullptr;
+  se::gpu::HipDnnStats hipdnn_stats_before_;
+  bool expect_hipdnn_execution_ = true;
 };
 
 class FlashAttentionBMMScaleCausalMaskSoftmaxBMM
@@ -308,8 +412,7 @@ class FlashAttentionBMMScaleCausalMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_BMM1_CausalMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -323,8 +426,7 @@ class FlashAttentionBMMScaleCausalMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_CausalMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -718,8 +820,7 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_BMM1_Bias_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -748,8 +849,7 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_Training_BMM1_Bias_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
@@ -762,8 +862,7 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_BMM1_Bias_Softmax_BMM2_Cross_Attention() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention cross attention requires "
                       "cuDNN >= 9.0.0.";
     }
@@ -777,17 +876,27 @@ class FlashAttentionBMMScaleBiasSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_BMM1_Bias_Softmax_BMM2_Dbias() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    auto cc = GetCudaComputeCapability();
-    if (device_description().dnn_version() <
-            stream_executor::SemanticVersion(9, 0, 0) ||
-        !cc.IsAtLeastHopper() || cc.minor != 0) {
-      GTEST_SKIP()
-          << "Flash Attention dbias requires cuDNN >= 9.0.0 and Hopper arch.";
+    if (!IsRocm()) {
+      auto cc = GetCudaComputeCapability();
+      if (device_description().dnn_version() <
+              stream_executor::SemanticVersion(9, 0, 0) ||
+          !cc.IsAtLeastHopper() || cc.minor != 0) {
+        GTEST_SKIP()
+            << "Flash Attention dbias requires cuDNN >= 9.0.0 and Hopper arch.";
+      }
     }
     std::string hlo_string =
         GetModuleFlash_Attention_BMM1_Bias_Softmax_BMM2_Dbias_HloString_BF16();  // NOLINT
     std::string hlo_string_ref =
         GetModuleFlash_Attention_CuDNN_BMM1_Bias_Softmax_BMM2_Dbias_HloString_BF16();  // NOLINT
+    if (IsRocm()) {
+      // The gradient asked for here has one entry per head while the bias is
+      // shared between the heads. hipDNN computes the gradient of a bias in
+      // the shape of the bias only, which is what JAX asks for.
+      ExpectHipDnnRejects(hlo_string_ref, absl::StatusCode::kInvalidArgument,
+                          "dBias");
+      return;
+    }
     EXPECT_TRUE(RunAndCompareTwoModules(hlo_string, hlo_string_ref,
                                         ErrorSpec{1e-3, 1e-5}));
   }
@@ -943,29 +1052,40 @@ class FlashAttentionBMMScaleSoftmaxBMM : public MultiHeadedAttentionTest {
 
   void TestImpl_Flash_Attention_Training_BMM1_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     std::string hlo_string =
         GetModuleFlash_Attention_Training_BMM1_Softmax_BMM2_HloString_BF16();  // NOLINT
     std::string hlo_string_ref =
         GetModuleFlash_Attention_CuDNN_Training_BMM1_Softmax_BMM2_HloString_BF16();  // NOLINT
+    // This fixture excludes nondeterministic operations: on ROCm the calls
+    // run with the hipDNN engines that guarantee bit-reproducible results.
+    if (HipDnnLacksDeterministicAttention(hlo_string_ref)) {
+      GTEST_SKIP() << "hipDNN has no deterministic attention engine.";
+    }
     EXPECT_TRUE(RunAndCompareTwoModules(hlo_string, hlo_string_ref,
                                         ErrorSpec{1e-2, 1e-2}));
   }
 
   void TestImpl_Flash_Attention_Training_BMM1_Softmax_BMM2_Deterministic() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    auto cc = GetCudaComputeCapability();
-    if (device_description().dnn_version() <
-            stream_executor::SemanticVersion(9, 0, 0) ||
-        !cc.IsAtLeastHopper() || cc.minor != 0) {
-      GTEST_SKIP() << "Flash Attention deterministic kernels requires cuDNN >= "
-                      "9.0.0 and Hopper arch.";
-    }
     std::string hlo_string =
         GetModuleFlash_Attention_CuDNN_Training_BMM1_Softmax_BMM2_Deterministic_HloString_BF16();  // NOLINT
+    if (IsRocm()) {
+      if (HipDnnLacksDeterministicAttention(hlo_string)) {
+        GTEST_SKIP() << "hipDNN has no deterministic attention engine.";
+      }
+    } else {
+      auto cc = GetCudaComputeCapability();
+      if (device_description().dnn_version() <
+              stream_executor::SemanticVersion(9, 0, 0) ||
+          !cc.IsAtLeastHopper() || cc.minor != 0) {
+        GTEST_SKIP()
+            << "Flash Attention deterministic kernels requires cuDNN >= "
+               "9.0.0 and Hopper arch.";
+      }
+    }
     EXPECT_TRUE(
         RunAndCompareTwoModules(hlo_string, hlo_string, ErrorSpec{1e-8, 1e-8}));
   }
@@ -1064,8 +1184,7 @@ class FlashAttentionBMMScalePaddingMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_PaddingMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
     // pass padding mask as bias
@@ -1171,8 +1290,7 @@ class FlashAttentionBMMScaleSlidingWindowMaskSoftmaxBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_SlidingWindowMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 2, 0)) {
+    if (CudnnIsOlderThan(9, 2, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.2.0.";
     }
     // pass sliding window mask as bias
@@ -1301,12 +1419,10 @@ class FlashAttentionBMMScaleSegmentMaskSoftmaxBMM
   template <typename T>
   void TestImpl_Flash_Attention_Training_BMM1_SegmentMask_Softmax_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 6, 0)) {
+    if (CudnnIsOlderThan(9, 6, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.6.0.";
     }
-    auto cc = GetCudaComputeCapability();
-    if (!cc.IsAtLeastHopper()) {
+    if (!IsRocm() && !GetCudaComputeCapability().IsAtLeastHopper()) {
       GTEST_SKIP() << "Flash Attention segment mask requires at least Hopper.";
     }
     // Cudnn sequence packing packs multiple batches(segments) into one batch
@@ -1316,6 +1432,13 @@ class FlashAttentionBMMScaleSegmentMaskSoftmaxBMM
     // Reference implementation is regular attention with segment mask
     std::string hlo_string_ref =
         GetModuleFlash_Attention_Training_BMM1_SegmentMask_Softmax_BMM2_HloString_BF16();  // NOLINT
+    if (IsRocm()) {
+      // hipDNN's attention engines do not take sequences packed with ragged
+      // offsets.
+      ExpectHipDnnRejects(hlo_string, absl::StatusCode::kUnimplemented,
+                          "packed sequences");
+      return;
+    }
     EXPECT_TRUE(RunAndCompareTwoModules(hlo_string, hlo_string_ref,
                                         ErrorSpec{1e-3, 1e-3}));
   }
@@ -1365,13 +1488,17 @@ class FlashAttentionPagedAttention : public MultiHeadedAttentionTest {
   template <typename T>
   void TestImpl_Flash_Attention_Paged_Attention() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 5, 0)) {
+    if (CudnnIsOlderThan(9, 5, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.5.0.";
     }
     // Cudnn paged attention where kv is converted to kv blocks with paged table
     std::string hlo_string =
         GetModuleFlash_Attention_Paged_Attention_BF16();  // NOLINT
+    if (IsRocm()) {
+      ExpectHipDnnRejects(hlo_string, absl::StatusCode::kUnimplemented,
+                          "paged attention", /*run_hlo_passes=*/false);
+      return;
+    }
     // Reference implementation is regular cudnn attention.
     std::string hlo_string_ref =
         GetModuleFlash_Attention_Paged_Attention_Reference_BF16();  // NOLINT
@@ -1469,13 +1596,17 @@ class FlashAttentionFlexAttention : public MultiHeadedAttentionTest {
   template <typename T>
   void TestImpl_Flash_Attention_Flex_Attention() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 7, 0)) {
+    if (CudnnIsOlderThan(9, 7, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.7.0.";
     }
     // Extend cudnn sdpa soft capping using flex attention
     absl::string_view hlo_string =
         GetModuleFlash_Attention_Flex_Attention_Soft_Capping_BF16();
+    if (IsRocm()) {
+      ExpectHipDnnRejects(hlo_string, absl::StatusCode::kUnimplemented,
+                          "score modifier");
+      return;
+    }
     // Reference implementation is pure xla sdpa soft capping.
     absl::string_view hlo_string_ref =
         GetModuleFlash_Attention_Flex_Attention_Soft_Capping_Reference_BF16();
@@ -1519,8 +1650,7 @@ class FlashAttentionBMMScaleSoftmaxDropoutBMM
 
   void TestImpl_Flash_Attention_Training_BMM1_Softmax_Dropout_BMM2() {
     if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-    if (device_description().dnn_version() <
-        stream_executor::SemanticVersion(9, 0, 0)) {
+    if (CudnnIsOlderThan(9, 0, 0)) {
       GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.0.0.";
     }
 
@@ -1698,8 +1828,10 @@ TEST_F(FlashAttentionBMMScaleSoftmaxBMMF8,
   if (skip_reason_) {
     GTEST_SKIP() << *skip_reason_;
   }
-  if (device_description().dnn_version() <
-      stream_executor::SemanticVersion(9, 1, 0)) {
+  if (IsRocm()) {
+    GTEST_SKIP() << "hipDNN has no engine for FP8 attention.";
+  }
+  if (CudnnIsOlderThan(9, 1, 0)) {
     GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.1.0.";
   }
   if (device_description().dnn_version() ==
@@ -1877,8 +2009,10 @@ TEST_F(FlashAttentionBMMScaleSoftmaxBMMF8,
   if (skip_reason_) {
     GTEST_SKIP() << *skip_reason_;
   }
-  if (device_description().dnn_version() <
-      stream_executor::SemanticVersion(9, 1, 0)) {
+  if (IsRocm()) {
+    GTEST_SKIP() << "hipDNN has no engine for FP8 attention.";
+  }
+  if (CudnnIsOlderThan(9, 1, 0)) {
     GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.1.0.";
   }
   if (device_description().dnn_version() ==
@@ -2059,8 +2193,10 @@ TEST_F(FlashAttentionBMMScaleSoftmaxDropoutBMM,
 TEST_F(FlashAttentionBMMScaleSoftmaxBMMF8,
        Flash_Attention_Bwd_BMM1_NoMask_Softmax_BMM2_F8) {
   if (skip_reason_) GTEST_SKIP() << *skip_reason_;
-  if (device_description().dnn_version() <
-      stream_executor::SemanticVersion(9, 1, 0)) {
+  if (IsRocm()) {
+    GTEST_SKIP() << "hipDNN has no engine for FP8 attention.";
+  }
+  if (CudnnIsOlderThan(9, 1, 0)) {
     GTEST_SKIP() << "Flash Attention requires cuDNN >= 9.1.0.";
   }
   auto cc = GetCudaComputeCapability();
@@ -2311,5 +2447,154 @@ TEST_F(FlashAttentionBMMScaleSoftmaxBMMF8,
   EXPECT_TRUE(RunAndCompareTwoModules(hlo_string_ref, hlo_string,
                                       ErrorSpec{2e-1, 2e-1}));
 }
+// On ROCm fused attention exists through hipDNN only. Without the flag that
+// enables it, compiling a module with such a call fails with an error that
+// names the flag, instead of producing an executable that cannot run.
+TEST_F(FlashAttentionBMMScaleCausalMaskSoftmaxBMM,
+       Flash_Attention_Rocm_Needs_HipDnn_Flag) {
+  if (!IsRocm()) {
+    GTEST_SKIP() << "Only ROCm has a flag for its DNN graph library.";
+  }
+  expect_hipdnn_execution_ = false;
+  HloModuleConfig config = GetModuleConfigForTest();
+  config.mutable_debug_options().set_xla_gpu_enable_hipdnn(false);
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<VerifiedHloModule> module,
+      ParseAndReturnVerifiedModule(
+          GetModuleFlash_Attention_CuDNN_BMM1_CausalMask_Softmax_BMM2_HloString_BF16(),  // NOLINT
+          config));
+  const se::gpu::HipDnnStats before =
+      hipdnn_ != nullptr ? hipdnn_->stats() : se::gpu::HipDnnStats();
+  EXPECT_THAT(
+      CreateExecutable(std::move(module), /*run_hlo_passes=*/true),
+      absl_testing::StatusIs(
+          absl::StatusCode::kFailedPrecondition,
+          ::testing::AllOf(::testing::HasSubstr("--xla_gpu_enable_hipdnn=true"),
+                           ::testing::HasSubstr("__cudnn$fmhaSoftmax"))));
+  if (hipdnn_ != nullptr) {
+    EXPECT_EQ(hipdnn_->stats().plans_built, before.plans_built);
+  }
+}
+
+// With the flag, but with a hipDNN that cannot run attention on the machine
+// (the library or its kernel provider is missing), the compilation reports
+// that. Run with HIPDNN_PLUGIN_DIR or HIPDNN_BACKEND_LIBRARY_PATH pointing
+// somewhere useless to exercise it.
+TEST_F(FlashAttentionBMMScaleCausalMaskSoftmaxBMM,
+       Flash_Attention_Rocm_Reports_Unusable_HipDnn) {
+  if (!IsRocm()) {
+    GTEST_SKIP() << "Only ROCm runs fused attention through hipDNN.";
+  }
+  if (!skip_reason_.has_value()) {
+    GTEST_SKIP() << "hipDNN runs attention on this machine.";
+  }
+  if (!se::gpu::IsHipDnnCompiledIn()) {
+    // The same error, with another cause.
+    ExpectHipDnnRejects(
+        GetModuleFlash_Attention_CuDNN_BMM1_CausalMask_Softmax_BMM2_HloString_BF16(),  // NOLINT
+        absl::StatusCode::kUnimplemented, "built without hipDNN support");
+    return;
+  }
+  expect_hipdnn_execution_ = false;
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<VerifiedHloModule> module,
+      ParseAndReturnVerifiedModule(
+          GetModuleFlash_Attention_CuDNN_BMM1_CausalMask_Softmax_BMM2_HloString_BF16()));  // NOLINT
+  const absl::Status status =
+      CreateExecutable(std::move(module), /*run_hlo_passes=*/true).status();
+  EXPECT_FALSE(status.ok());
+  EXPECT_THAT(std::string(status.message()),
+              ::testing::AllOf(::testing::HasSubstr("hipDNN"),
+                               ::testing::HasSubstr("__cudnn$fmhaSoftmax")));
+}
+
+// hipDNN's attention engines that guarantee bit-reproducible results take few
+// head dims (64, 128, 256 and 512 on the devices this was written with). For
+// any other, a module that asks for determinism gets its attention with the
+// head dim of the operands padded to one of those (HipDnnFmhaHeadDimPadding).
+class FlashAttentionHeadDimPadding : public MultiHeadedAttentionTest {
+ protected:
+  // Attention of 64 queries to 64 keys with 4 heads, on tensors laid out as
+  // [batch, heads, sequence, head dim].
+  static std::string ForwardHlo(int64_t head_dim) {
+    return absl::StrReplaceAll(
+        R"(
+    HloModule attention
+
+    ENTRY main {
+      q = bf16[2,4,64,$H] parameter(0)
+      k = bf16[2,4,64,$H] parameter(1)
+      v = bf16[2,4,64,$H] parameter(2)
+      fmha = (bf16[2,4,64,$H], u8[0]) custom-call(q, k, v), custom_call_target="__cudnn$fmhaSoftmax", backend_config={"cudnn_fmha_backend_config":{"fmha_scale":0.25,"bmm1_dot_dimension_numbers":{"lhs_contracting_dimensions":["3"],"rhs_contracting_dimensions":["3"],"lhs_batch_dimensions":["0","1"],"rhs_batch_dimensions":["0","1"]},"bmm2_dot_dimension_numbers":{"lhs_contracting_dimensions":["3"],"rhs_contracting_dimensions":["2"],"lhs_batch_dimensions":["0","1"],"rhs_batch_dimensions":["0","1"]},"intermediate_tensor_shape":{"element_type":"BF16","dimensions":["2","4","64","64"],"layout":{"minor_to_major":["3","2","1","0"]},"is_dynamic_dimension":[false,false,false,false]},"is_flash_attention":true,"mask_type":"NO_MASK"}}
+      ROOT o = bf16[2,4,64,$H] get-tuple-element(fmha), index=0
+    })",
+        {{"$H", absl::StrCat(head_dim)}});
+  }
+
+  // The head dim the fused attention call of `module` runs with.
+  static int64_t CompiledHeadDim(const HloModule& module) {
+    for (const HloComputation* computation : module.computations()) {
+      for (const HloInstruction* hlo : computation->instructions()) {
+        if (IsCustomCallTofMHA(*hlo)) {
+          return hlo->operand(0)->shape().dimensions(3);
+        }
+      }
+    }
+    return 0;
+  }
+};
+
+TEST_F(FlashAttentionHeadDimPadding, Rocm_Deterministic_Attention_BF16) {
+  if (!IsRocm()) {
+    GTEST_SKIP() << "Only ROCm runs fused attention through hipDNN.";
+  }
+  if (skip_reason_) GTEST_SKIP() << *skip_reason_;
+  constexpr int64_t kHeadDim = 48;
+  const std::string hlo = ForwardHlo(kHeadDim);
+  const HloModuleConfig config = GetModuleConfigForTest();
+  HloModuleConfig deterministic_config = config;
+  deterministic_config.mutable_debug_options().set_xla_gpu_deterministic_ops(
+      true);
+
+  // Without the flag one of hipDNN's engines takes the call as it is.
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<HloModule> optimized,
+                       GetOptimizedModule(hlo, config));
+  EXPECT_EQ(CompiledHeadDim(*optimized), kHeadDim);
+
+  absl::StatusOr<std::unique_ptr<HloModule>> deterministic =
+      GetOptimizedModule(hlo, deterministic_config);
+  if (absl::IsUnimplemented(deterministic.status())) {
+    expect_hipdnn_execution_ = false;
+    GTEST_SKIP() << "hipDNN has no deterministic attention engine: "
+                 << deterministic.status();
+  }
+  ASSERT_OK(deterministic);
+  if (CompiledHeadDim(**deterministic) == kHeadDim) {
+    GTEST_SKIP() << "hipDNN has a deterministic attention engine for head dim "
+                 << kHeadDim << ": there is nothing to pad.";
+  }
+  EXPECT_GT(CompiledHeadDim(**deterministic), kHeadDim);
+
+  // The padded call computes what the call computes as it is...
+  EXPECT_TRUE(RunAndCompareTwoModules(hlo, hlo, deterministic_config, config,
+                                      ErrorSpec{2e-2, 2e-2}));
+  // ... with the same bits every time.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(hlo, deterministic_config));
+  ASSERT_OK_AND_ASSIGN(const std::vector<Literal> arguments,
+                       MakeFakeArguments(module.get()));
+  std::vector<const Literal*> argument_pointers;
+  for (const Literal& argument : arguments) {
+    argument_pointers.push_back(&argument);
+  }
+  ASSERT_OK_AND_ASSIGN(const Literal first,
+                       Execute(module->Clone(), argument_pointers));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_OK_AND_ASSIGN(const Literal again,
+                         Execute(module->Clone(), argument_pointers));
+    EXPECT_EQ(first, again);
+  }
+}
+
 }  // namespace
 }  // namespace xla::gpu

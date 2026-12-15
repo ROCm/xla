@@ -48,7 +48,9 @@ limitations under the License.
 #include "xla/service/spmd/shardy/constants.h"
 #include "xla/shape_util.h"
 #include "xla/status_macros.h"
+#include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
@@ -251,15 +253,17 @@ TEST_F(GpuPipelineAlgebraicSimplifierTest,
     })hlo";
   for (bool fast_min_max : {false, true}) {
     SCOPED_TRACE(fast_min_max);
-    for (bool is_cuda_platform : {false, true}) {
-      SCOPED_TRACE(is_cuda_platform);
+    for (const se::GpuComputeCapability& gpu_version :
+         {se::GpuComputeCapability(se::RocmComputeCapability("gfx942")),
+          se::GpuComputeCapability(se::CudaComputeCapability::Ampere())}) {
+      SCOPED_TRACE(gpu_version.ToString());
       ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
                            ParseAndReturnVerifiedModule(kHloText));
       DebugOptions debug_options = GetDebugOptionsForTest();
       debug_options.set_xla_gpu_enable_fast_min_max(fast_min_max);
       AlgebraicSimplifier simplifier(GetAlgebraicSimplifierOptions(
           AlgebraicSimplifierMode::kGpuConvoluationCanonicalization,
-          debug_options, is_cuda_platform));
+          debug_options, gpu_version));
       EXPECT_THAT(simplifier.Run(module.get()), IsOkAndHolds(!fast_min_max));
       const HloInstruction* root =
           module->entry_computation()->root_instruction();
@@ -271,6 +275,70 @@ TEST_F(GpuPipelineAlgebraicSimplifierTest,
         EXPECT_THAT(root,
                     GmockMatch(m::Tuple(m::Parameter(0), m::Parameter(0))));
       }
+    }
+  }
+}
+
+TEST_F(GpuPipelineAlgebraicSimplifierTest,
+       HipDnnKeepsPadsOutOfConvolutionsOnceTheyHaveAKind) {
+  // With --xla_gpu_enable_hipdnn convolutions get a kind during the
+  // convolution canonicalization on ROCm. The simplifiers that run from then
+  // on must leave their windows alone; the ones before fold as always.
+  constexpr absl::string_view kHloText = R"hlo(
+    HloModule pad_into_convolution
+
+    ENTRY main {
+      x = f32[1,8,8,3] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      zero = f32[] constant(0)
+      padded = f32[1,10,10,3] pad(x, zero), padding=0_0x1_1x1_1x0_0
+      ROOT conv = f32[1,8,8,4] convolution(padded, w), window={size=3x3},
+        dim_labels=b01f_01io->b01f
+    })hlo";
+  const se::GpuComputeCapability rocm(se::RocmComputeCapability("gfx942"));
+  const se::GpuComputeCapability cuda(se::CudaComputeCapability::Ampere());
+  struct Case {
+    se::GpuComputeCapability gpu_version;
+    bool enable_hipdnn;
+    AlgebraicSimplifierMode mode;
+    bool folds_pad;
+  };
+  for (const Case& test_case : std::vector<Case>{
+           {rocm, false, AlgebraicSimplifierMode::kLayoutInsensitive, true},
+           {rocm, false,
+            AlgebraicSimplifierMode::kGpuConvoluationCanonicalization, true},
+           {rocm, true, AlgebraicSimplifierMode::kLayoutInsensitive, true},
+           {rocm, true,
+            AlgebraicSimplifierMode::kGpuConvoluationCanonicalization, false},
+           {rocm, true, AlgebraicSimplifierMode::kPostLayoutAssignment, false},
+           {rocm, true, AlgebraicSimplifierMode::kPostFusionSimplification,
+            false},
+           // The flag means nothing to other platforms.
+           {cuda, true,
+            AlgebraicSimplifierMode::kGpuConvoluationCanonicalization, true},
+       }) {
+    SCOPED_TRACE(test_case.gpu_version.ToString());
+    SCOPED_TRACE(test_case.enable_hipdnn);
+    SCOPED_TRACE(static_cast<int>(test_case.mode));
+    DebugOptions debug_options = GetDebugOptionsForTest();
+    debug_options.set_xla_gpu_enable_hipdnn(test_case.enable_hipdnn);
+    const AlgebraicSimplifierOptions options = GetAlgebraicSimplifierOptions(
+        test_case.mode, debug_options, test_case.gpu_version);
+    EXPECT_EQ(options.enable_folding_pad_into_convolution(),
+              test_case.folds_pad);
+
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                         ParseAndReturnVerifiedModule(kHloText));
+    AlgebraicSimplifier simplifier(options);
+    EXPECT_THAT(simplifier.Run(module.get()),
+                IsOkAndHolds(test_case.folds_pad));
+    const HloInstruction* root =
+        module->entry_computation()->root_instruction();
+    if (test_case.folds_pad) {
+      EXPECT_THAT(root,
+                  GmockMatch(m::Convolution(m::Parameter(0), m::Parameter(1))));
+    } else {
+      EXPECT_THAT(root, GmockMatch(m::Convolution(m::Pad(), m::Parameter(1))));
     }
   }
 }

@@ -625,6 +625,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_experimental_multi_phase_fusion(true);
   opts.set_xla_gpu_enable_nontemporal_hints(false);
   opts.set_xla_gpu_disable_layout_normalization(false);
+  opts.set_xla_gpu_enable_hipdnn(false);
   opts.set_xla_gpu_async_copy_min_bytes(-1);
 
   // Disable float checks.
@@ -4435,6 +4436,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "prepare for it or clean up after it, in the GPU compilation "
         "pipeline. This is experimental: compilation may fail or produce "
         "slower code."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_enable_hipdnn",
+        bool_setter_for(&DebugOptions::set_xla_gpu_enable_hipdnn),
+        debug_options->xla_gpu_enable_hipdnn(),
+        "On ROCm, route the graphs hipDNN has an engine for (convolutions, "
+        "fused attention, layer norm) through the hipDNN Graph API. Graphs "
+        "hipDNN cannot serve keep their existing lowering. When false, hipDNN "
+        "is neither loaded nor used."));
   }();
 }  // NOLINT(readability/fn_size)
 

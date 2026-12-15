@@ -17,12 +17,16 @@ limitations under the License.
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "absl/log/check.h"
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
@@ -32,6 +36,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_module.h"
+#include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/hlo/testlib/pattern_matcher_gmock.h"
 #include "xla/hlo/testlib/test.h"
@@ -43,6 +48,7 @@ limitations under the License.
 #include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
+#include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/window_util.h"
 #include "xla/xla_data.pb.h"
@@ -903,6 +909,130 @@ TEST_F(ConvKindAssignmentTest, TestInvalidTypes) {
                   absl::StatusCode::kUnimplemented,
                   ::testing::HasSubstr("The only FP8 types supported in "
                                        "convolutions are f8e5m2 and f8e4m3")));
+}
+
+// On ROCm the convolutions with a kind are the ones hipDNN's convolution
+// engines may run (--xla_gpu_enable_hipdnn). Everything else keeps no kind and
+// goes to ConvRewriter, i.e. to MIOpen.
+class RocmConvKindAssignmentTest : public ConvKindAssignmentTest {
+ protected:
+  // Runs the pass for a ROCm device and returns the kind of the convolution
+  // of the module.
+  absl::StatusOr<ConvolutionKind> AssignedKind(absl::string_view hlo) {
+    ABSL_ASSIGN_OR_RETURN(module_, ParseAndReturnVerifiedModule(hlo));
+    ABSL_RETURN_IF_ERROR(
+        ConvKindAssignment(
+            se::GpuComputeCapability{se::RocmComputeCapability{"gfx942"}})
+            .Run(module_.get())
+            .status());
+    for (const HloInstruction* hlo_instruction :
+         module_->entry_computation()->instructions()) {
+      if (hlo_instruction->opcode() == HloOpcode::kConvolution) {
+        return Cast<HloConvolutionInstruction>(hlo_instruction)
+            ->convolution_kind();
+      }
+    }
+    return absl::NotFoundError("The module has no convolution.");
+  }
+
+  std::unique_ptr<HloModule> module_;
+};
+
+TEST_F(RocmConvKindAssignmentTest, AssignsKindsToWhatHipDnnRuns) {
+  constexpr absl::string_view kForward = R"(
+    ENTRY e {
+      x = TYPE[2,8,8,3] parameter(0)
+      w = TYPE[3,3,3,4] parameter(1)
+      ROOT conv = TYPE[2,8,8,4] convolution(x, w),
+        window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_01io->b01f
+    })";
+  for (absl::string_view type : {"f32", "f16", "bf16"}) {
+    SCOPED_TRACE(type);
+    EXPECT_THAT(AssignedKind(absl::StrReplaceAll(kForward, {{"TYPE", type}})),
+                absl_testing::IsOkAndHolds(CONVOLUTION_KIND_FPROP));
+  }
+  // Uneven padding is no obstacle: ConvPaddingLegalization makes it explicit
+  // for convolutions with a kind as well.
+  EXPECT_THAT(AssignedKind(R"(
+    ENTRY e {
+      x = f32[2,8,8,3] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      ROOT conv = f32[2,4,4,4] convolution(x, w),
+        window={size=3x3 stride=2x2 pad=0_1x0_1}, dim_labels=b01f_01io->b01f
+    })"),
+              absl_testing::IsOkAndHolds(CONVOLUTION_KIND_FPROP));
+  EXPECT_THAT(AssignedKind(R"(
+    ENTRY e {
+      dy = f32[2,8,8,4] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      rev = f32[3,3,3,4] reverse(w), dimensions={0,1}
+      ROOT dx = f32[2,8,8,3] convolution(dy, rev),
+        window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_01oi->b01f
+    })"),
+              absl_testing::IsOkAndHolds(CONVOLUTION_KIND_DGRAD));
+  EXPECT_THAT(AssignedKind(R"(
+    ENTRY e {
+      x = f32[2,8,8,3] parameter(0)
+      dy = f32[2,8,8,4] parameter(1)
+      ROOT dw = f32[3,3,3,4] convolution(x, dy),
+        window={size=8x8 pad=1_1x1_1}, dim_labels=f01b_i01o->01bf
+    })"),
+              absl_testing::IsOkAndHolds(CONVOLUTION_KIND_WGRAD));
+  // A batch-grouped convolution becomes a feature-grouped forward one.
+  EXPECT_THAT(AssignedKind(R"(
+    ENTRY e {
+      input = bf16[4,4,4,1] parameter(0)
+      filter = bf16[2,2,1,2] parameter(1)
+      ROOT conv = bf16[2,2,2,2] convolution(input, filter),
+        window={size=2x2 stride=2x2}, dim_labels=b01f_01io->b01f,
+        batch_group_count=2
+    })"),
+              absl_testing::IsOkAndHolds(CONVOLUTION_KIND_FPROP));
+}
+
+TEST_F(RocmConvKindAssignmentTest, LeavesTheRestToMIOpen) {
+  struct Case {
+    std::string name;
+    std::string hlo;
+  };
+  for (const Case& test_case : std::vector<Case>{
+           // hipDNN's convolution engines take f16, bf16 and f32.
+           {"f64", R"(
+    ENTRY e {
+      x = f64[2,8,8,3] parameter(0)
+      w = f64[3,3,3,4] parameter(1)
+      ROOT conv = f64[2,8,8,4] convolution(x, w),
+        window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_01io->b01f
+    })"},
+           {"s8", R"(
+    ENTRY e {
+      x = s8[2,8,8,3] parameter(0)
+      w = s8[3,3,3,4] parameter(1)
+      ROOT conv = s8[2,8,8,4] convolution(x, w),
+        window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_01io->b01f
+    })"},
+           // They are cross-correlations.
+           {"reversed_window", R"(
+    ENTRY e {
+      x = f32[2,8,8,3] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      ROOT conv = f32[2,8,8,4] convolution(x, w),
+        window={size=3x3 pad=1_1x1_1 rhs_reversal=1x1},
+        dim_labels=b01f_01io->b01f
+    })"},
+           // And have one to three spatial dimensions.
+           {"four_spatial_dimensions", R"(
+    ENTRY e {
+      x = f32[2,4,4,4,4,3] parameter(0)
+      w = f32[3,3,3,3,3,4] parameter(1)
+      ROOT conv = f32[2,2,2,2,2,4] convolution(x, w),
+        window={size=3x3x3x3}, dim_labels=b0123f_0123io->b0123f
+    })"},
+       }) {
+    SCOPED_TRACE(test_case.name);
+    EXPECT_THAT(AssignedKind(test_case.hlo),
+                absl_testing::IsOkAndHolds(CONVOLUTION_KIND_UNSET));
+  }
 }
 
 TEST_F(ConvKindAssignmentTest, Int8ConvolutionPreAmpere) {

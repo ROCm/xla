@@ -76,8 +76,7 @@ absl::Status IntelGpuCompiler::OptimizeHloConvolutionCanonicalization(
   // using AlgebraicSimplifier. We run algsimp to a fixed point.
   AlgebraicSimplifierOptions algsimp_options = GetAlgebraicSimplifierOptions(
       AlgebraicSimplifierMode::kGpuConvoluationCanonicalization,
-      hlo_module->config().debug_options(),
-      /*is_cuda_platform=*/false);
+      hlo_module->config().debug_options(), gpu_version);
   pipeline.AddPass<HloPassFix<GpuAlgebraicSimplifier>>(algsimp_options,
                                                        gpu_version);
 

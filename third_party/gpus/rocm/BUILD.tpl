@@ -144,6 +144,30 @@ cc_library(
     ],
 )
 
+# hipDNN is optional (see if_hipdnn() in build_defs.bzl). Its header-only
+# frontend includes its own headers through one include root per component
+# (<hipdnn_frontend/...>, <hipdnn_backend.h>, <hipdnn_data_sdk/...>), so these
+# roots have to be on the include path next to the toolkit's own include
+# directory, which provides the nlohmann/json and flatbuffers headers hipDNN
+# was built with. The roots are only added when hipDNN was detected.
+cc_library(
+    name = "hipdnn_headers_includes",
+    hdrs = glob(
+        [rocm_path("include/hipdnn/**")],
+        allow_empty = True,
+    ),
+    includes = [
+        rocm_path("include/hipdnn/backend"),
+        rocm_path("include/hipdnn/data_sdk"),
+        rocm_path("include/hipdnn/flatbuffers_sdk"),
+        rocm_path("include/hipdnn/frontend"),
+    ] if _ROCM.hipdnn_version else [],
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+)
+
 cc_library(
     name = "rocm_headers",
     hdrs = glob([
@@ -155,6 +179,7 @@ cc_library(
     strip_include_prefix = rocm_path(),
     visibility = ["//visibility:public"],
     deps = [
+        ":hipdnn_headers_includes",
         ":rocm_config",
         ":rocm_headers_includes",
     ],
@@ -401,6 +426,37 @@ rocm_lib_import(
         ":rocblas_libs",
         ":rocm_core_libs",
         ":roctx_libs",
+        ":system_libs",
+    ],
+)
+
+# hipDNN's backend library and engine plugins. Nothing links against them:
+# XLA resolves the backend at run time, and only once hipDNN is enabled, and
+# the backend loads the plugins from the directory next to it. This target
+# puts them, and the libraries the plugins load, into the runfiles of
+# binaries built against a staged ROCm. Empty when the toolkit has no hipDNN.
+cc_library(
+    name = "hipdnn_runtime",
+    data = glob(
+        [
+            rocm_path("lib/libhipdnn_backend.so*"),
+            rocm_path("lib/hipdnn_plugins/**"),
+        ],
+        allow_empty = True,
+    ),
+    tags = [
+        "gpu",
+        "rocm-only",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":amd_comgr_libs",
+        ":hip_runtime_libs",
+        ":hipblaslt_libs",
+        ":hiprtc_libs",
+        ":miopen_libs",
+        ":rocm_core_libs",
+        ":rocm_rpath",
         ":system_libs",
     ],
 )

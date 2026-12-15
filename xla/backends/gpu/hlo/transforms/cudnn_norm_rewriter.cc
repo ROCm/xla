@@ -109,6 +109,32 @@ absl::StatusOr<int64_t> CConstant(
   return xla::Internal("Norm kernels require Ampere or Hopper architecture.");
 }
 
+// The planner for cuDNN: layer norm kernels exist for Ampere and Hopper, and
+// the scratch space is set to an upper bound.
+// TODO(philipphack): Consider autotuning the norm kernels.
+CudnnNormRewriter::Planner CudaNormPlanner(
+    se::CudaComputeCapability cuda_compute_capability) {
+  return [cuda_compute_capability](const CudnnNormRewriter::Request& request)
+             -> absl::StatusOr<std::optional<CudnnNormRewriter::Plan>> {
+    if (cuda_compute_capability.major != se::CudaComputeCapability::kAmpere &&
+        cuda_compute_capability.major != se::CudaComputeCapability::kHopper) {
+      VLOG(1) << "Layer norm Custom Calls require Ampere or Hopper "
+                 "architectures.";
+      return std::nullopt;
+    }
+    ABSL_ASSIGN_OR_RETURN(const int64_t c_constant,
+                          CConstant(cuda_compute_capability));
+    CudnnNormRewriter::Plan plan;
+    if (request.kind == CudnnNormBackendConfig::LAYER_FWD_TRAIN) {
+      plan.workspace_size = (2 * c_constant * (4 + 256)) + 32;
+    } else {
+      plan.workspace_size = (2 * c_constant * (4 + 256)) +
+                            (2 * request.x_shape.dimensions(0) * 4) + 64;
+    }
+    return plan;
+  };
+}
+
 // Returns whether the element type of instr is compatible with layer norm
 // kernels.
 bool CompatibleElementType(const HloInstruction* instr) {
@@ -816,9 +842,8 @@ auto F2(UniqueHloInstruction* fused_norm_factor, UniqueHloInstruction* scale,
 
 class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
  public:
-  explicit CudnnNormRewriterVisitor(
-      const se::CudaComputeCapability cuda_compute_capability)
-      : cuda_compute_capability_(cuda_compute_capability) {}
+  explicit CudnnNormRewriterVisitor(const CudnnNormRewriter::Planner& planner)
+      : planner_(planner) {}
 
   absl::Status HandleAdd(HloInstruction* instr) override {
     ABSL_RETURN_IF_ERROR(MatchLayerNorm(instr));
@@ -853,16 +878,6 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
                .debug_options()
                .xla_gpu_enable_cudnn_layer_norm()) {
         VLOG(1) << "Layer norm Custom Calls disabled.";
-        return absl::OkStatus();
-      }
-
-      // Layer norm kernels require Ampere or Hopper architectures.
-      if (cuda_compute_capability_.major !=
-              se::CudaComputeCapability::kAmpere &&
-          cuda_compute_capability_.major !=
-              se::CudaComputeCapability::kHopper) {
-        VLOG(1) << "Layer norm Custom Calls require Ampere or Hopper "
-                   "architectures.";
         return absl::OkStatus();
       }
 
@@ -987,18 +1002,6 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
         }
       }
 
-      std::optional<HloInstruction*> x_transpose;
-      // The transpose applied to the output is the inverse of the transpose
-      // applied to the input.
-      std::vector<int64_t> y_transpose_order(x_transpose_order.size());
-      if (apply_transpose) {
-        for (int k = 0; k < x_transpose_order.size(); ++k) {
-          y_transpose_order[x_transpose_order[k]] = k;
-        }
-        ABSL_ASSIGN_OR_RETURN(x_transpose,
-                              MakeTransposeHlo(x.instr(), x_transpose_order));
-      }
-
       // Combine the dimensions not normalized into the first dimension of the
       // input as required by cuDNN.
       std::vector<int64_t> reshaped_dims = {1};
@@ -1015,17 +1018,45 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
 
       Shape reshaped_shape = ShapeUtil::MakeShape(
           x.instr()->shape().element_type(), reshaped_dims);
-      ABSL_ASSIGN_OR_RETURN(
-          HloInstruction * x_reshape,
-          MakeReshapeHlo(reshaped_shape, x_transpose.value_or(x.instr())));
 
-      // Reshape the scale and bias. The first dimension corresponds to the
-      // non-normalization dimension of the norm input and must have size 1.
+      // The scale and bias are reshaped as well. The first dimension
+      // corresponds to the non-normalization dimension of the norm input and
+      // must have size 1.
       std::vector<int64_t> reshaped_scale_dims = reshaped_dims;
       reshaped_scale_dims[0] = 1;
 
       Shape scale_bias_shape = ShapeUtil::MakeShape(
           scale->shape().element_type(), reshaped_scale_dims);
+
+      // Before anything is rewritten, ask the DNN library whether it runs the
+      // layer norm and how much scratch space it needs for it.
+      CudnnNormRewriter::Request request;
+      request.kind = CudnnNormBackendConfig::LAYER_FWD_INFER;
+      request.epsilon = epsilon.instr()->literal().GetAsDouble({}).value();
+      request.x_shape = reshaped_shape;
+      request.scale_shape = scale_bias_shape;
+      ABSL_ASSIGN_OR_RETURN(const std::optional<CudnnNormRewriter::Plan> plan,
+                            planner_(request));
+      if (!plan.has_value()) {
+        VLOG(1) << "The DNN library does not run the layer norm.";
+        return absl::OkStatus();
+      }
+
+      std::optional<HloInstruction*> x_transpose;
+      // The transpose applied to the output is the inverse of the transpose
+      // applied to the input.
+      std::vector<int64_t> y_transpose_order(x_transpose_order.size());
+      if (apply_transpose) {
+        for (int k = 0; k < x_transpose_order.size(); ++k) {
+          y_transpose_order[x_transpose_order[k]] = k;
+        }
+        ABSL_ASSIGN_OR_RETURN(x_transpose,
+                              MakeTransposeHlo(x.instr(), x_transpose_order));
+      }
+
+      ABSL_ASSIGN_OR_RETURN(
+          HloInstruction * x_reshape,
+          MakeReshapeHlo(reshaped_shape, x_transpose.value_or(x.instr())));
       ABSL_ASSIGN_OR_RETURN(HloInstruction * scale_reshape,
                             MakeReshapeHlo(scale_bias_shape, scale));
       ABSL_ASSIGN_OR_RETURN(HloInstruction * bias_reshape,
@@ -1033,19 +1064,13 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
       GpuBackendConfig gpu_backend_config;
       CudnnNormBackendConfig& backend_config =
           *gpu_backend_config.mutable_cudnn_norm_backend_config();
-      backend_config.set_epsilon(
-          epsilon.instr()->literal().GetAsDouble({}).value());
+      backend_config.set_epsilon(request.epsilon);
       backend_config.set_kind(CudnnNormBackendConfig::LAYER_FWD_INFER);
       auto* algorithm = backend_config.mutable_algorithm();
-      algorithm->set_algo_id(0);
+      algorithm->set_algo_id(plan->algorithm_id);
       algorithm->set_math_type(se::dnn::AlgorithmProto::TENSOR_OP_MATH);
 
-      // Set the workspace size to its upper bound.
-      // TODO(philipphack): Consider autotuning the norm kernels.
-      ABSL_ASSIGN_OR_RETURN(const int64_t c_constant,
-                            CConstant(cuda_compute_capability_));
-      const int64_t workspace_size =
-          (2 * c_constant * (4 + 256)) + (2 * reshaped_dims[0] * 4) + 64;
+      const int64_t workspace_size = plan->workspace_size;
       algorithm->mutable_workspace_size()->set_value(workspace_size);
 
       // The output of the Custom Call is a tuple, the second element of which
@@ -1130,13 +1155,6 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
         return false;
       }
 
-      // Retrieve metadata of the forward layer norm.
-      auto norm_metadata = norm_metadata_.extract(custom_call);
-      if (!norm_metadata) {
-        VLOG(1) << "Unable to retrieve norm metadata of forward Custom Call.";
-        return false;
-      }
-
       // The shape of the expectation and norm factor return values of the
       // Custom Call is [nelems, 1, 1, 1], where nelems is the
       // number of elements in the expectation and norm factor shapes.
@@ -1149,9 +1167,44 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
           make_compatible_shape(expectation.instr()->shape());
       Shape norm_factor_shape = make_compatible_shape(instr->shape());
 
+      ABSL_ASSIGN_OR_RETURN(
+          GpuBackendConfig gpu_backend_config,
+          custom_call->backend_config<xla::gpu::GpuBackendConfig>());
+      CudnnNormBackendConfig& backend_config =
+          *gpu_backend_config.mutable_cudnn_norm_backend_config();
+
+      // Ask the DNN library whether it runs the layer norm that also returns
+      // the expectation and the norm factor. If it does not, the Custom Call
+      // stays as it is.
+      CudnnNormRewriter::Request request;
+      request.kind = CudnnNormBackendConfig::LAYER_FWD_TRAIN;
+      request.epsilon = backend_config.epsilon();
+      request.x_shape = custom_call->operand(0)->shape();
+      request.scale_shape = custom_call->operand(1)->shape();
+      request.expectation_shape = expectation_shape;
+      request.norm_factor_shape = norm_factor_shape;
+      ABSL_ASSIGN_OR_RETURN(const std::optional<CudnnNormRewriter::Plan> plan,
+                            planner_(request));
+      if (!plan.has_value()) {
+        VLOG(1) << "The DNN library does not run the layer norm with "
+                   "expectation and norm factor.";
+        return false;
+      }
+
+      // Retrieve metadata of the forward layer norm.
+      auto norm_metadata = norm_metadata_.extract(custom_call);
+      if (!norm_metadata) {
+        VLOG(1) << "Unable to retrieve norm metadata of forward Custom Call.";
+        return false;
+      }
+
       // The augmented Custom Call additionally returns the expectation and the
-      // norm factor.
+      // norm factor. Its scratch space must not shrink below what the plan
+      // needs.
       std::vector<Shape> tuple_shapes = custom_call->shape().tuple_shapes();
+      if (ShapeUtil::ByteSizeOf(tuple_shapes.back()) < plan->workspace_size) {
+        tuple_shapes.back() = ShapeUtil::MakeShape(U8, {plan->workspace_size});
+      }
       tuple_shapes.insert(tuple_shapes.begin() + 1,
                           {expectation_shape, norm_factor_shape});
 
@@ -1160,19 +1213,12 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
       HloInstruction* new_custom_call = instr->AddInstruction(
           custom_call->CloneWithNewShape(custom_call_shape));
 
-      ABSL_ASSIGN_OR_RETURN(
-          GpuBackendConfig gpu_backend_config,
-          custom_call->backend_config<xla::gpu::GpuBackendConfig>());
-      CudnnNormBackendConfig& backend_config =
-          *gpu_backend_config.mutable_cudnn_norm_backend_config();
       backend_config.set_kind(CudnnNormBackendConfig::LAYER_FWD_TRAIN);
 
-      // Update the workspace size.
-      ABSL_ASSIGN_OR_RETURN(const int64_t c_constant,
-                            CConstant(cuda_compute_capability_));
-      const int64_t workspace_size = (2 * c_constant * (4 + 256)) + 32;
+      // Update the algorithm and the workspace size.
+      backend_config.mutable_algorithm()->set_algo_id(plan->algorithm_id);
       backend_config.mutable_algorithm()->mutable_workspace_size()->set_value(
-          workspace_size);
+          plan->workspace_size);
       ABSL_RETURN_IF_ERROR(
           new_custom_call->set_backend_config(gpu_backend_config));
 
@@ -1408,6 +1454,21 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
         return absl::OkStatus();
       }
 
+      // Before anything is rewritten, ask the DNN library whether it runs the
+      // backward layer norm and how much scratch space it needs for it.
+      CudnnNormRewriter::Request request;
+      request.kind = CudnnNormBackendConfig::LAYER_BWD;
+      request.x_shape = x.instr()->shape();
+      request.scale_shape = scale.instr()->shape();
+      request.expectation_shape = fused_expectation.instr()->shape();
+      request.norm_factor_shape = fused_norm_factor.instr()->shape();
+      ABSL_ASSIGN_OR_RETURN(const std::optional<CudnnNormRewriter::Plan> plan,
+                            planner_(request));
+      if (!plan.has_value()) {
+        VLOG(1) << "The DNN library does not run the backward layer norm.";
+        return absl::OkStatus();
+      }
+
       // Transpose DY applying the stored transpose order of X from the forward
       // graph.
       HloInstruction* transposed_dy = dy.instr();
@@ -1431,16 +1492,10 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
           *gpu_backend_config.mutable_cudnn_norm_backend_config();
       backend_config.set_kind(CudnnNormBackendConfig::LAYER_BWD);
       auto* algorithm = backend_config.mutable_algorithm();
-      algorithm->set_algo_id(0);
+      algorithm->set_algo_id(plan->algorithm_id);
       algorithm->set_math_type(se::dnn::AlgorithmProto::TENSOR_OP_MATH);
 
-      // Set the workspace size to its upper bound.
-      // TODO(philipphack): Consider autotuning the norm kernels.
-      ABSL_ASSIGN_OR_RETURN(const int64_t c_constant,
-                            CConstant(cuda_compute_capability_));
-      const int64_t workspace_size =
-          (2 * c_constant * (4 + 256)) +
-          (2 * x.instr()->shape().dimensions(0) * 4) + 64;
+      const int64_t workspace_size = plan->workspace_size;
       algorithm->mutable_workspace_size()->set_value(workspace_size);
 
       // The output of the Custom Call is a tuple. The output shape of Dscale
@@ -1494,14 +1549,13 @@ class CudnnNormRewriterVisitor : public DfsHloRewriteVisitor {
   }
 
  private:
-  se::CudaComputeCapability cuda_compute_capability_;
+  const CudnnNormRewriter::Planner& planner_;
   NormMetadataMap norm_metadata_;
 };
 
 absl::StatusOr<bool> RunOnComputation(
-    HloComputation* computation,
-    se::CudaComputeCapability cuda_compute_capability) {
-  CudnnNormRewriterVisitor visitor(cuda_compute_capability);
+    HloComputation* computation, const CudnnNormRewriter::Planner& planner) {
+  CudnnNormRewriterVisitor visitor(planner);
   ABSL_RETURN_IF_ERROR(computation->Accept(&visitor));
   return visitor.changed();
 }
@@ -1510,7 +1564,10 @@ absl::StatusOr<bool> RunOnComputation(
 
 CudnnNormRewriter::CudnnNormRewriter(
     const se::CudaComputeCapability& cuda_compute_capability)
-    : cuda_compute_capability_(cuda_compute_capability) {}
+    : planner_(CudaNormPlanner(cuda_compute_capability)) {}
+
+CudnnNormRewriter::CudnnNormRewriter(Planner planner)
+    : planner_(std::move(planner)) {}
 
 absl::StatusOr<bool> CudnnNormRewriter::RunImpl(
     HloModule* module,
@@ -1518,8 +1575,7 @@ absl::StatusOr<bool> CudnnNormRewriter::RunImpl(
   bool changed = false;
   for (HloComputation* computation :
        module->MakeNonfusionComputations(execution_threads)) {
-    ABSL_ASSIGN_OR_RETURN(
-        bool result, RunOnComputation(computation, cuda_compute_capability_));
+    ABSL_ASSIGN_OR_RETURN(bool result, RunOnComputation(computation, planner_));
     changed |= result;
   }
   return changed;

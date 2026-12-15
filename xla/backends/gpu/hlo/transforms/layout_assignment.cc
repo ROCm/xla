@@ -35,6 +35,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/types/span.h"
+#include "xla/backends/gpu/hlo/transforms/cudnn_fusion_utils.h"
 #include "xla/backends/gpu/hlo/utils/conv_utils.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -294,6 +295,55 @@ absl::Status GpuLayoutAssignment::AddBackendConstraintsToDnnConvCustomCall(
   return absl::OkStatus();
 }
 
+bool GpuLayoutAssignment::ModuleHasGroupedConvolution(const HloModule& module) {
+  if (grouped_convolution_module_ != &module) {
+    grouped_convolution_module_ = &module;
+    has_grouped_convolution_ = false;
+    for (const HloComputation* computation : module.computations()) {
+      for (const HloInstruction* hlo : computation->instructions()) {
+        if ((HloPredicateIsOp<HloOpcode::kConvolution>(hlo) ||
+             IsCustomCallToDnnConvolution(*hlo)) &&
+            (hlo->feature_group_count() > 1 || hlo->batch_group_count() > 1)) {
+          has_grouped_convolution_ = true;
+        }
+      }
+    }
+  }
+  return has_grouped_convolution_;
+}
+
+bool GpuLayoutAssignment::HipDnnKeepsChannelsLast(
+    const HloConvolutionInstruction& conv,
+    const ConvolutionDimensionNumbers& dnums) {
+  if (!gpu_version_.IsRocm() ||
+      !gpu_version_.rocm_compute_capability()->has_nhwc_layout_support()) {
+    return false;
+  }
+  const DebugOptions& debug_options =
+      conv.GetModule()->config().debug_options();
+  if (!IsHipDnnMeasurementEnabled(debug_options) ||
+      debug_options.xla_gpu_force_conv_nchw()) {
+    return false;
+  }
+  // Channels-last in the program: batch, the spatial dimensions in their
+  // order, features. Such tensors are channels-last in memory unless
+  // something asks for another layout.
+  const int64_t rank = conv.shape().dimensions().size();
+  if (dnums.input_batch_dimension() != 0 ||
+      dnums.output_batch_dimension() != 0 ||
+      dnums.input_feature_dimension() != rank - 1 ||
+      dnums.output_feature_dimension() != rank - 1) {
+    return false;
+  }
+  for (int64_t i = 0; i < dnums.input_spatial_dimensions_size(); ++i) {
+    if (dnums.input_spatial_dimensions(i) != i + 1 ||
+        dnums.output_spatial_dimensions(i) != i + 1) {
+      return false;
+    }
+  }
+  return !ModuleHasGroupedConvolution(*conv.GetModule());
+}
+
 absl::Status GpuLayoutAssignment::AddBackendConstraintsToConvolution(
     HloConvolutionInstruction* conv, LayoutConstraints* constraints) {
   Shape input_shape = conv->operand(0)->shape();
@@ -306,6 +356,12 @@ absl::Status GpuLayoutAssignment::AddBackendConstraintsToConvolution(
   DataLayout output;
   std::tie(input, filter, output) =
       HeuristicLayoutAssignment(conv, gpu_version_);
+  if (HipDnnKeepsChannelsLast(*conv, dnums)) {
+    VLOG(2) << "Keeping the channels-last layout of " << conv->ToString();
+    input = DataLayout::kBatchYXDepth;
+    filter = FilterLayout::kOutputYXInput;
+    output = DataLayout::kBatchYXDepth;
+  }
 
   ABSL_ASSIGN_OR_RETURN(
       std::tie(*input_shape.mutable_layout(), *filter_shape.mutable_layout(),
@@ -613,7 +669,7 @@ absl::Status GpuLayoutAssignment::AddBackendConstraints(
 
     const DebugOptions& debug_options =
         instruction->GetModule()->config().debug_options();
-    if (debug_options.xla_gpu_experimental_enable_conv_fusion() &&
+    if (IsDnnConvFusionEnabled(debug_options, gpu_version_) &&
         HloPredicateIsOp<HloOpcode::kConvolution>(instruction)) {
       ABSL_RETURN_IF_ERROR(AddBackendConstraintsToConvolution(
           Cast<HloConvolutionInstruction>(instruction), constraints));

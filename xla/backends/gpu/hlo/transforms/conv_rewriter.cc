@@ -37,11 +37,13 @@ limitations under the License.
 #include "xla/service/gpu/cublas_cudnn.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
+#include "xla/status_macros.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/dnn.h"
 #include "xla/tsl/platform/logging.h"
 #include "xla/util.h"
+#include "xla/window_util.h"
 #include "xla/xla_data.pb.h"
 
 namespace xla {
@@ -275,6 +277,63 @@ absl::StatusOr<bool> ConvRewriter::RunImpl(
   }
   XLA_VLOG_LINES(2, "ConvRewriter::RunImpl(), after:\n" + module->ToString());
   return changed;
+}
+
+absl::StatusOr<HloInstruction*> ConvertConvWithKindToCustomCall(
+    HloInstruction* conv) {
+  const HloConvolutionInstruction* conv_with_kind =
+      DynCast<HloConvolutionInstruction>(conv);
+  TF_RET_CHECK(conv_with_kind != nullptr) << conv->ToString();
+  const ConvolutionDimensionNumbers& dnums =
+      conv->convolution_dimension_numbers();
+
+  absl::string_view call_target;
+  std::optional<Window> window;
+  ConvolutionDimensionNumbers call_dnums;
+  int64_t feature_group_count = conv->feature_group_count();
+  switch (conv_with_kind->convolution_kind()) {
+    case CONVOLUTION_KIND_FPROP:
+      call_target = kCudnnConvForwardCallTarget;
+      window = conv->window();
+      call_dnums = dnums;
+      break;
+    case CONVOLUTION_KIND_DGRAD:
+      call_target = kCudnnConvBackwardInputCallTarget;
+      window = RestoreWindowFromBackwardInput(conv_with_kind);
+      call_dnums = BackwardInputCustomCallDimNumbers(dnums);
+      break;
+    case CONVOLUTION_KIND_WGRAD:
+      call_target = kCudnnConvBackwardFilterCallTarget;
+      window = RestoreWindowFromBackwardFilter(conv_with_kind);
+      call_dnums = BackwardFilterCustomCallDimNumbers(dnums);
+      // Grouped backward-filter convolutions are batch-grouped in HLO.
+      feature_group_count = conv->batch_group_count();
+      break;
+    default:
+      return InvalidArgument("Convolution has no kind: %s", conv->ToString());
+  }
+  TF_RET_CHECK(window.has_value()) << conv->ToString();
+  // Nothing legalizes the padding of the custom call from here on.
+  TF_RET_CHECK(window_util::HasSymmetricPadding(*window) &&
+               !window_util::HasNegativePadding(*window) &&
+               !window_util::HasBaseDilation(*window))
+      << conv->ToString();
+
+  HloInstruction* custom_call = CreateGpuConv(
+      call_target, conv->shape(), conv->mutable_operand(0),
+      conv->mutable_operand(1), *window, call_dnums, feature_group_count,
+      conv->precision_config(), conv->metadata());
+  GpuBackendConfig gpu_backend_config;
+  *gpu_backend_config.mutable_cudnn_conv_backend_config() =
+      GetDefaultBackendConfig();
+  ABSL_RETURN_IF_ERROR(custom_call->set_backend_config(gpu_backend_config));
+
+  VLOG(1) << "Replacing convolution " << conv->ToString() << " with "
+          << custom_call->ToString();
+  ABSL_RETURN_IF_ERROR(conv->parent()->ReplaceWithNewInstruction(
+      conv,
+      HloInstruction::CreateGetTupleElement(conv->shape(), custom_call, 0)));
+  return custom_call;
 }
 
 /*static*/ bool ConvRewriter::ConvIsLowerable(HloInstruction* conv) {

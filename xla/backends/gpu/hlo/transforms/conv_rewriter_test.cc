@@ -46,6 +46,7 @@ limitations under the License.
 #include "xla/stream_executor/sycl/oneapi_compute_capability.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/tsl/util/proto/proto_matchers.h"
+#include "xla/window_util.h"
 #include "xla/xla_data.pb.h"
 
 namespace xla {
@@ -879,6 +880,122 @@ ENTRY main {
   ASSERT_OK_AND_ASSIGN(bool changed,
                        ConvRewriter(kDefaultCC).Run(module.get()));
   EXPECT_FALSE(changed);
+}
+
+// ConvertConvWithKindToCustomCall turns a convolution whose kind was assigned
+// (and whose padding was legalized) into the Custom Call ConvRewriter would
+// have made of the convolution it started as. It is how a convolution that no
+// graph backend takes gets back to the library that runs the Custom Calls.
+TEST_F(ConvRewriterTest, ConvolutionWithKindToCustomCall) {
+  struct Case {
+    std::string name;
+    std::string hlo;
+    std::string target;
+    // The window and the dimension labels of the Custom Call.
+    std::string window;
+    std::string dim_labels;
+  };
+  for (const Case& test_case : std::vector<Case>{
+           {"forward", R"(
+    ENTRY e {
+      x = f32[2,8,8,3] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      ROOT conv = f32[2,4,4,4] convolution(x, w),
+        window={size=3x3 stride=2x2 pad=1_1x1_1 rhs_dilate=1x1},
+        dim_labels=b01f_01io->b01f, convolution_kind=fprop
+    })",
+            "__cudnn$convForward", "size=3x3 stride=2x2 pad=1_1x1_1",
+            "b01f_01io->b01f"},
+           // The gradient kinds keep the HLO form of the gradient: a
+           // convolution over the dilated, padded output gradient (with the
+           // filter no longer reversed)...
+           {"input_gradient", R"(
+    ENTRY e {
+      dy = f32[2,4,4,4] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      ROOT dx = f32[2,8,8,3] convolution(dy, w),
+        window={size=3x3 pad=1_2x1_2 lhs_dilate=2x2},
+        dim_labels=b01f_01oi->b01f, convolution_kind=dgrad
+    })",
+            "__cudnn$convBackwardInput", "size=3x3 stride=2x2 pad=1_1x1_1",
+            "b01f_01io->b01f"},
+           // ... and a convolution of the activations with the output gradient
+           // as its (dilated) kernel.
+           {"filter_gradient", R"(
+    ENTRY e {
+      x = f32[2,8,8,3] parameter(0)
+      dy = f32[2,4,4,4] parameter(1)
+      ROOT dw = f32[3,3,3,4] convolution(x, dy),
+        window={size=4x4 pad=1_0x1_0 rhs_dilate=2x2},
+        dim_labels=f01b_i01o->01bf, convolution_kind=wgrad
+    })",
+            "__cudnn$convBackwardFilter", "size=3x3 stride=2x2 pad=1_1x1_1",
+            "b01f_01io->b01f"},
+       }) {
+    SCOPED_TRACE(test_case.name);
+    ASSERT_OK_AND_ASSIGN(auto module,
+                         ParseAndReturnVerifiedModule(test_case.hlo));
+    HloInstruction* conv = module->entry_computation()->root_instruction();
+    const Shape result_shape = conv->shape();
+    ASSERT_OK_AND_ASSIGN(HloInstruction * custom_call,
+                         ConvertConvWithKindToCustomCall(conv));
+    EXPECT_TRUE(custom_call->IsCustomCall(test_case.target));
+    EXPECT_EQ(window_util::ToString(custom_call->window()), test_case.window);
+    EXPECT_EQ(ConvolutionDimensionNumbersToString(
+                  custom_call->convolution_dimension_numbers()),
+              test_case.dim_labels);
+    // The Custom Call returns the result and (no) scratch space, and the
+    // module now uses the former.
+    EXPECT_TRUE(ShapeUtil::Compatible(
+        custom_call->shape(),
+        ShapeUtil::MakeTupleShape(
+            {result_shape, ShapeUtil::MakeShape(U8, {0})})));
+    EXPECT_THAT(module->entry_computation()->root_instruction(),
+                GmockMatch(m::GetTupleElement(m::Op().Is(custom_call), 0)));
+  }
+}
+
+TEST_F(ConvRewriterTest, ConvolutionWithKindToCustomCallKeepsGroups) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"(
+    ENTRY e {
+      x = f32[2,8,8,4] parameter(0)
+      w = f32[3,3,1,8] parameter(1)
+      ROOT conv = f32[2,8,8,8] convolution(x, w),
+        window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_01io->b01f,
+        feature_group_count=4, convolution_kind=fprop
+    })"));
+  ASSERT_OK_AND_ASSIGN(HloInstruction * custom_call,
+                       ConvertConvWithKindToCustomCall(
+                           module->entry_computation()->root_instruction()));
+  EXPECT_EQ(custom_call->feature_group_count(), 4);
+  EXPECT_EQ(custom_call->batch_group_count(), 1);
+}
+
+TEST_F(ConvRewriterTest, ConvolutionWithKindToCustomCallNeedsLegalWindow) {
+  // The Custom Calls describe symmetric, non-negative padding only;
+  // ConvPaddingLegalization has to run first.
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"(
+    ENTRY e {
+      x = f32[2,8,8,3] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      ROOT conv = f32[2,7,7,4] convolution(x, w),
+        window={size=3x3 pad=0_1x0_1}, dim_labels=b01f_01io->b01f,
+        convolution_kind=fprop
+    })"));
+  EXPECT_THAT(ConvertConvWithKindToCustomCall(
+                  module->entry_computation()->root_instruction()),
+              absl_testing::StatusIs(absl::StatusCode::kInternal));
+
+  ASSERT_OK_AND_ASSIGN(module, ParseAndReturnVerifiedModule(R"(
+    ENTRY e {
+      x = f32[2,8,8,3] parameter(0)
+      w = f32[3,3,3,4] parameter(1)
+      ROOT conv = f32[2,8,8,4] convolution(x, w),
+        window={size=3x3 pad=1_1x1_1}, dim_labels=b01f_01io->b01f
+    })"));
+  EXPECT_THAT(ConvertConvWithKindToCustomCall(
+                  module->entry_computation()->root_instruction()),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 }  // anonymous namespace

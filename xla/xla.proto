@@ -2157,7 +2157,15 @@ message DebugOptions {
   }
   optional TempBufferMode xla_gpu_experimental_temp_buffer_mode = 593;
 
-  // Next id: 595
+  // On ROCm, routes the graphs hipDNN has an engine for through the hipDNN
+  // Graph API: convolutions become cuDNN-style fusions, and the fused
+  // attention and layer-norm custom calls get a hipDNN implementation.
+  // Graphs hipDNN cannot serve keep their existing lowering (MIOpen for
+  // convolutions). When false, hipDNN is neither loaded nor used. No effect on
+  // other platforms. Default false.
+  optional bool xla_gpu_enable_hipdnn = 595;
+
+  // Next id: 596
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

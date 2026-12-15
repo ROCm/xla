@@ -31,6 +31,7 @@ limitations under the License.
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
 #include "xla/backends/gpu/hlo/transforms/conv_kind_assignment.h"
+#include "xla/backends/gpu/tests/hipdnn_test_util.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/error_spec.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -65,15 +66,23 @@ using ::testing::Not;
 
 static const std::initializer_list<absl::string_view> kf16f32{"f16", "f32"};
 
-#define MAYBE_SKIP_TEST(CAUSE)                                    \
-  do {                                                            \
-    if (absl::string_view(CAUSE) == "F8" && IsCuda() &&           \
-        GetToolkitVersion() < se::SemanticVersion{12, 0, 0}) {    \
-      GTEST_SKIP() << "FP8 convolutions require CUDA 12.";        \
-    }                                                             \
-    if (!IsCuda()) {                                              \
-      GTEST_SKIP() << CAUSE " fusion is only supported on CUDA."; \
-    }                                                             \
+// Skips a test of fusions with convolutions of type CAUSE unless the DNN graph
+// library of the device runs them: cuDNN on CUDA, and hipDNN, which has
+// floating point convolutions only, on ROCm.
+#define MAYBE_SKIP_TEST(CAUSE)                                           \
+  do {                                                                   \
+    if (absl::string_view(CAUSE) == "F8" && IsCuda() &&                  \
+        GetToolkitVersion() < se::SemanticVersion{12, 0, 0}) {           \
+      GTEST_SKIP() << "FP8 convolutions require CUDA 12.";               \
+    }                                                                    \
+    if (IsRocm() && absl::string_view(CAUSE) == "F32") {                 \
+      if (std::optional<std::string> reason = HipDnnUnavailableReason(   \
+              HipDnnForTest(stream_executor_platform_id()), "miopen")) { \
+        GTEST_SKIP() << *reason;                                         \
+      }                                                                  \
+    } else if (!IsCuda()) {                                              \
+      GTEST_SKIP() << CAUSE " fusion is only supported on CUDA.";        \
+    }                                                                    \
   } while (0)
 
 // Explanation of Convolution Layouts in these tests:
@@ -106,6 +115,9 @@ class ConvFusionRewriterUnitTest : public HloPjRtGpuTestBase {
  public:
   bool IsCuda() const {
     return device_description().gpu_compute_capability().IsCuda();
+  }
+  bool IsRocm() const {
+    return device_description().gpu_compute_capability().IsRocm();
   }
   se::CudaComputeCapability GetCudaComputeCapability() const {
     return device_description().cuda_compute_capability();
@@ -877,6 +889,9 @@ class ConvFusionRewriterIntegrationTest
   bool IsCuda() const {
     return device_description().gpu_compute_capability().IsCuda();
   }
+  bool IsRocm() const {
+    return device_description().gpu_compute_capability().IsRocm();
+  }
   se::CudaComputeCapability GetCudaComputeCapability() const {
     return device_description().cuda_compute_capability();
   }
@@ -898,6 +913,15 @@ class ConvFusionRewriterIntegrationTest
                                /*instruction_can_change_layout_func=*/{}}) {}
 
  protected:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options = HloInterpreterReferenceMixin<
+        HloPjRtGpuTestBase>::GetDebugOptionsForTest();
+    // On ROCm the convolution fusions are hipDNN's, which has a flag of its
+    // own. It has no effect on CUDA.
+    debug_options.set_xla_gpu_enable_hipdnn(true);
+    return debug_options;
+  }
+
   std::string GetOptimizedHlo(absl::string_view hlo_string) {
     // cudnn_vectorize_convolutions transforms convolutions, making it hard to
     // match them here in this test.  What's worse, the transforms it does
@@ -2642,7 +2666,7 @@ TEST_F(ConvFusionRewriterUnitTest, NonChannel1DBroadcastNotFusedIntoCudnn) {
 TEST_F(ConvFusionRewriterIntegrationTest,
        ConvEpilogueWithNonChannel1DBroadcasts) {
   MAYBE_SKIP_TEST("F32");
-  if (!GetCudaComputeCapability().IsAtLeastAmpere()) {
+  if (IsCuda() && !GetCudaComputeCapability().IsAtLeastAmpere()) {
     GTEST_SKIP() << "Conv fusion epilogue requires Ampere+.";
   }
 
@@ -2731,7 +2755,7 @@ TEST_F(ConvFusionRewriterIntegrationTest,
 
 TEST_F(ConvFusionRewriterIntegrationTest, ScalarReduceEpiloguesAfterConv) {
   MAYBE_SKIP_TEST("F32");
-  if (!GetCudaComputeCapability().IsAtLeastAmpere()) {
+  if (IsCuda() && !GetCudaComputeCapability().IsAtLeastAmpere()) {
     GTEST_SKIP() << "Conv fusion epilogue requires Ampere+.";
   }
 

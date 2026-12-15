@@ -57,6 +57,19 @@ class ConvRewriter : public HloModulePass {
   const se::dnn::VersionInfo dnn_version_;
 };
 
+// Replaces `conv`, a convolution whose kind ConvKindAssignment has set, with
+// the convolution custom call ConvRewriter creates for an equivalent
+// convolution that has no kind, and returns the custom call. This is how a
+// convolution that was meant for a DNN-library graph fusion goes back to the
+// library's convolution entry points when the graph cannot be built.
+//
+// Unlike ConvRewriter this can run after layout assignment: the operands and
+// the result keep their layouts. The convolution must not need
+// ConvPaddingLegalization, i.e. its restored window has equal, non-negative
+// low and high padding and no base dilation.
+absl::StatusOr<HloInstruction*> ConvertConvWithKindToCustomCall(
+    HloInstruction* conv);
+
 }  // namespace gpu
 }  // namespace xla
 

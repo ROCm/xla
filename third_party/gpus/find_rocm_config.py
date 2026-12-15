@@ -327,6 +327,29 @@ def _find_rocsolver_config(rocm_install_path):
   return rocsolver_config
 
 
+def _find_hipdnn_config(rocm_install_path):
+  """Returns the hipDNN frontend version, or 0 if hipDNN is not installed.
+
+  hipDNN is optional: ROCm releases before TheRock 10.3 do not ship it (or ship
+  a frontend whose Graph API differs), so a missing or unreadable header must
+  not fail the configuration. XLA builds a stub in that case.
+  """
+  version_file = os.path.join(
+      rocm_install_path,
+      "include/hipdnn/frontend/hipdnn_frontend/version_number.h")
+  version_number = 0
+  if os.path.exists(version_file):
+    try:
+      major = _get_header_version(version_file, "HIPDNN_FRONTEND_VERSION_MAJOR")
+      minor = _get_header_version(version_file, "HIPDNN_FRONTEND_VERSION_MINOR")
+      patch = _get_header_version(version_file, "HIPDNN_FRONTEND_VERSION_PATCH")
+      version_number = _get_composite_version_number(major, minor, patch)
+    except ConfigError:
+      version_number = 0
+
+  return {"hipdnn_version_number": version_number}
+
+
 def find_rocm_config():
   """Returns a dictionary of ROCm components config info."""
   rocm_install_path = _get_rocm_install_path()
@@ -348,6 +371,7 @@ def find_rocm_config():
   result.update(_find_hipsparse_config(rocm_install_path))
   result.update(_find_hipsolver_config(rocm_install_path))
   result.update(_find_rocsolver_config(rocm_install_path))
+  result.update(_find_hipdnn_config(rocm_install_path))
 
   return result
 
