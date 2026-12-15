@@ -33,9 +33,13 @@ limitations under the License.
 //                         (default: not written)
 //   GEMM_TIMING_CONFIGS   the configs to run, as BACKEND:index separated by
 //                         commas, e.g. TRITON:4,FLYDSL:9 (default: all)
-//   GEMM_TIMING_EXPERIMENTS  values of FLYDSL_SPEED_EXPERIMENT to compile the
-//                         FlyDSL kernels with, separated by ';' (default
-//                         none). The other backends only run with "none".
+//   GEMM_TIMING_EXPRESSIONS  what the fusion computes around the product,
+//                         separated by ';' (default plain): plain, neg, relu,
+//                         scale (3 * C), shift (C + 1), bias (C + b, b[N]),
+//                         bias_relu (max(C + b, 0)), scale_a ((1.5 * A) * B),
+//                         scale_a_neg_b ((1.5 * A) * -B), scale_a_bias_relu
+//                         (max((1.5 * A) * B + b, 0)). Every expression is
+//                         its own fusion, with its own reference.
 
 #include <algorithm>
 #include <cstdint>
@@ -59,6 +63,7 @@ limitations under the License.
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/str_replace.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
@@ -133,32 +138,130 @@ int GetEnvInt(const char* name, int default_value) {
   return value;
 }
 
-// C[m,n] = A * B over k as the fusion that GemmFusion makes of a dot, before
-// any backend was chosen for it. This is what the autotuner hands to its
-// backends. A is stored as [m,k], or as [k,m] if `lhs_k_first`; B as [k,n], or
-// as [n,k] if `rhs_n_first`.
+// What a fusion computes from the product `dot`, of type `$c`, as `root`:
+// the lines of HLO, and whether it takes a third operand `p2`, a vector of
+// one value for every column of the product. `before` are lines that compute
+// the operands of the product, `lhs` and `rhs`, from the parameters `p0` and
+// `p1`, of the types `$a` and `$b`.
+struct Expression {
+  absl::string_view lines;
+  bool takes_vector = false;
+  absl::string_view before;
+  absl::string_view lhs = "p0";
+  absl::string_view rhs = "p1";
+};
+
+std::optional<Expression> GetExpression(absl::string_view name) {
+  constexpr absl::string_view kScaledA = R"(  factor = f32[] constant(1.5)
+  factors = $a broadcast(factor), dimensions={}
+  lhs = $a multiply(p0, factors)
+)";
+  if (name == "scale_a") {
+    return Expression{.before = kScaledA, .lhs = "lhs"};
+  }
+  if (name == "scale_a_neg_b") {
+    return Expression{.before = R"(  factor = f32[] constant(1.5)
+  factors = $a broadcast(factor), dimensions={}
+  lhs = $a multiply(p0, factors)
+  rhs = $b negate(p1)
+)",
+                      .lhs = "lhs",
+                      .rhs = "rhs"};
+  }
+  if (name == "scale_a_bias_relu") {
+    return Expression{.lines = R"(  bias = $c broadcast(p2), dimensions={1}
+  sum = $c add(dot, bias)
+  zero = f32[] constant(0)
+  zeros = $c broadcast(zero), dimensions={}
+  ROOT root = $c maximum(sum, zeros)
+)",
+                      .takes_vector = true,
+                      .before = kScaledA,
+                      .lhs = "lhs"};
+  }
+  if (name == "plain") {
+    return Expression{""};
+  }
+  if (name == "neg") {
+    return Expression{"  ROOT root = $c negate(dot)\n"};
+  }
+  if (name == "relu") {
+    return Expression{R"(  zero = f32[] constant(0)
+  zeros = $c broadcast(zero), dimensions={}
+  ROOT root = $c maximum(dot, zeros)
+)"};
+  }
+  if (name == "scale") {
+    return Expression{R"(  three = f32[] constant(3)
+  threes = $c broadcast(three), dimensions={}
+  ROOT root = $c multiply(dot, threes)
+)"};
+  }
+  if (name == "shift") {
+    return Expression{R"(  one = f32[] constant(1)
+  ones = $c broadcast(one), dimensions={}
+  ROOT root = $c add(dot, ones)
+)"};
+  }
+  if (name == "bias") {
+    return Expression{R"(  bias = $c broadcast(p2), dimensions={1}
+  ROOT root = $c add(dot, bias)
+)",
+                      /*takes_vector=*/true};
+  }
+  if (name == "bias_relu") {
+    return Expression{R"(  bias = $c broadcast(p2), dimensions={1}
+  sum = $c add(dot, bias)
+  zero = f32[] constant(0)
+  zeros = $c broadcast(zero), dimensions={}
+  ROOT root = $c maximum(sum, zeros)
+)",
+                      /*takes_vector=*/true};
+  }
+  return std::nullopt;
+}
+
+// `expression` of C[m,n] = A * B over k as the fusion that GemmFusion makes of
+// it, before any backend was chosen for it. This is what the autotuner hands
+// to its backends. A is stored as [m,k], or as [k,m] if `lhs_k_first`; B as
+// [k,n], or as [n,k] if `rhs_n_first`.
 std::string GemmFusion(int64_t m, int64_t k, int64_t n, bool lhs_k_first,
-                       bool rhs_n_first) {
+                       bool rhs_n_first, const Expression& expression) {
   const std::string lhs =
       lhs_k_first ? absl::StrCat(k, ",", m) : absl::StrCat(m, ",", k);
   const std::string rhs =
       rhs_n_first ? absl::StrCat(n, ",", k) : absl::StrCat(k, ",", n);
-  return absl::Substitute(R"(
+  const std::string product = absl::StrCat("f32[", m, ",", n, "]");
+  const std::string vector =
+      expression.takes_vector
+          ? absl::StrCat("  p2 = f32[", n, "] parameter(2)\n")
+          : "";
+  const std::string before = absl::StrReplaceAll(
+      expression.before, {{"$a", absl::StrCat("f32[", lhs, "]")},
+                          {"$b", absl::StrCat("f32[", rhs, "]")}});
+  return absl::StrCat(
+      absl::Substitute(
+          R"(
 gemm {
-  p0 = f32[$2] parameter(0)
-  p1 = f32[$3] parameter(1)
-  ROOT dot = f32[$0,$1] dot(p0, p1),
-    lhs_contracting_dims={$4}, rhs_contracting_dims={$5}
-}
+  p0 = f32[$1] parameter(0)
+  p1 = f32[$2] parameter(1)
+$5$9  $6dot = $0 dot($7, $8),
+    lhs_contracting_dims={$3}, rhs_contracting_dims={$4}
+)",
+          product, lhs, rhs, lhs_k_first ? 0 : 1, rhs_n_first ? 1 : 0, vector,
+          expression.lines.empty() ? "ROOT " : "", expression.lhs,
+          expression.rhs, before),
+      absl::StrReplaceAll(expression.lines, {{"$c", product}}),
+      absl::Substitute(
+          R"(}
 
 ENTRY main {
-  p0 = f32[$2] parameter(0)
-  p1 = f32[$3] parameter(1)
-  ROOT fusion = f32[$0,$1] fusion(p0, p1), kind=kCustom, calls=gemm,
+  p0 = f32[$1] parameter(0)
+  p1 = f32[$2] parameter(1)
+$3  ROOT fusion = $0 fusion(p0, p1$4), kind=kCustom, calls=gemm,
     backend_config={"fusion_backend_config":{"kind":"__triton_gemm"}}
 })",
-                          m, n, lhs, rhs, lhs_k_first ? 0 : 1,
-                          rhs_n_first ? 1 : 0);
+          product, lhs, rhs, vector, expression.takes_vector ? ", p2" : ""));
 }
 
 std::string OneLine(const tsl::protobuf::Message& message) {
@@ -297,62 +400,63 @@ TEST_F(GemmTimingTest, TimesEveryConfigOfEveryBackend) {
     ASSERT_TRUE(layout == "mk_kn" || layout == "km_kn" || layout == "mk_nk" ||
                 layout == "km_nk")
         << "A layout is mk_kn, km_kn, mk_nk or km_nk";
-    ASSERT_OK_AND_ASSIGN(
-        std::unique_ptr<HloModule> module,
-        ParseAndReturnVerifiedModule(GemmFusion(
-            m, k, n, /*lhs_k_first=*/layout == "km_kn" || layout == "km_nk",
-            /*rhs_n_first=*/layout == "mk_nk" || layout == "km_nk")));
-    const HloInstruction& fusion =
-        *module->entry_computation()->root_instruction();
-
-    std::unique_ptr<GpuProfiler> profiler =
-        GpuProfiler::Create(stream_executor_, profile_options, &allocator_);
-    ASSERT_NE(profiler, nullptr);
-    // One set of inputs for all the configs of a product, as in the
-    // autotuner.
-    std::unique_ptr<InputBuffers> buffers;
-
-    // What the first config of the reference backend computes for those
-    // inputs. Every other config has to compute the same, within `rtol`.
-    const std::string reference_name =
-        GetEnv("GEMM_TIMING_REFERENCE", "HIPBLASLT_FISSION");
-    float rtol = 1e-3f;
-    ASSERT_TRUE(absl::SimpleAtof(GetEnv("GEMM_TIMING_RTOL", "1e-3"), &rtol));
-    std::optional<ScopedShapedBuffer> reference;
-    for (const std::unique_ptr<CodegenBackend>& backend : backends) {
-      if (backend->name() != reference_name) {
-        continue;
-      }
-      ASSERT_OK_AND_ASSIGN(std::vector<std::unique_ptr<BackendConfig>> configs,
-                           backend->GetSupportedConfigs(fusion));
-      ASSERT_FALSE(configs.empty()) << reference_name << " has no config";
-      ASSERT_OK_AND_ASSIGN(std::unique_ptr<Executable> executable,
-                           backend->Compile(fusion, *configs[0]));
-      ASSERT_OK_AND_ASSIGN(
-          buffers, profiler->CreateInputBuffers(executable.get(), &fusion));
-      ASSERT_OK_AND_ASSIGN(ProfileResult result,
-                           profiler->Profile(executable.get(), *buffers));
-      ASSERT_TRUE(result.output_buffer.has_value());
-      reference = std::move(result.output_buffer);
-    }
-
-    for (absl::string_view experiment :
-         absl::StrSplit(GetEnv("GEMM_TIMING_EXPERIMENTS", "none"), ';',
+    for (absl::string_view expression_name :
+         absl::StrSplit(GetEnv("GEMM_TIMING_EXPRESSIONS", "plain"), ';',
                         absl::SkipEmpty())) {
-      // Only the FlyDSL lowering reads the experiment, as it compiles.
-      setenv("FLYDSL_SPEED_EXPERIMENT", std::string(experiment).c_str(), 1);
+      SCOPED_TRACE(expression_name);
+      const std::optional<Expression> expression =
+          GetExpression(expression_name);
+      ASSERT_TRUE(expression.has_value()) << "Unknown expression";
+      ASSERT_OK_AND_ASSIGN(
+          std::unique_ptr<HloModule> module,
+          ParseAndReturnVerifiedModule(GemmFusion(
+              m, k, n, /*lhs_k_first=*/layout == "km_kn" || layout == "km_nk",
+              /*rhs_n_first=*/layout == "mk_nk" || layout == "km_nk",
+              *expression)));
+      const HloInstruction& fusion =
+          *module->entry_computation()->root_instruction();
+
+      std::unique_ptr<GpuProfiler> profiler =
+          GpuProfiler::Create(stream_executor_, profile_options, &allocator_);
+      ASSERT_NE(profiler, nullptr);
+      // One set of inputs for all the configs of a product, as in the
+      // autotuner.
+      std::unique_ptr<InputBuffers> buffers;
+
+      // What the first config of the reference backend computes for those
+      // inputs. Every other config has to compute the same, within `rtol`.
+      const std::string reference_name =
+          GetEnv("GEMM_TIMING_REFERENCE", "HIPBLASLT_FISSION");
+      float rtol = 1e-3f;
+      ASSERT_TRUE(absl::SimpleAtof(GetEnv("GEMM_TIMING_RTOL", "1e-3"), &rtol));
+      std::optional<ScopedShapedBuffer> reference;
       for (const std::unique_ptr<CodegenBackend>& backend : backends) {
-        if (experiment != "none" && backend->name() != "FLYDSL") {
+        if (backend->name() != reference_name) {
           continue;
         }
         ASSERT_OK_AND_ASSIGN(
             std::vector<std::unique_ptr<BackendConfig>> configs,
             backend->GetSupportedConfigs(fusion));
+        ASSERT_FALSE(configs.empty()) << reference_name << " has no config";
+        ASSERT_OK_AND_ASSIGN(std::unique_ptr<Executable> executable,
+                             backend->Compile(fusion, *configs[0]));
+        ASSERT_OK_AND_ASSIGN(
+            buffers, profiler->CreateInputBuffers(executable.get(), &fusion));
+        ASSERT_OK_AND_ASSIGN(ProfileResult result,
+                             profiler->Profile(executable.get(), *buffers));
+        ASSERT_TRUE(result.output_buffer.has_value());
+        reference = std::move(result.output_buffer);
+      }
+
+      for (const std::unique_ptr<CodegenBackend>& backend : backends) {
+        ASSERT_OK_AND_ASSIGN(
+            std::vector<std::unique_ptr<BackendConfig>> configs,
+            backend->GetSupportedConfigs(fusion));
         for (int i = 0; i < configs.size(); ++i) {
-          const std::string id =
-              absl::StrCat("shape=", shape, " flush=", flush,
-                           " runs=", num_timed_runs, " experiment=", experiment,
-                           " backend=", backend->name(), " index=", i);
+          const std::string id = absl::StrCat(
+              "shape=", shape, " flush=", flush, " runs=", num_timed_runs,
+              " expression=", expression_name, " backend=", backend->name(),
+              " index=", i);
           if (!only_configs.empty() &&
               !absl::c_linear_search(only_configs,
                                      absl::StrCat(backend->name(), ":", i))) {
@@ -370,10 +474,9 @@ TEST_F(GemmTimingTest, TimesEveryConfigOfEveryBackend) {
           }
           const Launch launch = DescribeLaunch(**executable);
           if (!dump_dir.empty() && !launch.code_object.empty()) {
-            const std::string path = absl::StrCat(
-                dump_dir, "/", shape, ".", backend->name(), ".", i,
-                experiment == "none" ? "" : absl::StrCat(".", experiment),
-                ".hsaco");
+            const std::string path =
+                absl::StrCat(dump_dir, "/", shape, ".", expression_name, ".",
+                             backend->name(), ".", i, ".hsaco");
             std::ofstream file(path, std::ios::binary);
             file.write(reinterpret_cast<const char*>(launch.code_object.data()),
                        launch.code_object.size());
@@ -424,7 +527,6 @@ TEST_F(GemmTimingTest, TimesEveryConfigOfEveryBackend) {
         }
       }
     }
-    unsetenv("FLYDSL_SPEED_EXPERIMENT");
   }
 }
 
