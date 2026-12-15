@@ -29,6 +29,7 @@ limitations under the License.
 #include "xla/reference_util.h"
 #include "xla/tests/hlo_pjrt_test_base.h"
 #include "xla/tests/literal_test_util.h"
+#include "xla/tests/test_sweep_step.h"
 #include "xla/tsl/platform/test.h"
 
 namespace xla {
@@ -107,7 +108,7 @@ TEST_P(TriangularExpanderTest, TestBlockSize) {
 // - full 1-256 range test takes too long to run
 
 INSTANTIATE_TEST_CASE_P(TriangularExpanderTestInstances, TriangularExpanderTest,
-                        ::testing::Range(2, 256, 7));
+                        ::testing::Range(2, 256, test::SweepStep(7)));
 
 }  // namespace
 }  // namespace xla
