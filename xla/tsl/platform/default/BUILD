@@ -430,6 +430,9 @@ cc_library(
         "nobuilder",
         "rocm-only",
     ],
+    # The toolkit path is passed as a local define, not via rocm_config.h, so
+    # that the absolute path stays out of the cache keys of other targets.
+    local_defines = rocm_toolkit_path_defines(),
     deps = [
         "//xla/tsl/platform:logging",
         "//xla/tsl/platform:types",
