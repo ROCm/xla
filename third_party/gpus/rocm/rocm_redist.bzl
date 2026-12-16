@@ -15,6 +15,9 @@
 
 """Rocm distribution list, used as a hermetic rocm dependency."""
 
+# Hermetic ROCm redistributable used when ROCM_DISTRO_VERSION is not set.
+DEFAULT_ROCM_DISTRO_VERSION = "rocm_latest_multiarch"
+
 rocm_redist = {
     "rocm_latest_multiarch": struct(
         packages = [
