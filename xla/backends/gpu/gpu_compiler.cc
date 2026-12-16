@@ -42,7 +42,6 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/optional_ref.h"
-#include "google/protobuf/text_format.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/IR/DataLayout.h"
@@ -56,6 +55,7 @@ limitations under the License.
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Support/LLVM.h"
+#include "google/protobuf/text_format.h"
 #include "riegeli/bytes/string_reader.h"
 #include "riegeli/bytes/string_writer.h"
 #include "tsl/platform/cpu_info.h"
@@ -173,6 +173,7 @@ limitations under the License.
 #include "xla/backends/gpu/hlo/transforms/splitk_rewriter.h"
 #include "xla/backends/gpu/hlo/transforms/stream_attribute_annotator.h"
 #include "xla/backends/gpu/hlo/transforms/stream_attribute_async_wrapper.h"
+#include "xla/backends/gpu/hlo/transforms/topk_rewriter_triton.h"
 #include "xla/backends/gpu/hlo/transforms/topk_specializer.h"
 #include "xla/backends/gpu/hlo/transforms/topk_splitter.h"
 #include "xla/backends/gpu/hlo/transforms/tree_reduction_rewriter.h"
@@ -847,7 +848,9 @@ absl::Status RunOptimizationPasses(
   }
   pipeline.AddPass<TopKSplitter>();
   pipeline.AddPass<TopkSpecializer>(gpu_target_config.device_description);
-  pipeline.AddPass<TopkDecomposer>();
+  pipeline.AddPass<TopkDecomposer>([gpu_version](const HloInstruction* instr) {
+    return !IsTritonTopKCandidate(*instr, gpu_version);
+  });
 
   pipeline.AddPass<DotOperandConverter>(gpu_version);
 
@@ -2239,6 +2242,11 @@ absl::Status GpuCompiler::OptimizeHloPostLayoutAssignment(
       pipeline.AddPass<ScanRewriterTriton>(gpu_target_config.device_description,
                                            ShapeSizeBytesFunction(),
                                            mlir_context);
+      if (debug_options.xla_gpu_experimental_enable_triton_topk()) {
+        pipeline.AddPass<TopKRewriterTriton>(
+            gpu_target_config.device_description, ShapeSizeBytesFunction(),
+            mlir_context);
+      }
     }
 
     int64_t rw_length = debug_options.xla_reduce_window_rewrite_base_length();
