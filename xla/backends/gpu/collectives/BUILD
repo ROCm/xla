@@ -1380,7 +1380,8 @@ rocm_library(
     srcs = [
         "mori_kernels.cu.cc",
     ],
-    hdrs = ["mori_kernels.h"],
+    hdrs = ["mori_kernels.h"], # "-gline-tables-only"],
+    #copts = ["-g", "-ggdb", "-O0"],
     # copybara:uncomment compatible_with = ["//buildenv/target:non_prod"],
     tags = [
         "gpu",
