@@ -221,3 +221,38 @@ func.func @lower_dot_scaled_without_add_falls_back_to_xtile(
   // CHECK: return %[[RES]] : tensor<128x256xf32>
   return %0 : tensor<128x256xf32>
 }
+
+// -----
+
+// CHECK-LABEL: func.func @topk_lowering(
+// CHECK-SAME: %[[INPUT:.*]]: tensor<4x1024xf32>
+func.func @topk_lowering(%input: tensor<4x1024xf32>) -> (tensor<4x16xf32>, tensor<4x16xi32>) {
+  // CHECK: %[[BITS:.*]] = tt.bitcast %[[INPUT]] : tensor<4x1024xf32> -> tensor<4x1024xi32>
+  // CHECK: %[[KEYS:.*]] = arith.ori {{.*}} : tensor<4x1024xi64>
+  // CHECK: %[[LOOP:.*]]:2 = scf.for %[[ROUND:.*]] = %{{.*}} to %c10_i32 step %{{.*}} iter_args(%{{.*}} = %[[KEYS]], %{{.*}} = %{{.*}}) -> (tensor<4x1024xi64>, tensor<4x16xi64>) : i32 {
+  // CHECK:   "tt.reduce"({{.*}}) <{axis = 1 : i32}>
+  // CHECK:     arith.maxui {{.*}} : i64
+  // CHECK:   tt.splat %[[ROUND]] : i32 -> tensor<4x16xi32>
+  // CHECK:   scf.yield {{.*}} : tensor<4x1024xi64>, tensor<4x16xi64>
+  // CHECK: arith.trunci %[[LOOP]]#1 : tensor<4x16xi64> to tensor<4x16xi32>
+  // CHECK: %[[VALUES:.*]] = tt.bitcast {{.*}} : tensor<4x16xi32> -> tensor<4x16xf32>
+  // CHECK: return %[[VALUES]], %{{.*}} : tensor<4x16xf32>, tensor<4x16xi32>
+  %values, %indices = xtile.topk %input k = 10 : tensor<4x1024xf32> -> tensor<4x16xf32>, tensor<4x16xi32>
+  return %values, %indices : tensor<4x16xf32>, tensor<4x16xi32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @topk_lowering_bf16(
+// CHECK-SAME: %[[INPUT:.*]]: tensor<2x256xbf16>
+func.func @topk_lowering_bf16(%input: tensor<2x256xbf16>) -> (tensor<2x8xbf16>, tensor<2x8xi32>) {
+  // CHECK: %[[BF16_BITS:.*]] = tt.bitcast %[[INPUT]] : tensor<2x256xbf16> -> tensor<2x256xi16>
+  // CHECK: %[[WIDE:.*]] = arith.extui %[[BF16_BITS]] : tensor<2x256xi16> to tensor<2x256xi32>
+  // CHECK: arith.shli %[[WIDE]], %{{.*}} : tensor<2x256xi32>
+  // CHECK: scf.for
+  // CHECK: %[[NARROW:.*]] = arith.trunci {{.*}} : tensor<2x8xi32> to tensor<2x8xi16>
+  // CHECK: %[[VALUES:.*]] = tt.bitcast %[[NARROW]] : tensor<2x8xi16> -> tensor<2x8xbf16>
+  // CHECK: return %[[VALUES]], %{{.*}} : tensor<2x8xbf16>, tensor<2x8xi32>
+  %values, %indices = xtile.topk %input k = 8 : tensor<2x256xbf16> -> tensor<2x8xbf16>, tensor<2x8xi32>
+  return %values, %indices : tensor<2x8xbf16>, tensor<2x8xi32>
+}
