@@ -13,9 +13,9 @@ To update to a new commit:
 
 load("//third_party:repo.bzl", "tf_http_archive", "tf_mirror_urls")
 
-# Vendored from mori branch pemeliya/collectives-develop (head 401f0ab, 2026-12-07).
-_MORI_COMMIT = "401f0ab72aa344f25021029b82af84916ee79ff4"
-_MORI_SHA256 = "40cb9257877ed44bff7f032143ccd2849aa4f9799b2770ab3c1801aa7ac9a54b"
+# Vendored from mori branch pemeliya/collectives-develop (head feafe978, 2026-12-14).
+_MORI_COMMIT = "feafe978a89324b2ead35f9b69ff47039b9fa000"
+_MORI_SHA256 = "dd3a37916bd5aa5e37c3e491dc845ac1e62adebfba5754a3c33c969186630477"
 
 def xla_repo():
     """Registers @roc_mori, fetched from GitHub and overlaid with our BUILD files."""
