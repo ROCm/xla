@@ -15,6 +15,9 @@ limitations under the License.
 
 #include "xla/backends/gpu/codegen/triton/support.h"
 
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
 #include <array>
 #include <cstdint>
 #include <iterator>
@@ -24,8 +27,6 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include <gmock/gmock.h>
-#include <gtest/gtest.h>
 #include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -37,6 +38,7 @@ limitations under the License.
 #include "absl/strings/substitute.h"
 #include "absl/types/span.h"
 #include "llvm/TargetParser/Triple.h"
+#include "tsl/platform/protobuf.h"
 #include "xla/backends/gpu/codegen/triton/support_test_base.h"
 #include "xla/backends/gpu/codegen/triton/test_utils.h"
 #include "xla/backends/gpu/codegen/triton/triton_wrapper_result.h"
@@ -57,7 +59,6 @@ limitations under the License.
 #include "xla/stream_executor/rocm/rocm_compute_capability.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/protobuf.h"
 
 namespace xla {
 namespace gpu {
@@ -323,6 +324,23 @@ TEST_F(SupportTest, IsTritonSupportedInstructionForFusionDisallowsShiftOps) {
   const HloInstruction* add = FindInstruction(module.get(), "add");
   ASSERT_NE(add, nullptr);
   EXPECT_TRUE(IsTritonSupportedInstructionForFusion(*add, cc));
+}
+
+TEST_F(SupportTest,
+       IsTritonSupportedInstructionForFusionDisallowsDynamicUpdateSlice) {
+  constexpr absl::string_view kHlo = R"(
+  HloModule m
+  ENTRY main {
+    base = f32[16] parameter(0)
+    update = f32[4] parameter(1)
+    offset = s32[] parameter(2)
+    ROOT dus = f32[16] dynamic-update-slice(base, update, offset)
+  })";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(kHlo));
+  const HloInstruction* dus = module->entry_computation()->root_instruction();
+  const se::GpuComputeCapability cc = se::CudaComputeCapability::Hopper();
+  EXPECT_TRUE(IsTritonSupportedInstruction(*dus, cc));
+  EXPECT_FALSE(IsTritonSupportedInstructionForFusion(*dus, cc));
 }
 
 TEST_F(SupportTest, IsTritonSupportedComputationAllowsGetTupleElementOfReduce) {
@@ -1707,6 +1725,59 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Values(S8, S16, S32, S64, U8, U16, U32, U64),
                        ::testing::ValuesIn(AllDevicesToTest())),
     SupportTestTypeAndDeviceToString);
+
+using DynamicUpdateSliceTest = SupportTestWithTypeAndDeviceParam;
+
+TEST_P(DynamicUpdateSliceTest, DynamicUpdateSlice2D) {
+  auto [data_type, cc] = GetParam();
+  constexpr absl::string_view kHloTestTemplate = R"(
+ENTRY triton_computation {
+  base = $0[256,256] parameter(0)
+  update = $0[32,256] parameter(1)
+  start_1 = s32[] parameter(2)
+  start_2 = s32[] constant(0)
+  ROOT dus_op = $0[256,256] dynamic-update-slice(base, update, start_1, start_2)
+})";
+  ASSERT_OK_AND_ASSIGN(
+      TestedInstruction ti,
+      ParseTemplateAndGetInstruction(kHloTestTemplate, data_type,
+                                     HloOpcode::kDynamicUpdateSlice));
+  RunSupportTest(std::move(ti), /*output_tile_sizes=*/{2, 4}, cc);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    DynamicUpdateSliceTestSuite, DynamicUpdateSliceTest,
+    ::testing::Combine(::testing::ValuesIn(AllXlaDataTypes()),
+                       ::testing::ValuesIn(AllDevicesToTest())),
+    SupportTestTypeAndDeviceToString);
+
+using DynamicUpdateSliceOffsetTypesTest = SupportTestWithTypeAndDeviceParam;
+
+TEST_P(DynamicUpdateSliceOffsetTypesTest, DynamicUpdateSlice2D) {
+  auto [data_type, cc] = GetParam();
+  constexpr absl::string_view kHloTestTemplate = R"(
+ENTRY triton_computation {
+  base = f32[256,256] parameter(0)
+  update = f32[32,64] parameter(1)
+  start_1 = $0[] parameter(2)
+  start_2 = $0[] parameter(3)
+  ROOT dus_op = f32[256,256] dynamic-update-slice(base, update, start_1, start_2)
+})";
+  ASSERT_OK_AND_ASSIGN(
+      TestedInstruction ti,
+      ParseTemplateAndGetInstruction(kHloTestTemplate, data_type,
+                                     HloOpcode::kDynamicUpdateSlice));
+  RunSupportTest(std::move(ti), /*output_tile_sizes=*/{2, 4}, cc);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    DynamicUpdateSliceOffsetTypesTestSuite, DynamicUpdateSliceOffsetTypesTest,
+    ::testing::Combine(::testing::Values(S8, S16, S32, S64, U8, U16, U32, U64),
+                       ::testing::ValuesIn(AllDevicesToTest())),
+    SupportTestTypeAndDeviceToString);
+
+constexpr std::array kTestedOpsDynamicUpdateSlice = {
+    HloOpcode::kDynamicUpdateSlice};
 
 using CollectiveTest = SupportTestWithTypeAndDeviceParam;
 
@@ -3936,7 +4007,6 @@ constexpr std::array kUnsupportedOps = {
     // go/keep-sorted start
     HloOpcode::kDotGeneral,
     HloOpcode::kDynamicReshape,
-    HloOpcode::kDynamicUpdateSlice,
     HloOpcode::kExp2,
     HloOpcode::kGather,
     HloOpcode::kLog2,
@@ -3973,6 +4043,8 @@ absl::flat_hash_set<HloOpcode> AllTestedOpcodes() {
   ret.insert(kTestedOpsSlice.begin(), kTestedOpsSlice.end());
   ret.insert(kTestedOpsConcatenate.begin(), kTestedOpsConcatenate.end());
   ret.insert(kTestedOpsDynamicSlice.begin(), kTestedOpsDynamicSlice.end());
+  ret.insert(kTestedOpsDynamicUpdateSlice.begin(),
+             kTestedOpsDynamicUpdateSlice.end());
   ret.insert(kTestedOpsTranspose.begin(), kTestedOpsTranspose.end());
   ret.insert(kTestedOpsCollectives.begin(), kTestedOpsCollectives.end());
   ret.insert(kTestedOpsBroadcast.begin(), kTestedOpsBroadcast.end());

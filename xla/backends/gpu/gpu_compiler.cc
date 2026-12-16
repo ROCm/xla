@@ -58,6 +58,13 @@ limitations under the License.
 #include "google/protobuf/text_format.h"
 #include "riegeli/bytes/string_reader.h"
 #include "riegeli/bytes/string_writer.h"
+#include "tsl/platform/cpu_info.h"
+#include "tsl/platform/numbers.h"
+#include "tsl/platform/path.h"
+#include "tsl/platform/platform.h"
+#include "tsl/platform/protobuf.h"  // IWYU pragma: keep
+#include "tsl/profiler/lib/scoped_annotation.h"
+#include "tsl/profiler/lib/traceme.h"
 #include "xla/backends/core/autotuner/backends.pb.h"
 #include "xla/backends/core/autotuner/codegen_backend.h"
 #include "xla/backends/core/autotuner/in_memory_store.h"
@@ -174,6 +181,9 @@ limitations under the License.
 #include "xla/backends/gpu/hlo/transforms/windowed_einsum_handler.h"
 #include "xla/backends/gpu/hlo/utils/determinism.h"
 #include "xla/backends/gpu/hlo/utils/flag_utils.h"
+#include "xla/backends/gpu/hlo/utils/gpu_float_support.h"
+#include "xla/backends/gpu/libraries/cublas/cublas_support_utils.h"
+#include "xla/backends/gpu/libraries/cudnn/cudnn_support_utils.h"
 #include "xla/backends/gpu/runtime/early_exit_compilation_result.h"
 #include "xla/backends/gpu/runtime/gpu_aot_compilation_result.h"
 #include "xla/backends/gpu/runtime/gpu_executable.h"
@@ -311,9 +321,6 @@ limitations under the License.
 #include "xla/service/executable.h"
 #include "xla/service/float_support.h"
 #include "xla/service/gpu/backend_configs.pb.h"
-#include "xla/service/gpu/cublas_cudnn.h"
-#include "xla/service/gpu/cudnn_support_utils.h"
-#include "xla/service/gpu/gpu_float_support.h"
 #include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/gpu_topology.h"
 #include "xla/service/hlo.pb.h"
@@ -353,17 +360,16 @@ limitations under the License.
 #include "xla/util/split_proto/split_proto_reader.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
-#include "tsl/platform/cpu_info.h"
-#include "tsl/platform/numbers.h"
-#include "tsl/platform/path.h"
-#include "tsl/platform/platform.h"
-#include "tsl/platform/protobuf.h"  // IWYU pragma: keep
-#include "tsl/profiler/lib/scoped_annotation.h"
-#include "tsl/profiler/lib/traceme.h"
 
 namespace xla {
 namespace gpu {
 namespace {
+
+bool IsPdlLaunchInsertionEnabled(const DebugOptions& debug_options,
+                                 const se::GpuComputeCapability& gpu_cc) {
+  return IsPdlEnabled(debug_options, gpu_cc) &&
+         debug_options.xla_gpu_enable_pdl_launch();
+}
 
 bool IsTritonEnabled(const se::GpuComputeCapability& gpu_version) {
   const auto* cuda_cc = gpu_version.cuda_compute_capability();
@@ -883,6 +889,11 @@ absl::Status RunOptimizationPasses(
   // would do.
   pipeline.AddPass<PermutationSortExpander>();
 
+  // TODO(phawkins): replace QR and Eigh decompositions with calls to
+  // cuSOLVER.
+  pipeline.AddPass<QrExpander>();
+  pipeline.AddPass<EighExpander>();
+
   if (debug_options.xla_gpu_enable_cub_radix_sort()) {
     pipeline.AddPass<SortRewriter>(gpu_target_config.device_description,
                                    is_deviceless, is_early_exit_with_layouts);
@@ -914,11 +925,6 @@ absl::Status RunOptimizationPasses(
   }
   // Scatters unsupported on XLA:GPU are eliminated.
   pipeline.AddPass<GpuScatterExpander>();
-
-  // TODO(phawkins): replace QR and Eigh decompositions with calls to
-  // cuSOLVER.
-  pipeline.AddPass<QrExpander>();
-  pipeline.AddPass<EighExpander>();
 
   pipeline.AddPass<DynamicIndexSplitter>();
 
@@ -1597,13 +1603,15 @@ absl::Status RunPostFusionPasses(
 
   pipeline.AddPass<CollectiveDomainAssigner>(gpu_topology);
 
+  // Runs before grouping so that the concatenate and slices of contiguous
+  // all-reduces stay outside of collectives groups.
+  pipeline.AddPass<AllReduceContiguous>();
+
   // Form async collective groups from collectives sharing a
   // `collective_group_key` frontend attribute; runs after the combiner so
   // combined collectives are grouped as a unit. Domain assignment runs first
   // so collectives from different communication domains are grouped separately.
   pipeline.AddPass<GroupCollectivesByKey>();
-
-  pipeline.AddPass<AllReduceContiguous>();
 
   int32_t blueconnect_num_devices_per_host =
       hlo_module->config()
@@ -2162,6 +2170,10 @@ absl::Status GpuCompiler::OptimizeHloPostLayoutAssignment(
       return IsReductionFromOrToContiguousDimensions(
           *r, gpu_target_config.device_description);
     });
+    // ReshapeDecomposer and ReduceDecomposer insert layout-changing copies as
+    // they are shared with CPU; GPU passes expect them to be rewritten, so
+    // rewrite them here.
+    pipeline.AddPass<CopyToTransposeRewriter>();
 
     // Rewrite GEMMs into custom calls.
     se::GpuComputeCapability gpu_version =
