@@ -846,7 +846,7 @@ absl::Status RunOptimizationPasses(
   if (debug_options.xla_gpu_multi_streamed_windowed_einsum()) {
     pipeline.AddPass<WindowedEinsumHandler>();
   }
-  pipeline.AddPass<TopKSplitter>();
+  pipeline.AddPass<TopKSplitter>(gpu_version);
   pipeline.AddPass<TopkSpecializer>(gpu_target_config.device_description);
   pipeline.AddPass<TopkDecomposer>([gpu_version](const HloInstruction* instr) {
     return !IsTritonTopKCandidate(*instr, gpu_version);

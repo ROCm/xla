@@ -16,6 +16,7 @@ limitations under the License.
 #ifndef XLA_BACKENDS_GPU_HLO_TRANSFORMS_TOPK_REWRITER_TRITON_H_
 #define XLA_BACKENDS_GPU_HLO_TRANSFORMS_TOPK_REWRITER_TRITON_H_
 
+#include <cstdint>
 #include <utility>
 
 #include "absl/container/flat_hash_set.h"
@@ -31,11 +32,22 @@ limitations under the License.
 namespace xla {
 namespace gpu {
 
+// Checks the static operand and (values, S32 indices) result shapes shared by
+// the splitter and the Triton rewriter. Only the last dimension may shrink.
+bool HasValidStaticTopKShapes(const HloInstruction& instr);
+
 // Returns true for a static F32 or BF16 "TopK" call with a descending
 // total-order comparator, supported shape and GPU, and Triton TopK enabled.
 // The specializer and late decomposer leave these calls for the rewriter.
 bool IsTritonTopKCandidate(const HloInstruction& instr,
                            const se::GpuComputeCapability& gpu_version);
+
+// Like `IsTritonTopKCandidate`, but as if the rows of `instr` had `row_length`
+// elements. TopKSplitter uses it for the chunks of rows that are too long for
+// one tile.
+bool IsTritonTopKCandidateWithRowLength(
+    const HloInstruction& instr, int64_t row_length,
+    const se::GpuComputeCapability& gpu_version);
 
 // Rewrites each "TopK" custom call that `IsTritonTopKCandidate` accepts into a
 // custom fusion of a TopK op, code-generated with the Triton fusion emitter.
