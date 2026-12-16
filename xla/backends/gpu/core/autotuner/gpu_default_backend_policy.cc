@@ -102,6 +102,17 @@ bool IsScanFusion(const HloFusionInstruction& fusion) {
          root->tuple_index() == 0;
 }
 
+// Matches fusions whose roots are the values and indices of one TopK.
+bool IsTopKFusion(const HloFusionInstruction& fusion) {
+  const HloInstruction* root = fusion.fused_expression_root();
+  return root->opcode() == HloOpcode::kTuple && root->operand_count() == 2 &&
+         absl::c_all_of(root->operands(), [&](const HloInstruction* operand) {
+           return operand->opcode() == HloOpcode::kGetTupleElement &&
+                  operand->operand(0)->opcode() == HloOpcode::kTopK &&
+                  operand->operand(0) == root->operand(0)->operand(0);
+         });
+}
+
 bool ShouldDefaultToBlockLevelEmitter(const HloFusionInstruction& fusion) {
   // Custom fusions other than generic Triton fusions are assigned to other
   // backends.
@@ -128,7 +139,7 @@ bool ShouldDefaultToBlockLevelEmitter(const HloFusionInstruction& fusion) {
   // TODO(b/370690811): IsSlowLoopTransposeFusion may no longer be necessary
   // once MLIR emitters transposes are faster.
   return IsSlowLoopTransposeFusion(fusion) || IsS32ReductionFusion(fusion) ||
-         IsScanFusion(fusion);
+         IsScanFusion(fusion) || IsTopKFusion(fusion);
 }
 
 }  // namespace

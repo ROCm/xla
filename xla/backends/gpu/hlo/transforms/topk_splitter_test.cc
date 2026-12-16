@@ -17,26 +17,36 @@ limitations under the License.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include <stdint.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "absl/base/casts.h"
+#include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
+#include "xla/backends/gpu/hlo/transforms/topk_rewriter_triton.h"
 #include "xla/backends/gpu/tests/hlo_pjrt_gpu_test_base.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_module.h"
+#include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
+#include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/hlo/transforms/simplifiers/hlo_dce.h"
 #include "xla/hlo/transforms/topk_rewriter.h"
 #include "xla/service/pattern_matcher.h"
+#include "xla/shape_util.h"
+#include "xla/stream_executor/cuda/cuda_compute_capability.h"
+#include "xla/stream_executor/device_description.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
 #include "xla/xla_data.pb.h"
 
@@ -344,6 +354,193 @@ ENTRY main {
   EXPECT_THAT(test_runner().CreateExecutable(std::move(module),
                                              /*run_hlo_passes=*/true),
               absl_testing::IsOk());
+}
+
+class TritonTopkSplitterTest : public HloHardwareIndependentTestBase {
+ protected:
+  // A "TopK" custom call of `k` along the last dimension of `type[dims]`, with
+  // the Triton TopK flag set to `enable`.
+  absl::StatusOr<std::unique_ptr<VerifiedHloModule>> ParseTopK(
+      absl::string_view type, absl::string_view dims, absl::string_view k_dims,
+      bool enable = true) {
+    const std::string hlo = absl::Substitute(R"(
+HloModule module
+
+compare {
+  p.0.lhs = $0[] parameter(0)
+  p.0.rhs = $0[] parameter(1)
+  p.1.lhs = s32[] parameter(2)
+  p.1.rhs = s32[] parameter(3)
+  ROOT gt = pred[] compare(p.0.lhs, p.0.rhs), direction=GT, order=TOTAL
+}
+
+ENTRY main {
+  x = $0[$1] parameter(0)
+  ROOT topk = ($0[$2], s32[$2]) custom-call(x), custom_call_target="TopK",
+    to_apply=compare
+})",
+                                             type, dims, k_dims);
+    ABSL_ASSIGN_OR_RETURN(auto module, ParseAndReturnVerifiedModule(hlo));
+    module->mutable_config()
+        .mutable_debug_options()
+        .set_xla_gpu_experimental_enable_triton_topk(enable);
+    return module;
+  }
+
+  std::vector<const HloInstruction*> TopKs(const HloModule& module) {
+    std::vector<const HloInstruction*> topks;
+    for (const HloInstruction* instr :
+         module.entry_computation()->instructions()) {
+      if (instr->IsCustomCall("TopK")) {
+        topks.push_back(instr);
+      }
+    }
+    return topks;
+  }
+
+  const se::GpuComputeCapability gpu_version_{
+      se::CudaComputeCapability::Ampere()};
+};
+
+TEST_F(TritonTopkSplitterTest, SkipsMalformedCallsBeforeEitherSplit) {
+  // This aligned row would also trigger the original splitter.
+  for (const char* call : {
+           "(f32[8], s32[8]) custom-call()",
+           "(f32[8], s32[8]) custom-call(x, x)",
+           "f32[8] custom-call(x)",
+           "(f32[8]) custom-call(x)",
+           "((f32[8]), s32[8]) custom-call(x)",
+           "(f32[], s32[]) custom-call(x)",
+           "(f32[8], s32[7]) custom-call(x)",
+           "(f32[8], f32[8]) custom-call(x)",
+           "(f32[2097153], s32[2097153]) custom-call(x)",
+       }) {
+    SCOPED_TRACE(call);
+    const std::string hlo = absl::Substitute(R"hlo(
+HloModule module
+compare {
+  lhs = f32[] parameter(0)
+  rhs = f32[] parameter(1)
+  ROOT gt = pred[] compare(lhs, rhs), direction=GT, order=TOTAL
+}
+ENTRY main {
+  x = f32[2097152] parameter(0)
+  ROOT topk = $0, custom_call_target="TopK", to_apply=compare
+})hlo",
+                                             call);
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo));
+    for (bool enable : {false, true}) {
+      module->mutable_config()
+          .mutable_debug_options()
+          .set_xla_gpu_experimental_enable_triton_topk(enable);
+      EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+                  absl_testing::IsOkAndHolds(false));
+    }
+  }
+}
+
+TEST_F(TritonTopkSplitterTest, KeepsLegacySplitWhenTritonIsDisabled) {
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseTopK("f32", "2097152", "8", /*enable=*/false));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+              absl_testing::IsOkAndHolds(true));
+  // The legacy path merges with a sort, leaving just the chunk TopK.
+  EXPECT_EQ(TopKs(*module).size(), 1);
+}
+
+TEST_F(TritonTopkSplitterTest, ChecksS32IndexRangeWithoutAllocatingInput) {
+  // At exactly 2^31 columns the last index is still representable.
+  ASSERT_OK_AND_ASSIGN(auto limit, ParseTopK("f32", "2147483648", "8"));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), limit.get()),
+              absl_testing::IsOkAndHolds(true));
+  // Also check an aligned width that would otherwise take the legacy path.
+  for (const char* width : {"2147483649", "2147484672"}) {
+    ASSERT_OK_AND_ASSIGN(auto wide, ParseTopK("f32", width, "8"));
+    EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), wide.get()),
+                absl_testing::IsOkAndHolds(false));
+  }
+  ASSERT_OK_AND_ASSIGN(auto many_rows,
+                       ParseTopK("bf16", "65536,32769,32768", "65536,32769,8"));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), many_rows.get()),
+              absl_testing::IsOkAndHolds(false));
+}
+
+TEST_F(TritonTopkSplitterTest, SplitsLongRowsIntoTritonTopKs) {
+  // 25 chunks of 4000 elements, so no padding.
+  ASSERT_OK_AND_ASSIGN(auto module, ParseTopK("f32", "8,100000", "8,8"));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+              absl_testing::IsOkAndHolds(true));
+  std::vector<const HloInstruction*> topks = TopKs(*module);
+  ASSERT_EQ(topks.size(), 2);
+  for (const HloInstruction* topk : topks) {
+    EXPECT_TRUE(IsTritonTopKCandidate(*topk, gpu_version_));
+  }
+  const HloInstruction* chunk_topk =
+      topks[0]->operand(0)->shape().dimensions().size() == 3 ? topks[0]
+                                                             : topks[1];
+  const HloInstruction* merge_topk =
+      chunk_topk == topks[0] ? topks[1] : topks[0];
+  EXPECT_TRUE(ShapeUtil::Equal(chunk_topk->operand(0)->shape(),
+                               ShapeUtil::MakeShape(F32, {8, 25, 4000})));
+  EXPECT_TRUE(ShapeUtil::Equal(merge_topk->operand(0)->shape(),
+                               ShapeUtil::MakeShape(F32, {8, 200})));
+  EXPECT_TRUE(Match(
+      module->entry_computation()->root_instruction(),
+      m::Tuple(
+          m::Reshape(m::GetTupleElement(m::Op().Is(merge_topk), 0)),
+          m::Reshape(m::Gather(m::Reshape(m::Add()),
+                               m::Concatenate(m::Iota(), m::Reshape()))))));
+}
+
+TEST_F(TritonTopkSplitterTest, PadsTheLastChunkWithTheLowestValue) {
+  // 25 chunks of 4001 elements.
+  ASSERT_OK_AND_ASSIGN(auto module, ParseTopK("f32", "2,100003", "2,8"));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+              absl_testing::IsOkAndHolds(true));
+  const HloInstruction* pad = nullptr;
+  for (const HloInstruction* instr :
+       module->entry_computation()->instructions()) {
+    if (instr->opcode() == HloOpcode::kPad) {
+      pad = instr;
+    }
+  }
+  ASSERT_NE(pad, nullptr);
+  EXPECT_TRUE(ShapeUtil::Equal(pad->shape(),
+                               ShapeUtil::MakeShape(F32, {2, 25 * 4001})));
+  ASSERT_EQ(pad->operand(1)->opcode(), HloOpcode::kConstant);
+  EXPECT_EQ(absl::bit_cast<uint32_t>(
+                pad->operand(1)->literal().GetFirstElement<float>()),
+            0xFFFFFFFF);
+}
+
+TEST_F(TritonTopkSplitterTest, SplitsTheCandidatesAgainIfTheyDoNotFitOneTile) {
+  // 256 chunks of 16384 elements give 256 * 128 candidates per row.
+  ASSERT_OK_AND_ASSIGN(auto module, ParseTopK("f32", "1,4194304", "1,128"));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+              absl_testing::IsOkAndHolds(true));
+  std::vector<const HloInstruction*> topks = TopKs(*module);
+  EXPECT_EQ(topks.size(), 3);
+  for (const HloInstruction* topk : topks) {
+    EXPECT_TRUE(IsTritonTopKCandidate(*topk, gpu_version_));
+  }
+}
+
+TEST_F(TritonTopkSplitterTest, SplitsBf16IntoCandidates) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseTopK("bf16", "4,50000", "4,8"));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+              absl_testing::IsOkAndHolds(true));
+  std::vector<const HloInstruction*> topks = TopKs(*module);
+  ASSERT_EQ(topks.size(), 2);
+  for (const HloInstruction* topk : topks) {
+    EXPECT_TRUE(IsTritonTopKCandidate(*topk, gpu_version_));
+  }
+}
+
+TEST_F(TritonTopkSplitterTest, NotSplitForTritonWithoutTheFlag) {
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseTopK("f32", "8,100000", "8,8", /*enable=*/false));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+              absl_testing::IsOkAndHolds(false));
 }
 
 }  // namespace

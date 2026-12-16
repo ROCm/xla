@@ -52,6 +52,7 @@ limitations under the License.
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/primitive_util.h"
 #include "xla/shape.h"
+#include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu_device_info_for_tests.h"
@@ -3726,15 +3727,20 @@ TEST_P(TopKTest, TopK) {
       R"(
 ENTRY triton_computation {
   operand = $$0[11,33,77] parameter(0)
-  ROOT topk_op = ($$0[11,33,10], s32[11,33,10]) topk(operand), k=10, largest=$0
+  topk_op = ($$0[11,33,10], s32[11,33,10]) topk(operand), k=10, largest=$0
+  values = $$0[11,33,10] get-tuple-element(topk_op), index=0
+  indices = s32[11,33,10] get-tuple-element(topk_op), index=1
+  ROOT tuple = ($$0[11,33,10], s32[11,33,10]) tuple(values, indices),
+    frontend_attributes={disable_tuple_simplifier="true"}
 })",
       largest);
   ASSERT_OK_AND_ASSIGN(TestedInstruction ti,
                        ParseTemplateAndGetInstruction(
                            kHloTestTemplate, data_type, HloOpcode::kTopK));
+  // The `k` dimension is one whole tile.
   RunSupportTestMultipleOutputTiles(
       std::move(ti),
-      /*output_tile_sizes=*/{{2, 2, 1}, {2, 2, 1}}, cc);
+      /*output_tile_sizes=*/{{2, 2, 10}, {2, 2, 10}}, cc);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -3743,6 +3749,17 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::ValuesIn(AllOpSupportedTypes(HloOpcode::kTopK)),
         ::testing::ValuesIn(AllDevicesToTest()), ::testing::Bool()),
     ParamToStringTopK);
+
+TEST(TopKShapeSupportTest, LimitsOfKAndRowLength) {
+  auto shape = [](int64_t n) { return ShapeUtil::MakeShape(F32, {8, n}); };
+  EXPECT_TRUE(CanTritonHandleTopK(shape(16384), 128, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(16385), 8, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(1024), 129, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(1024), 0, /*largest=*/true));
+  // k / n < 0.85.
+  EXPECT_TRUE(CanTritonHandleTopK(shape(20), 16, /*largest=*/true));
+  EXPECT_FALSE(CanTritonHandleTopK(shape(20), 17, /*largest=*/true));
+}
 
 class ConvolutionTestFullParametrization
     : public SupportTest,
