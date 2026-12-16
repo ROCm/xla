@@ -441,6 +441,33 @@ ENTRY entry_computation {
               StatusIs(_, HasSubstr("neither a power of 2 nor equal")));
 }
 
+TEST_F(VerifyTritonConstraintsTest, TopKInputTileSizeConstraintIsEnforced) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+HloModule m
+
+fused_computation {
+  p0 = f32[16,16384] parameter(0)
+  topk = (f32[16,8], s32[16,8]) topk(p0), k=8, largest=true
+  values = f32[16,8] get-tuple-element(topk), index=0
+  indices = s32[16,8] get-tuple-element(topk), index=1
+  ROOT t = (f32[16,8], s32[16,8]) tuple(values, indices)
+}
+
+ENTRY entry_computation {
+  p0 = f32[16,16384] parameter(0)
+  ROOT fusion = (f32[16,8], s32[16,8]) fusion(p0), kind=kCustom,
+    calls=fused_computation,
+    backend_config={"fusion_backend_config":{"kind":"__triton"}}
+}
+)hlo"));
+
+  // The input tile holds whole rows of 16384 elements.
+  EXPECT_OK(CheckTiling(module.get(), {1, 8}));
+  EXPECT_THAT(CheckTiling(module.get(), {2, 8}),
+              StatusIs(_, HasSubstr("has an input tile of 32768 elements")));
+}
+
 class VerifySubsetOfTritonConstraintsTest
     : public HloHardwareIndependentTestBase {
  protected:

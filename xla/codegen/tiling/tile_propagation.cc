@@ -1515,6 +1515,66 @@ absl::StatusOr<Tiles> PropagateTileToOutputForScanOp(const HloInstruction& scan,
   return GetScanTiles(scan_inst, input_tile);
 }
 
+// TopK selects from the whole last dimension, so the input tile covers that
+// dimension and the output tile must cover all `k` outputs of a row.
+absl::StatusOr<Tiles> PropagateTileToInputForTopKOp(TilingSpace& tiling_space,
+                                                    const HloInstruction& topk,
+                                                    const Tile& output_tile) {
+  MLIRContext* ctx = output_tile.mlir_context();
+  const int64_t k = Cast<HloTopKInstruction>(&topk)->k();
+  const SymbolicExpr k_tile_size = output_tile.dim_tiles().back().size;
+
+  if (tiling_space.IsSymbolic()) {
+    std::optional<SymbolicExpr> remapped_tile_size =
+        ConvertTileExprToTileSizeExpr(k_tile_size, tiling_space);
+    if (!remapped_tile_size.has_value()) {
+      return absl::UnimplementedError(absl::StrCat(
+          "Tiling propagation not implemented for ", topk.ToString(),
+          ": The k tile size ", k_tile_size.ToString(),
+          " depends on non-tile-size variables."));
+    }
+    tiling_space.AddConstraint(ConstraintExpression(
+        {*remapped_tile_size,
+         Interval{k, std::numeric_limits<int64_t>::max()}}));
+  } else if (std::optional<int64_t> tile_size =
+                 k_tile_size.TryGetConstantValue();
+             !tile_size.has_value() || *tile_size < k) {
+    return absl::FailedPreconditionError(
+        absl::StrCat("Tiling propagation rejected for ", topk.ToString(),
+                     ": The k tile size ", k_tile_size.ToString(),
+                     " must cover k = ", k, "."));
+  }
+
+  SmallVector<DimTile> input_dim_tiles =
+      llvm::to_vector(output_tile.dim_tiles().drop_back());
+  input_dim_tiles.push_back(
+      GetFullDimTile(topk.operand(0)->shape().dimensions().back(), ctx));
+  return Tiles{output_tile.CloneWithNewDims(std::move(input_dim_tiles))};
+}
+
+// The values and indices tiles keep the leading dimensions of the input tile
+// and cover all `k` outputs of a row. The input tile must cover the whole last
+// dimension, since any element of a row may be selected.
+absl::StatusOr<Tiles> PropagateTileToOutputForTopKOp(const HloInstruction& topk,
+                                                     const Tile& input_tile) {
+  const int64_t n = topk.operand(0)->shape().dimensions().back();
+  const SymbolicExpr row_tile_size = input_tile.dim_tiles().back().size;
+  if (std::optional<int64_t> tile_size = row_tile_size.TryGetConstantValue();
+      tile_size.has_value() && *tile_size < n) {
+    return absl::FailedPreconditionError(
+        absl::StrCat("Tiling propagation rejected for ", topk.ToString(),
+                     ": The row tile size ", row_tile_size.ToString(),
+                     " must cover the row of ", n, " elements."));
+  }
+
+  SmallVector<DimTile> output_dim_tiles =
+      llvm::to_vector(input_tile.dim_tiles().drop_back());
+  output_dim_tiles.push_back(GetFullDimTile(
+      Cast<HloTopKInstruction>(&topk)->k(), input_tile.mlir_context()));
+  Tile output_tile = input_tile.CloneWithNewDims(std::move(output_dim_tiles));
+  return Tiles{output_tile, output_tile};
+}
+
 Tiles PropagateTileToInputForGetTupleElementOp(const HloInstruction& gte,
                                                const Tile& output_tile) {
   return Tiles{output_tile};
@@ -2204,6 +2264,9 @@ absl::StatusOr<Tiles> PropagateTileToInput(TilingSpace& tiling_space,
   if (hlo.opcode() == HloOpcode::kScan) {
     return PropagateTileToInputForScanOp(hlo, output_tile, output_index);
   }
+  if (hlo.opcode() == HloOpcode::kTopK) {
+    return PropagateTileToInputForTopKOp(tiling_space, hlo, output_tile);
+  }
   if (hlo.opcode() == HloOpcode::kGetTupleElement) {
     return PropagateTileToInputForGetTupleElementOp(hlo, output_tile);
   }
@@ -2292,6 +2355,9 @@ absl::StatusOr<Tiles> PropagateTileToOutput(TilingSpace& tiling_space,
   }
   if (hlo.opcode() == HloOpcode::kScan) {
     return PropagateTileToOutputForScanOp(hlo, input_tile, input_index);
+  }
+  if (hlo.opcode() == HloOpcode::kTopK) {
+    return PropagateTileToOutputForTopKOp(hlo, input_tile);
   }
   if (hlo.opcode() == HloOpcode::kGetTupleElement) {
     return PropagateTileToOutputForGetTupleElementOp(hlo, input_tile);

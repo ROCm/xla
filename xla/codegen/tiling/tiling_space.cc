@@ -733,6 +733,7 @@ absl::Status TilingSpace::InitializeDimensionsForSameShapeMultiOutputFusion(
     }
   }
 
+  roots_share_dimensions_ = true;
   return absl::OkStatus();
 }
 
@@ -754,9 +755,11 @@ absl::StatusOr<std::unique_ptr<TilingSpace>> TilingSpace::Create(
   if (roots.size() == 1 || HasIndexWiseVariadic(fusion)) {
     ABSL_RETURN_IF_ERROR(tiling_space->InitializeDimensions(roots));
   } else if (
-      IsSameShapeMultiOutputFusion(roots, Shape::Equal().IgnoreElementType()) &&
-      debug_options
-          .xla_gpu_experimental_enable_same_shape_multi_output_fusion()) {
+      AreTopKOutputs(roots) ||
+      (IsSameShapeMultiOutputFusion(roots,
+                                    Shape::Equal().IgnoreElementType()) &&
+       debug_options
+           .xla_gpu_experimental_enable_same_shape_multi_output_fusion())) {
     ABSL_RETURN_IF_ERROR(
         tiling_space->InitializeDimensionsForSameShapeMultiOutputFusion(roots));
   } else {
@@ -819,8 +822,8 @@ std::unique_ptr<TilingSpace> TilingSpace::Clone(
   auto cloned = std::make_unique<TilingSpace>();
   cloned->mlir_context_ = rebind ? target_context : mlir_context_;
   cloned->is_symbolic_ = is_symbolic_;
+  cloned->roots_share_dimensions_ = roots_share_dimensions_;
   cloned->constraints_ = constraints_;
-
   cloned->dimensions_ = dimensions_;
   cloned->hlo_to_dimension_.reserve(hlo_to_dimension_.size());
   // Populating an unordered map from another unordered map is order-independent
