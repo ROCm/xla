@@ -28,6 +28,7 @@ limitations under the License.
 #include <variant>
 #include <vector>
 
+#include "absl/base/call_once.h"
 #include "absl/base/casts.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
@@ -642,7 +643,42 @@ void RocmExecutor::UnloadKernel(const Kernel* kernel) {
   kernel_to_gpu_binary_.erase(gpu_binary_it);
 }
 
+namespace {
+
+absl::Status BuildHipBlitKernels(int device) {
+  void* ptr = nullptr;
+  ABSL_RETURN_IF_ERROR(ToStatus(hipSetDevice(device), "hipSetDevice"));
+  ABSL_RETURN_IF_ERROR(ToStatus(hipMalloc(&ptr, 1), "hipMalloc"));
+  absl::Status status = ToStatus(hipMemset(ptr, 0, 1), "hipMemset");
+  status.Update(ToStatus(hipFree(ptr), "hipFree"));
+  return status;
+}
+
+// Prebuild HIP blit kernels to avoid a comgr/dlopen deadlock (SWDEV-509875).
+void BuildHipBlitKernelsOnce() {
+  static absl::once_flag once;
+  absl::call_once(once, [] {
+    int current = 0;
+    int count = 0;
+    if (hipGetDevice(&current) != hipSuccess ||
+        hipGetDeviceCount(&count) != hipSuccess) {
+      return;
+    }
+    absl::Status status;
+    for (int i = 0; i < count; ++i) {
+      status.Update(BuildHipBlitKernels(i));
+    }
+    status.Update(ToStatus(hipSetDevice(current), "hipSetDevice"));
+    if (!status.ok()) {
+      LOG(WARNING) << "Could not prebuild HIP blit kernels: " << status;
+    }
+  });
+}
+
+}  // namespace
+
 absl::Status RocmExecutor::Init() {
+  BuildHipBlitKernelsOnce();
   ABSL_ASSIGN_OR_RETURN(device_, GetDevice(device_ordinal()));
   ABSL_ASSIGN_OR_RETURN(version_, GetGpuISAVersion(device_));
 
@@ -667,7 +703,14 @@ absl::Status RocmExecutor::Init() {
   // There is no real advantage of explicitly using 'lazy initialization' on
   // ROCM platform because rocBLAS/hipBlasLt already use 'lazy initialization'
   // internally
-  return InitBlas();
+  ABSL_RETURN_IF_ERROR(InitBlas());
+  // Before HIP 7.18 a synchronous HIP call invalidates stream captures on every
+  // device, so lazily creating the MIOpen handle while another device records a
+  // command buffer breaks that capture.
+  if (GetDeviceDescription().runtime_version() < SemanticVersion{7, 18, 0}) {
+    AsDnn();
+  }
+  return absl::OkStatus();
 }
 
 absl::StatusOr<std::unique_ptr<Kernel>> RocmExecutor::LoadKernel(
