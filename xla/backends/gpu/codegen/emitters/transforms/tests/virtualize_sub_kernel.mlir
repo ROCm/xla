@@ -133,6 +133,54 @@ module {
 
 // -----
 
+module {
+  llvm.func @__ockl_get_num_groups(i32) -> i64
+  llvm.func @__ockl_get_local_size(i32) -> i64
+
+  llvm.func @sub_kernel(%arg0: !llvm.ptr<1>, %arg1: !llvm.ptr<1>) attributes {rocdl.kernel, xla.entry} {
+    %c0 = llvm.mlir.constant(0 : i32) : i32
+    %bx = rocdl.workgroup.id.x : i32
+    %by = rocdl.workgroup.id.y : i32
+    %gx = llvm.call @__ockl_get_num_groups(%c0) : (i32) -> i64
+    %tx = rocdl.workitem.id.x : i32
+    %ty = rocdl.workitem.id.y : i32
+    %ntx = llvm.call @__ockl_get_local_size(%c0) : (i32) -> i64
+    rocdl.s.barrier
+    %sum0 = llvm.add %bx, %by : i32
+    %sum1 = llvm.add %tx, %ty : i32
+    %sum2 = llvm.add %sum0, %sum1 : i32
+    %ext = llvm.zext %sum2 : i32 to i64
+    %sum3 = llvm.add %ext, %gx : i64
+    %sum4 = llvm.add %sum3, %ntx : i64
+    llvm.store %sum4, %arg1 : i64, !llvm.ptr<1>
+    llvm.return
+  }
+}
+
+// CHECK-LABEL: llvm.func @sub_kernel(
+// CHECK-SAME: %{{.*}}: !llvm.ptr<1>, %{{.*}}: !llvm.ptr<1>, %[[REL_BID:.*]]: i32)
+// CHECK-NOT: rocdl.kernel
+// CHECK-DAG: %[[GRID_X:.*]] = llvm.mlir.constant(4 : i64) : i64
+// CHECK-DAG: %[[BLOCK_X:.*]] = llvm.mlir.constant(32 : i64) : i64
+// CHECK-DAG: %[[C4:.*]] = llvm.mlir.constant(4 : i32) : i32
+// CHECK-DAG: %[[C7:.*]] = llvm.mlir.constant(7 : i32) : i32
+// CHECK-DAG: %[[CLAMPED_BID:.*]] = llvm.intr.umin(%[[REL_BID]], %[[C7]]) : (i32, i32) -> i32
+// CHECK-DAG: %[[BX:.*]] = llvm.urem %[[CLAMPED_BID]], %[[C4]] : i32
+// CHECK-DAG: %[[BY:.*]] = llvm.udiv %[[CLAMPED_BID]], %[[C4]] : i32
+// CHECK-DAG: %[[RAW_TID:.*]] = rocdl.workitem.id.x : i32
+// CHECK-DAG: %[[C32:.*]] = llvm.mlir.constant(32 : i32) : i32
+// CHECK-DAG: %[[C127:.*]] = llvm.mlir.constant(127 : i32) : i32
+// CHECK-DAG: %[[CLAMPED_TID:.*]] = llvm.intr.umin(%[[RAW_TID]], %[[C127]]) : (i32, i32) -> i32
+// CHECK-DAG: %[[TX:.*]] = llvm.urem %[[CLAMPED_TID]], %[[C32]] : i32
+// CHECK-DAG: %[[TY:.*]] = llvm.udiv %[[CLAMPED_TID]], %[[C32]] : i32
+// CHECK: rocdl.s.barrier
+// CHECK: llvm.add %[[BX]], %[[BY]] : i32
+// CHECK: llvm.add %[[TX]], %[[TY]] : i32
+// CHECK: llvm.add %{{.*}}, %[[GRID_X]] : i64
+// CHECK: llvm.add %{{.*}}, %[[BLOCK_X]] : i64
+
+// -----
+
 // expected-error @+1 {{Sub-kernel entry function 'sub_kernel' not found.}}
 module {
   llvm.func @other_kernel(%arg0: !llvm.ptr, %arg1: !llvm.ptr) attributes {nvvm.kernel = 1 : ui1, xla.entry} {
