@@ -84,6 +84,12 @@ class ThreadBlockSpecializedFusionTest
     return cuda_cc != nullptr && cuda_cc->IsAtLeastAmpere();
   }
 
+  bool IsAtLeastAmpere() const {
+    const auto* cuda_cc =
+        device_description().gpu_compute_capability().cuda_compute_capability();
+    return cuda_cc != nullptr && cuda_cc->IsAtLeastAmpere();
+  }
+
   absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> EmitMlirModule(
       absl::string_view hlo) {
     ABSL_ASSIGN_OR_RETURN(std::unique_ptr<VerifiedHloModule> module,
