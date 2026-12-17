@@ -268,18 +268,14 @@ FusionDecision ProducerCandidateIsFusible(
     return FusionDecision::Forbid("will generate too large IR");
   }
 
-  // Each element of a dynamic-update-slice is emitted as a branch that loads
-  // from the operand (EmitDynamicUpdateSlice in
-  // xla/codegen/emitters/elemental_hlo_to_mlir.cc). A column reduction thread
-  // evaluates many rows in sequence, so these loads become a chain of dependent
-  // memory round trips that the cost model below does not see, and a grid with
-  // fewer blocks than cores cannot hide them. Row reductions give each thread a
-  // few elements of a contiguous row. The emitter is not queried here, so the
-  // opcode stands in for that lowering.
+  // EmitDynamicUpdateSlice puts each element's load in a branch. A column
+  // reduction thread walks many rows, so it keeps few loads in flight, and a
+  // grid with fewer blocks than cores has too few warps to hide the stalls.
+  // The cost model below counts only bytes and flops and misses this latency.
   if (producer.opcode() == HloOpcode::kFusion &&
       absl::c_any_of(producer.fused_instructions(),
                      HloPredicateIsOp<HloOpcode::kDynamicUpdateSlice>)) {
-    std::optional<int64_t> num_blocks = BlocksPerColumnReductionGroup(
+    const std::optional<int64_t> num_blocks = BlocksPerColumnReductionGroup(
         fusion_analysis_cache->Get(consumer), device_info);
     if (num_blocks.has_value() && *num_blocks < device_info.core_count()) {
       return FusionDecision::Forbid(
@@ -378,7 +374,7 @@ FusionDecision ColumnReductionDoesNotStarveSibling(
   if (fusion_analysis_cache->Get(*other).FindHeroReduction() != nullptr) {
     return FusionDecision::Allow();
   }
-  std::optional<int64_t> num_blocks = BlocksPerColumnReductionGroup(
+  const std::optional<int64_t> num_blocks = BlocksPerColumnReductionGroup(
       fusion_analysis_cache->Get(*reduction), device_info);
   if (!num_blocks.has_value()) {
     return FusionDecision::Allow();
