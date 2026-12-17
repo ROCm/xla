@@ -27,6 +27,7 @@ limitations under the License.
 #include "llvm/ADT/StringRef.h"
 #include "mlir/Dialect/LLVMIR/LLVMArithOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
+#include "mlir/Dialect/LLVMIR/LLVMCallOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMConstantOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMIntegerIntrinsicOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMMemoryOps.h"
@@ -295,7 +296,7 @@ mlir::LogicalResult VirtualizeIds(mlir::LLVM::LLVMFuncOp func,
   }
 
   mlir::Value zero = CreateI32Const(b, 0);
-  int64_t total_dim = dim_x * dim_y * dim_z;
+  int64_t total_dim = dims.x * dims.y * dims.z;
   if (total_dim <= std::numeric_limits<int32_t>::max()) {
     // Clamping is a runtime no-op (the launcher already guards the sub-kernel),
     // but gives LLVM the tight `[0, total_dim - 1]` range after inlining: for
