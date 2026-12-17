@@ -2436,9 +2436,11 @@ ENTRY main {
 
 TEST_F(ThreadBlockSpecializedFusionTest,
        HorizontalOffsetSubKernelPreservesRanges) {
-  if (!IsAtLeastAmpere()) {
-    GTEST_SKIP() << "Triton is not supported on non-NVIDIA and "
-                    "pre-Ampere NVIDIA GPUs.";
+  // The thread counts and NVVM intrinsics checked below assume 32-wide warps.
+  const auto* cuda_cc =
+      device_description().gpu_compute_capability().cuda_compute_capability();
+  if (cuda_cc == nullptr || !cuda_cc->IsAtLeastAmpere()) {
+    GTEST_SKIP() << "Requires an Ampere or newer NVIDIA GPU.";
   }
 
   constexpr absl::string_view kHlo = R"hlo(
@@ -2521,9 +2523,8 @@ ENTRY main {
 
 TEST_F(ThreadBlockSpecializedFusionTest,
        HorizontalLoopScalesDownToMatchNarrowTritonSibling) {
-  if (!IsAtLeastAmpere()) {
-    GTEST_SKIP() << "Triton is not supported on non-NVIDIA and "
-                    "pre-Ampere NVIDIA GPUs.";
+  if (!HasTritonSupport()) {
+    GTEST_SKIP() << "Triton is not supported on pre-Ampere NVIDIA GPUs.";
   }
 
   // `nested_triton_dot` uses 4 blocks x 64 threads (`num_warps=2`), while

@@ -35,12 +35,16 @@ module {
 // CHECK-NOT: rocdl.kernel
 // CHECK-NOT: xla.entry
 // CHECK-DAG: %[[RAW_TID:.*]] = rocdl.workitem.id.x : i32
+// CHECK-DAG: %[[C127:.*]] = llvm.mlir.constant(127 : i32) : i32
+// CHECK-DAG: %[[CLAMPED_TID:.*]] = llvm.intr.umin(%[[RAW_TID]], %[[C127]]) : (i32, i32) -> i32
 // CHECK-DAG: %[[C32:.*]] = llvm.mlir.constant(32 : i32) : i32
-// CHECK-DAG: %[[TX:.*]] = llvm.urem %[[RAW_TID]], %[[C32]] : i32
-// CHECK-DAG: %[[TY:.*]] = llvm.udiv %[[RAW_TID]], %[[C32]] : i32
+// CHECK-DAG: %[[TX:.*]] = llvm.urem %[[CLAMPED_TID]], %[[C32]] : i32
+// CHECK-DAG: %[[TY:.*]] = llvm.udiv %[[CLAMPED_TID]], %[[C32]] : i32
+// CHECK-DAG: %[[C7:.*]] = llvm.mlir.constant(7 : i32) : i32
+// CHECK-DAG: %[[CLAMPED_BID:.*]] = llvm.intr.umin(%[[REL_BID]], %[[C7]]) : (i32, i32) -> i32
 // CHECK-DAG: %[[C4:.*]] = llvm.mlir.constant(4 : i32) : i32
-// CHECK-DAG: %[[BX:.*]] = llvm.urem %[[REL_BID]], %[[C4]] : i32
-// CHECK-DAG: %[[BY:.*]] = llvm.udiv %[[REL_BID]], %[[C4]] : i32
+// CHECK-DAG: %[[BX:.*]] = llvm.urem %[[CLAMPED_BID]], %[[C4]] : i32
+// CHECK-DAG: %[[BY:.*]] = llvm.udiv %[[CLAMPED_BID]], %[[C4]] : i32
 // CHECK-NOT: rocdl.workgroup.id
 // CHECK: llvm.return
 
