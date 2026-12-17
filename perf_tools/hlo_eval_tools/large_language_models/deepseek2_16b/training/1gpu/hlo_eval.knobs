@@ -1,0 +1,14 @@
+# This leaf is the reduced-memory re-dump (module_0038: weight_dtype and
+# grad_dtype bfloat16, per_device_batch_size=1), not MaxText's defaults, because
+# the stock fp32/batch-12 module does not fit one DPX device under any setting.
+# Its 2/4/8-GPU siblings are still the stock configuration, so this leaf is not
+# comparable with them.
+#
+# Even re-dumped it needs more than the runner's 0.75 default (107.99 GiB of a
+# ~143.99 GiB DPX worker): resident 87.77 GiB plus a 44.69 GiB request = 132.46.
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6:
+#   0.75 (107.99 GiB) -> OOM 44.69 GiB
+#   0.95 (136.79 GiB) -> OK, 724.5 ms
+# No slop setting: --xla_gpu_memory_limit_slop_factor=85 gave byte-identical
+# requests on every leaf measured except gemma3_4b.
+RUNNER_ARGS = --gpu_client_mem_fraction=0.95
