@@ -1,25 +1,29 @@
 {
-  "actions_total": 54787,
+  "actions_total": 579371,
   "cache_evicted_invocations": 0,
-  "complete": false,
+  "complete": true,
   "day": "2026-12-16",
-  "hit_rate_pct": 44.93,
-  "invocations": 2,
+  "hit_rate_pct": 35.6,
+  "invocations": 68,
   "invocations_by_exit_code": {
-    "SUCCESS": 2
+    "BUILD_FAILURE": 6,
+    "INTERRUPTED": 4,
+    "NONE": 4,
+    "SUCCESS": 44,
+    "TESTS_FAILED": 10
   },
-  "metrics_missing_invocations": 0,
+  "metrics_missing_invocations": 30,
   "outcomes": {
-    "BUILD_FAILURE": 0,
-    "OTHER": 0,
+    "BUILD_FAILURE": 6,
+    "OTHER": 8,
     "REMOTE_CACHE_EVICTED": 0,
     "REMOTE_ERROR": 0,
-    "SUCCESS": 2,
-    "TESTS_FAILED": 0
+    "SUCCESS": 44,
+    "TESTS_FAILED": 10
   },
-  "output_bytes": 22708814286,
-  "remote_cache_hits": 24617,
-  "wall_p50_s": 275.5,
-  "wall_p90_s": 1636.0,
-  "wall_p99_s": 1636.0
+  "output_bytes": 313025768788,
+  "remote_cache_hits": 206249,
+  "wall_p50_s": 617.9,
+  "wall_p90_s": 1898.5,
+  "wall_p99_s": 4441.3
 }
