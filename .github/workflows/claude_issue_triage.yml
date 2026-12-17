@@ -281,8 +281,8 @@ jobs:
             user: ${{ secrets.USER_NTID }}
           ANTHROPIC_MODEL: "Claude-Opus-5.5"
           ANTHROPIC_DEFAULT_OPUS_MODEL: "Claude-Opus-5.5"
-          ANTHROPIC_DEFAULT_SONNET_MODEL: "Claude-Sonnet-4.6"
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: "Claude-Haiku-4.5"
+          ANTHROPIC_DEFAULT_SONNET_MODEL: "Claude-Sonnet-5.5"
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: "Claude-Haiku-5.5"
           # The triggering actor is github-actions[bot] (schedule) or a PR
           # author (pull_request) or a repo collaborator (issue_comment),
           # never a human reviewer acting through claude-code-action's own
