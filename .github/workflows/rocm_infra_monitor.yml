@@ -47,6 +47,10 @@ env:
   # they appear exactly as named in rocm_xla_ci_sanitizers.yml.
   MONITORED_JOB_PATTERN: '^(execute-xla-ut-nightly \(therock_release|jax-upstream / (rocm-config$|JAX Upstream .*\(therock_release)|rocm-config$|execute-xla-ut-sanitizers \((asan|tsan))'
 
+# check_node_health (below) additionally expects secrets.XLA_CI_BOT_KUBECONFIG:
+# a base64-encoded kubeconfig for the actinolite RBE cluster, used only to
+# read pod/node state and kernel logs (never to modify the cluster).
+
 on:
   schedule:
     # Run every hour; each run checks everything that finished since the
@@ -76,6 +80,12 @@ on:
       - "build_tools/rocm/apply_classification.sh"
       - "build_tools/rocm/validate_proposed_fix.sh"
       - "build_tools/rocm/capture_fix_patch.sh"
+      - "build_tools/rocm/check_rbe_node_health.sh"
+      - "build_tools/rocm/report_node_health_findings.sh"
+      - "build_tools/rocm/get_infra_issue_team.sh"
+      - "build_tools/rocm/ensure_issue_label.sh"
+      - "build_tools/rocm/get_issue_by_marker.sh"
+      - "build_tools/rocm/create_tracked_issue.sh"
       - ".claude/skills/classify-nightly-failure/SKILL.md"
       - ".claude/skills/analyze-and-propose-fix/SKILL.md"
       - ".claude/skills/check-root-cause-duplicate/SKILL.md"
@@ -199,6 +209,60 @@ jobs:
             failures.json \
             "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
           echo "new_failures=${TARGETS}" >> "$GITHUB_OUTPUT"
+
+  check_node_health:
+    # Deterministic (no LLM) health check of the actinolite RBE GPU cluster
+    # itself - a separate concern from monitor's CI-failure triage above, so
+    # this job is intentionally independent (no `needs:`): it must keep
+    # running, and keep opening issues, even when `monitor` (or anything
+    # downstream of it) is skipped, failing, or mid-change. Runs every hour
+    # alongside `monitor`, off the same `on:` block - not gated by
+    # `inputs.run_id`, which is specific to replaying one nightly CI run and
+    # meaningless for cluster health.
+    name: Check RBE Node Health
+    runs-on: ${{ vars.RBE_METRICS_RUNNER || 'build-only-xla' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEBUG_PIPELINE_REF }}
+          persist-credentials: false
+
+      - name: Determine monitoring window
+        id: window
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CUTOFF=$(build_tools/rocm/get_monitoring_window.sh \
+            "${GITHUB_REPOSITORY}" "${SELF_WORKFLOW}" "${GITHUB_RUN_ID}")
+          echo "Checking node health since: $CUTOFF"
+          echo "cutoff=$CUTOFF" >> "$GITHUB_OUTPUT"
+
+      - name: Write kubeconfig
+        run: |
+          KUBECONFIG_FILE="${RUNNER_TEMP}/xla_ci_bot_kubeconfig.yaml"
+          echo "${{ secrets.XLA_CI_BOT_KUBECONFIG }}" | base64 -d > "$KUBECONFIG_FILE"
+          chmod 600 "$KUBECONFIG_FILE"
+          echo "KUBECONFIG=$KUBECONFIG_FILE" >> "$GITHUB_ENV"
+
+      - name: Check GPU node health
+        id: check
+        run: |
+          build_tools/rocm/check_rbe_node_health.sh "${{ steps.window.outputs.cutoff }}" \
+            | tee node_health_findings.jsonl
+
+      - name: Report findings
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_tools/rocm/report_node_health_findings.sh \
+            node_health_findings.jsonl \
+            "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Clean up kubeconfig
+        if: always()
+        run: rm -f "$KUBECONFIG"
 
   check_duplicates:
     # Second dedup layer, on top of (never instead of) collect_claude_debug_targets.sh's
