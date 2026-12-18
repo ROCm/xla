@@ -1075,36 +1075,36 @@ absl::StatusOr<MemorySpace> RocmExecutor::GetPointerMemorySpace(
   hipDeviceptr_t pointer =
       reinterpret_cast<hipDeviceptr_t>(const_cast<void*>(ptr));
 
-  // Managed memory is reported with a device/unified memory type depending on
-  // where it currently resides, so query the managed attribute first (as the
-  // CUDA executor does) to classify it consistently.
+  // Unlike hipPointerGetAttribute, hipDrvPointerGetAttributes doesn't fail for
+  // pointers HIP doesn't know, such as pageable host memory. It leaves the
+  // outputs as initialized instead, and sets no HIP last error.
   unsigned int is_managed = 0;
-  if (hipPointerGetAttribute(&is_managed, HIP_POINTER_ATTRIBUTE_IS_MANAGED,
-                             pointer) == hipSuccess &&
-      is_managed) {
+  unsigned int memory_type = hipMemoryTypeUnregistered;
+  hipPointer_attribute attrs[2] = {HIP_POINTER_ATTRIBUTE_IS_MANAGED,
+                                   HIP_POINTER_ATTRIBUTE_MEMORY_TYPE};
+  void* results[2] = {&is_managed, &memory_type};
+  ABSL_RETURN_IF_ERROR(
+      ToStatus(hipDrvPointerGetAttributes(2, attrs, results, pointer),
+               "failed to query device pointer for memory space"));
+
+  // Managed memory is reported with a device/unified memory type depending on
+  // where it currently resides, so check the managed attribute first (as the
+  // CUDA executor does) to classify it consistently.
+  if (is_managed) {
     return MemorySpace::kUnified;
   }
-
-  unsigned int value;
-  hipError_t result = hipPointerGetAttribute(
-      &value, HIP_POINTER_ATTRIBUTE_MEMORY_TYPE, pointer);
-  if (result == hipSuccess) {
-    switch (value) {
-      case hipMemoryTypeDevice:
-        return MemorySpace::kDevice;
-      case hipMemoryTypeHost:
-        return MemorySpace::kHost;
-      case hipMemoryTypeManaged:
-      case hipMemoryTypeUnified:
-        return MemorySpace::kUnified;
-      default:
-        return absl::InternalError(
-            absl::StrCat("unknown memory space provided by ROCM API: ", value));
-    }
+  switch (memory_type) {
+    case hipMemoryTypeDevice:
+      return MemorySpace::kDevice;
+    case hipMemoryTypeHost:
+      return MemorySpace::kHost;
+    case hipMemoryTypeManaged:
+    case hipMemoryTypeUnified:
+      return MemorySpace::kUnified;
+    default:
+      return absl::InternalError(absl::StrCat(
+          "unknown memory space provided by ROCM API: ", memory_type));
   }
-
-  return absl::InternalError(absl::StrCat(
-      "failed to query device pointer for memory space: ", ToString(result)));
 }
 
 bool RocmExecutor::IsHostMemoryPinned(const void* ptr, uint64_t size) {
