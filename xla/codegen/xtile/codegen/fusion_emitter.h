@@ -47,13 +47,15 @@ namespace xla::xtile {
 // collective_spec: Collective scratch/signal/rank entry arguments, if any.
 // gpu_cc: When set, used check for supported data types (e.g. FNUZ on ROCm),
 // Omit otherwise.
+// num_l2_domains: Number of L2 domains (AMD XCDs) the device spans. 0 disables
+// the XCD-aware tile order.
 // is_cpu: Whether the target backend is CPU.
 absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> EmitXTileModule(
     absl::string_view fn_name, const HloFusionInstruction& fusion,
     const ::xla::TiledHloComputation& tiled_computation,
     mlir::MLIRContext& mlir_context, const CollectiveEntrySpec& collective_spec,
     const std::optional<stream_executor::GpuComputeCapability>& gpu_cc,
-    int num_tiles_per_pid, bool is_cpu = false);
+    int num_tiles_per_pid, int num_l2_domains = 0, bool is_cpu = false);
 
 // Emits the instructions of one tiled HLO region and returns the tensors for
 // `roots`. Example: neg(p0) region -> extracts p0, negates it, returns [neg].
@@ -80,13 +82,15 @@ absl::StatusOr<mlir::OwningOpRef<mlir::ModuleOp>> EmitXTileModuleWithBody(
                                    xtile::EntryFuncOp)>
         emit_body);
 
-// Reorders ragged-dot program IDs to keep the column operand block hot in L2
-// when group_size > 1. Example: non-contracting ragged dot with group_size = 2
-// -> groups two consecutive M-tiles before advancing N.
-mlir::Value ApplyGroupSizeProgramIdRemapping(
+// Reorders dot and ragged-dot program IDs to keep the column operand block hot
+// in L2 when group_size > 1, and to give each of `num_l2_domains` XCDs a
+// contiguous block of tiles. Example: non-contracting ragged dot with
+// group_size = 2 -> groups two consecutive M-tiles before advancing N.
+mlir::Value ApplyProgramIdTileOrder(
     mlir::ImplicitLocOpBuilder& b, const HloFusionInstruction& fusion,
     const ::xla::TiledHloComputation& tiled_computation,
-    const ::xla::Schedule& schedule, mlir::Value program_id);
+    const ::xla::Schedule& schedule, int num_l2_domains,
+    mlir::Value program_id);
 
 }  // namespace xla::xtile
 

@@ -41,6 +41,7 @@ struct BlockLevelParameters {
   int waves_per_eu = 0;
   int mfma_size = 0;
   int kpack = 1;
+  int group_size = 1;
 
   // Tile sizes of the sequential dimensions, in tiling space order. Empty when
   // sequential tile sizes are not set in the fusion config.
@@ -60,6 +61,7 @@ struct BlockLevelParameters {
     result.waves_per_eu = config.waves_per_eu();
     result.mfma_size = config.mfma_size();
     result.kpack = std::max(1, config.kpack());
+    result.group_size = std::max(1, config.group_size());
     result.output_tile_sizes.reserve(config.output_tiles_size());
     for (const auto& tile : config.output_tiles()) {
       result.output_tile_sizes.push_back(
@@ -92,6 +94,9 @@ struct BlockLevelParameters {
     }
     if (kpack > 1) {
       config.set_kpack(kpack);
+    }
+    if (group_size > 1) {
+      config.set_group_size(group_size);
     }
     return config;
   }
