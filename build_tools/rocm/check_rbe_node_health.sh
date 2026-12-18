@@ -87,10 +87,12 @@ DS_CONTAINER="${DS_CONTAINER:-amdgpu-metrics-exporter-container}"
 
 FAILURE_LOG_PATTERN="${FAILURE_LOG_PATTERN:-ih ring buffer overflow|clean up the vf2pf work item|GPU reset begin|GPU reset\(.*\) succeeded|Fence fallback timer expired|ring .* timeout|blocked for more than|retry page fault|no-retry page fault}"
 
-if ! command -v kubectl >/dev/null 2>&1; then
-    echo "error: kubectl not found on PATH" >&2
-    exit 1
-fi
+for TOOL in kubectl jq python3; do
+    if ! command -v "$TOOL" >/dev/null 2>&1; then
+        echo "error: $TOOL not found on PATH" >&2
+        exit 1
+    fi
+done
 
 CUTOFF_EPOCH=$(date -u -d "$CUTOFF" +%s) || {
     echo "error: cannot parse cutoff '$CUTOFF'" >&2

@@ -238,11 +238,40 @@ jobs:
           echo "Checking node health since: $CUTOFF"
           echo "cutoff=$CUTOFF" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure kubectl is available
+        # build-only-xla is a persistent self-hosted runner but has no
+        # guaranteed kubectl install - fetch a static binary into a
+        # job-scoped temp dir (no sudo, no change to the runner itself)
+        # rather than assuming it's preinstalled.
+        run: |
+          if command -v kubectl >/dev/null 2>&1; then
+            echo "kubectl already on PATH: $(command -v kubectl)"
+            exit 0
+          fi
+
+          KUBECTL_VERSION=$(curl -fsSL https://dl.k8s.io/release/stable.txt) || KUBECTL_VERSION="v1.31.2"
+          echo "Installing kubectl ${KUBECTL_VERSION}..."
+          BIN_DIR="${RUNNER_TEMP}/kubectl-bin"
+          mkdir -p "$BIN_DIR"
+          curl -fsSL -o "${BIN_DIR}/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x "${BIN_DIR}/kubectl"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+
       - name: Write kubeconfig
         run: |
           KUBECONFIG_FILE="${RUNNER_TEMP}/xla_ci_bot_kubeconfig.yaml"
-          echo "${{ secrets.XLA_CI_BOT_KUBECONFIG }}" | base64 -d > "$KUBECONFIG_FILE"
+          # --ignore-garbage: tolerate stray whitespace/CRLF from however the
+          # secret was pasted/set, rather than hard-failing on it - the
+          # secret's own content is still fully validated right below.
+          printf '%s' "${{ secrets.XLA_CI_BOT_KUBECONFIG }}" \
+            | base64 -d --ignore-garbage > "$KUBECONFIG_FILE" \
+            || { echo "::error::Could not base64-decode secrets.XLA_CI_BOT_KUBECONFIG - is it set, and is it valid base64 (e.g. 'base64 -w0 kubeconfig.yaml')?"; exit 1; }
           chmod 600 "$KUBECONFIG_FILE"
+          if ! grep -q "current-context" "$KUBECONFIG_FILE"; then
+            echo "::error::Decoded secrets.XLA_CI_BOT_KUBECONFIG doesn't look like a kubeconfig (no 'current-context' found) - check the secret's content."
+            exit 1
+          fi
           echo "KUBECONFIG=$KUBECONFIG_FILE" >> "$GITHUB_ENV"
 
       - name: Check GPU node health
