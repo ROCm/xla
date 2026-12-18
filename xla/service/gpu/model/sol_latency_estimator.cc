@@ -59,7 +59,7 @@ namespace {
 bool IsSupportedCollectiveOp(const HloInstruction& instr) {
   return HloPredicateIsOp<HloOpcode::kAllReduceStart, HloOpcode::kAllReduce,
                           HloOpcode::kReduceScatter, HloOpcode::kAllGatherStart,
-                          HloOpcode::kAllToAll,
+                          HloOpcode::kAllToAll, HloOpcode::kRaggedAllToAll,
                           HloOpcode::kCollectivePermuteStart,
                           HloOpcode::kCollectivePermute, HloOpcode::kAllGather>(
       &instr);

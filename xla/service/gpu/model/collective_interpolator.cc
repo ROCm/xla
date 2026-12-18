@@ -749,6 +749,10 @@ absl::StatusOr<absl::Duration> CollectiveInterpolator::EstimatedRuntime(
     return absl::NotFoundError(
         absl::StrCat("Cannot find key for instr: ", instr.ToString()));
   }
+  // There are no ragged-all-to-all profiles; approximate it with all-to-all.
+  const HloOpcode lookup_opcode = instr.opcode() == HloOpcode::kRaggedAllToAll
+                                      ? HloOpcode::kAllToAll
+                                      : instr.opcode();
   auto* collective = Cast<HloCollectiveInstruction>(&instr);
   std::optional<std::unique_ptr<CollectiveDeviceListBase>> devices =
       CanonicalDeviceList(*collective);
@@ -757,7 +761,7 @@ absl::StatusOr<absl::Duration> CollectiveInterpolator::EstimatedRuntime(
         ConvertToV1CollectiveDeviceList(*devices.value());
 
     ExactInterpolatorKey exact_key{
-        /*opcode=*/instr.opcode(),
+        /*opcode=*/lookup_opcode,
         /*collective_params=*/list_of_devices,
         /*data_type=*/
         RequiresAccumulation(instr.opcode())
@@ -782,7 +786,7 @@ absl::StatusOr<absl::Duration> CollectiveInterpolator::EstimatedRuntime(
                                    device_info_.gpu_compute_capability()));
   ABSL_ASSIGN_OR_RETURN(auto num_devices, GetReplicaGroupCountAndSize(&instr));
   std::array<int64_t, 2> point({bytes_transferred, num_devices->second});
-  HloOpcode opcode = instr.opcode();
+  HloOpcode opcode = lookup_opcode;
   if (instr.opcode() == HloOpcode::kAllGatherStart) {
     opcode = HloOpcode::kAllGather;
   } else if (instr.opcode() == HloOpcode::kAllReduceStart) {
