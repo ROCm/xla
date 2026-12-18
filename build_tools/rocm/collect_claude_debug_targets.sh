@@ -92,18 +92,6 @@ gh label create "$LABEL" --repo "$CI_REPO" --force \
     >/dev/null 2>&1 \
     || echo "Warning: could not create/update label $LABEL" >&2
 
-# Team members to assign to each new per-failure issue.
-# Adjust this list as needed.
-TEAM_MEMBERS=(
-    alekstheod
-    i-chaochen
-    hsharsha
-    charleshofer
-    leo-automation
-    pelumi1163
-    nurmukhametov
-)
-
 # Fetched once up front and reused by both phases - cheaper than one API
 # call per failure/issue.
 OPEN_ISSUES=$(gh issue list --repo "$CI_REPO" --state open --label "$LABEL" --limit 1000 \
@@ -166,10 +154,11 @@ cc @ROCm/ai-fw-openxla"
 
     gh issue edit "$NEW_ISSUE_NUMBER" --repo "$CI_REPO" --add-label "$LABEL" >/dev/null 2>&1 \
         || echo "Warning: could not add label $LABEL" >&2
-    for member in "${TEAM_MEMBERS[@]}"; do
+    while IFS= read -r member; do
+        [ -z "$member" ] && continue
         gh issue edit "$NEW_ISSUE_NUMBER" --repo "$CI_REPO" --add-assignee "$member" >/dev/null 2>&1 \
             || echo "Warning: could not assign $member (no repo access?)" >&2
-    done
+    done < <("${SCRIPT_DIR}/get_infra_issue_team.sh")
 
     echo "$NEW_ISSUE_NUMBER"
 }
