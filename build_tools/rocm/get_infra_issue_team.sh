@@ -34,6 +34,5 @@ i-chaochen
 hsharsha
 charleshofer
 leo-automation
-pelumi1163
 nurmukhametov
 EOF
