@@ -47,6 +47,15 @@ concurrency:
 
 jobs:
   rocm-config:
+    # Keeps this off self-hosted AMD GPU runners for PRs from the public fork
+    # queue: a `pull_request` run builds from the PR's own copy of this file,
+    # so without this gate anyone could open a PR editing it to run arbitrary
+    # code on our runners. OWNER/MEMBER/COLLABORATOR covers AMD org members
+    # and anyone explicitly added as a repo collaborator; a PR from anyone
+    # else simply won't run these jobs.
+    if: >-
+      github.event_name != 'pull_request'
+      || contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
     outputs:
       docker-image: ${{ steps.out.outputs.docker-image }}

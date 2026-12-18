@@ -62,6 +62,14 @@ jobs:
     # on a GitHub-hosted runner. Override with the RBE_METRICS_RUNNER repository
     # variable if build-only-xla ever loses portal access; any runner on the AMD
     # network will do, this job is an HTTP scrape and needs no GPU.
+    #
+    # Gated below to AMD org members/collaborators: this job runs the PR's
+    # own copy of the collector on a self-hosted, AMD-network-reachable
+    # runner, so an unauthorized PR editing it would otherwise get arbitrary
+    # code execution there.
+    if: >-
+      github.event_name != 'pull_request'
+      || contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
     runs-on: ${{ vars.RBE_METRICS_RUNNER || 'build-only-xla' }}
     outputs:
       collected: ${{ steps.collect.outputs.collected }}

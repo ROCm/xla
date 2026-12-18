@@ -37,8 +37,15 @@ concurrency:
 
 jobs:
   ci-metrics:
-    # Run on schedule, workflow_dispatch, or PR to rocm-dev-infra with workflow changes
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'rocm-dev-infra')
+    # Run on schedule, workflow_dispatch, or a PR to rocm-dev-infra with
+    # workflow changes (already restricted to that base branch by
+    # on.pull_request.branches above) - gated to AMD org members/collaborators
+    # because this job runs the PR's own ci-metrics/*.py with a
+    # contents:write GH_TOKEN available in its environment; an unauthorized
+    # PR could otherwise exfiltrate or abuse that token.
+    if: >-
+      github.event_name != 'pull_request'
+      || contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
     permissions:
       # Needed to push the report and data branches back to this repository.

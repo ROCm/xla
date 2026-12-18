@@ -14,10 +14,15 @@ concurrency:
 
 jobs:
   call-upstream-ci:
+    # Gated to AMD org members/collaborators: this job runs on a self-hosted
+    # GPU runner with secrets inherited from this repo, so an unauthorized PR
+    # editing this file would otherwise get arbitrary code execution plus
+    # access to those secrets.
+    if: contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
     permissions:
       contents: read
       packages: read
-    uses: openxla/xla/.github/workflows/rocm_ci.yml@main
+    uses: openxla/xla/.github/workflows/rocm_ci.yml@9e8de5e19a9dbbcb46ef7fbb7ef83a8d1728b2f7
     secrets: inherit
     with:
       rocm_xla_branch: ${{ github.head_ref || github.ref_name }}

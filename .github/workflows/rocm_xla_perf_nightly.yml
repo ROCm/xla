@@ -42,15 +42,22 @@ env:
 
 jobs:
   # Trigger gate for the whole pipeline: scheduled runs, manual dispatch, or a
-  # PR to rocm-dev-infra that touches it. Both jobs below hang off this one, so
-  # the condition is spelled out here once and they re-state it by reading the
-  # `enabled` output back.
+  # PR to rocm-dev-infra that touches it (already restricted to that base
+  # branch by on.pull_request.branches above). Both jobs below hang off this
+  # one, so the condition is spelled out here once and they re-state it by
+  # reading the `enabled` output back.
+  #
+  # The pull_request branch of this check keeps this off self-hosted AMD GPU
+  # runners for PRs from the public fork queue: a `pull_request` run builds
+  # from the PR's own copy of this file, so without this gate anyone could
+  # open a PR editing it to run arbitrary code on our runners.
+  # OWNER/MEMBER/COLLABORATOR covers AMD org members and anyone explicitly
+  # added as a repo collaborator; a PR from anyone else simply won't run
+  # these jobs.
   rocm-config:
     if: >-
-      github.event_name == 'schedule'
-      || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'pull_request'
-          && github.event.pull_request.base.ref == 'rocm-dev-infra')
+      github.event_name != 'pull_request'
+      || contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
     outputs:
       # Constant: this job only runs when the gate above passed, so downstream
