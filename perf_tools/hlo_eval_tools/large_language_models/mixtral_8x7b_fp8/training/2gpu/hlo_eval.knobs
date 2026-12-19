@@ -1,0 +1,15 @@
+# Does not fit two DPX devices, for the same reason as the bf16 mixtral_8x7b
+# leaf. Skipped by default; run it at >2 GPUs, or on SPX workers, with
+# RUN_SKIPPED=1 to re-test.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 2 devices, DPX/NPS2),
+# XLA 033c5976d6 -- resident + request per device:
+#   stock fp32 module, 0.75 (107.99 GiB) ->  87.00 + 28.00 = 115.00
+#   stock fp32 module, 0.95 (136.79 GiB) -> 115.00 + 28.00 = 143.00
+#   bf16 re-dump,      0.75 (107.99 GiB) -> 101.00 + 14.00 = 115.00  (7.0 short)
+#   bf16 re-dump,      0.95 (136.79 GiB) -> 130.49 + 80.87 = 211.36
+#
+# fp8 quantization does not help: it applies to the matmuls, not to the MoE
+# buffer that binds here. Batch 2 / seq 512 (a 24x token cut) leaves resident
+# and request byte-identical, and slop 80-95 likewise.
+SKIP = demand scales with the pool; bf16 and a 24x token cut both leave it 7 GiB short at best
