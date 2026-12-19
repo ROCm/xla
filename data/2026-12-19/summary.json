@@ -1,0 +1,27 @@
+{
+  "actions_total": 105572,
+  "cache_evicted_invocations": 0,
+  "complete": false,
+  "day": "2026-12-19",
+  "hit_rate_pct": 65.94,
+  "invocations": 18,
+  "invocations_by_exit_code": {
+    "BUILD_FAILURE": 1,
+    "SUCCESS": 9,
+    "TESTS_FAILED": 8
+  },
+  "metrics_missing_invocations": 0,
+  "outcomes": {
+    "BUILD_FAILURE": 1,
+    "OTHER": 0,
+    "REMOTE_CACHE_EVICTED": 0,
+    "REMOTE_ERROR": 0,
+    "SUCCESS": 9,
+    "TESTS_FAILED": 8
+  },
+  "output_bytes": 90959221942,
+  "remote_cache_hits": 69610,
+  "wall_p50_s": 42.5,
+  "wall_p90_s": 1092.0,
+  "wall_p99_s": 2141.6
+}
