@@ -492,12 +492,8 @@ absl::Status MoriCommunicator::LaunchCollectivePermute(
 
 absl::Status MoriCommunicator::LaunchOrDefer(
     absl::AnyInvocable<absl::Status(bool) &&> launch) {
-  if (!is_async_ || group_depth_ == 0) return std::move(launch)(is_async_);
-  if (deferred_) {
-    ABSL_RETURN_IF_ERROR(std::exchange(deferred_, nullptr)(/*is_async=*/false));
-  }
-  deferred_ = std::move(launch);
-  return absl::OkStatus();
+  // The facade defers and batches the launches of a group itself.
+  return std::move(launch)(is_async_);
 }
 
 Future<> MoriCommunicator::GroupExecute(
@@ -507,13 +503,13 @@ Future<> MoriCommunicator::GroupExecute(
 
 absl::Status MoriCommunicator::GroupLaunch(
     absl::FunctionRef<absl::Status()> group) {
-  ++group_depth_;
+  ABSL_RETURN_IF_ERROR(se::gpu::ToStatus(facade_->GroupStart()));
   absl::Status status = group();
-  if (--group_depth_ == 0 && deferred_) {
-    auto last = std::exchange(deferred_, nullptr);
-    if (status.ok()) status = std::move(last)(/*is_async=*/true);
-  }
-  return status;
+  // GroupEnd of the outermost group issues what the facade still holds (a
+  // tupled all-gather push, or the last async launch); discard it on failure.
+  hipError_t end = facade_->GroupEnd(/*discard=*/!status.ok());
+  ABSL_RETURN_IF_ERROR(status);
+  return se::gpu::ToStatus(end);
 }
 
 absl::Status MoriCommunicator::Quiet(const Executor& executor) {
