@@ -1,10 +1,10 @@
 ---
 name: analyze-and-propose-fix
-description: Hard-capped at 5 minutes for Steps 1-2 (before any build): given a ROCm XLA nightly CI failure already classified by classify-nightly-failure, extracts the exact failing command/target, checks whether a later upstream commit or open PR already fixes it, and otherwise reads the implicated code for a likely root cause and possible fix. Full RBE reproduction/gdb debugging is optional and rarely fits the time budget, and is only attempted at all for a code-related category. Never writes to GitHub directly - writes its outcome, report, proposed fix (if any), and the exact reproduction command to files for a deterministic workflow step to post/validate. Use when invoked by the "analyze" job of rocm_infra_monitor.yml for one specific failed job/step, already classified.
+description: Hard-capped at 5 minutes for Steps 1-2 (before any build): given a ROCm XLA nightly CI failure already classified by classify-nightly-failure, extracts the exact failing command/target, checks whether a later upstream commit or open PR already fixes it, and otherwise reads the implicated code for a likely root cause and possible fix. Full RBE reproduction/deeper debugging (gpu-debugging's tracing techniques; rocgdb/gdb is prohibited on the RBE cluster) is optional and rarely fits the time budget, and is only attempted at all for a code-related category. Never writes to GitHub directly - writes its outcome, report, proposed fix (if any), and the exact reproduction command to files for a deterministic workflow step to post/validate. Use when invoked by the "analyze" job of rocm_infra_monitor.yml for one specific failed job/step, already classified.
 argument-hint: "[ci-repo] [run-id] [job-id] [job-name] [step-name] [failure-url] [issue-number] [category] [prelim-root-cause]"
 context: fork
 agent: general-purpose
-allowed-tools: Bash(gh api *), Bash(gh run view *), Bash(gh search prs *), Bash(gh pr diff *), Bash(gh pr view *), Bash(git *), Bash(build_tools/rocm/*), Bash(bazel *), Bash(gdb *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
+allowed-tools: Bash(gh api *), Bash(gh run view *), Bash(gh search prs *), Bash(gh pr diff *), Bash(gh pr view *), Bash(git *), Bash(build_tools/rocm/*), Bash(bazel *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
 ---
 
 # Analyze a ROCm Nightly CI Failure and Propose a Solution
@@ -55,8 +55,8 @@ each value on its own labeled line; read the values from there.
   minute for Step 1, 2-3 minutes for Step 2. Building/testing afterward
   (Step 3+) doesn't count against that 5 minutes, but the whole run still
   has to fit inside this step's own (longer) timeout, so treat Steps 3 and
-  4 (full RBE reproduction, gdb) as something you only start if you're
-  confident, from Step 2 alone, that a build+test will complete and you'll
+  4 (full RBE reproduction, deeper debugging) as something you only start if
+  you're confident, from Step 2 alone, that a build+test will complete and you'll
   still have time to write Step 5's report afterward. Default to going
   straight from Step 2 to Step 5 with your best estimate.
 - Debug only this one job/step. Do not try to fix unrelated red steps you
@@ -67,8 +67,8 @@ each value on its own labeled line; read the values from there.
   posts/validates afterward.
 - This run also has a hard cap on agentic turns, on top of the 5-minute
   wall clock. If you notice you're repeating the same approach without
-  learning anything new (re-running the same build, trying the same gdb
-  script a third time with no new evidence, going back and forth between
+  learning anything new (re-running the same build, trying the same
+  debugging technique a third time with no new evidence, going back and forth between
   two hypotheses), stop and go straight to Step 5 with whatever you have (a
   "Possible fix" estimate or a "Not resolved" report) - don't let the run
   end with nothing written at all. A concrete partial finding beats
@@ -229,7 +229,7 @@ directly:
   budget-exhaustion case where writing the diff itself isn't feasible in
   the time left.
   - **If you created any scratch files during Step 3/4 (an ad hoc build
-    script, a `debug_tools/claude_scratch/` gdb wrapper), delete them now -
+    script, a `debug_tools/claude_scratch/` debug wrapper target), delete them now -
     before capturing, not merely before you finish.** See
     `rocm-build-safety`'s own note on why this specific ordering matters.
   - **Capture it**, into `OUTPUT_DIR/claude_fix.patch` (substitute your
@@ -295,8 +295,9 @@ of forcing an inconclusive debugging session.
 ## Step 4 (optional, rarely reached) — Debugging techniques
 
 Invoke the `gpu-debugging` skill (`.claude/skills/gpu-debugging/SKILL.md`)
-and follow it (gdb crash/hang scripts via `--run_under`, VLOG
-instrumentation, `objdump` disassembly for GPU-codegen bugs) - pick the
+and follow it (reading crash output from the test log, the ROCR Debug Agent
+for hangs, VLOG instrumentation, `objdump` disassembly for GPU-codegen bugs
+- rocgdb/gdb attach is prohibited there) - pick the
 technique matching the error signature from Step 1. The VLOG module list is
 worth adjusting to whatever subsystem Step 1 implicated, as explored in the
 scratch `build_debug.sh` for an autotuner/codegen hang.

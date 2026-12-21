@@ -1,10 +1,10 @@
 ---
 name: respond-to-issue
-description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue, or on an existing PR as a follow-up (not one of the nightly monitor's own per-failure issues - those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's (or PR's) title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel/gdb toolchain analyze-and-propose-fix and respond-to-mention use, or make a code change. A code change is written out as a plain patch file (plus a PR title/body, and which of ROCm/xla's main/rocm-dev-infra branches it actually belongs to - or, for a PR follow-up, the already-fixed base branch of that PR, continued under a new randomly-suffixed branch name) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue or an existing PR.
+description: Triggered when an authorized ROCm/xla collaborator posts a new `@claude <instructions>` comment on an ordinary issue, or on an existing PR as a follow-up (not one of the nightly monitor's own per-failure issues - those go through respond-to-mention instead, with a specific commit to reproduce). Reads the issue's (or PR's) title, body, and every existing comment for context, then does whatever INSTRUCTIONS literally asks - answer a question, investigate something in the code/git history, build/run/debug something using the same rocmless/bazel toolchain analyze-and-propose-fix and respond-to-mention use (rocgdb/gdb is prohibited on the RBE cluster - use gpu-debugging's tracing techniques instead), or make a code change. A code change is written out as a plain patch file (plus a PR title/body, and which of ROCm/xla's main/rocm-dev-infra branches it actually belongs to - or, for a PR follow-up, the already-fixed base branch of that PR, continued under a new randomly-suffixed branch name) for a deterministic workflow step to apply and open as a draft PR - the report says plainly whether it was actually built/tested or not. Posts its response as a single new comment, and never repeats the exact same instruction once attempted. Use when invoked by the "respond_to_issue_mention" job of rocm_infra_agent.yml for one specific comment carrying an `@claude` instruction on a non-CI-failure issue or an existing PR.
 argument-hint: "[ci-repo] [issue-number] [instructions] [instructions-hash]"
 context: fork
 agent: general-purpose
-allowed-tools: Bash(gh issue comment *), Bash(gh api *), Bash(gh search prs *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh run view *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git blame *), Bash(git add *), Bash(git reset *), Bash(docker exec rocmless-*), Bash(build_tools/rocm/*), Bash(bazel *), Bash(gdb *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
+allowed-tools: Bash(gh issue comment *), Bash(gh api *), Bash(gh search prs *), Bash(gh pr view *), Bash(gh pr diff *), Bash(gh run view *), Bash(git log *), Bash(git show *), Bash(git diff *), Bash(git blame *), Bash(git add *), Bash(git reset *), Bash(docker exec rocmless-*), Bash(build_tools/rocm/*), Bash(bazel *), Bash(objdump *), Bash(grep *), Bash(cat *), Bash(timeout *), Read, Grep, Glob, Write, Edit
 ---
 
 # Respond to an @claude Mention on an Ordinary Issue
@@ -145,8 +145,9 @@ Use your judgment on what's actually being asked, and answer it directly:
 - **A build/run/debug request** ("does this build", "run this test",
   "reproduce X", "what does this print") - use the `rocmless` toolchain per
   `.claude/skills/rocm-build-safety/SKILL.md` (see the safety rules
-  above), and `.claude/skills/gpu-debugging/SKILL.md` if the ask
-  calls for gdb/objdump/VLOG work.
+  above), and `.claude/skills/gpu-debugging/SKILL.md` if the ask calls for
+  deeper debugging (crash-log reading, the ROCR Debug Agent, `objdump`,
+  VLOG - rocgdb/gdb attach is prohibited on the RBE cluster).
 - **A code change** ("fix this", "add X", "update Y") - make the change
   directly in the checked-out working tree via `Edit`/`Write`. Keep it
   scoped to exactly what was asked; don't refactor or touch anything
@@ -174,7 +175,7 @@ below, not a Bash heredoc/`echo`/`cat >` - `echo` in particular isn't even
 in your allowed tools.
 
 **If you created any scratch files along the way** (an ad hoc build
-script, a `debug_tools/claude_scratch/` gdb wrapper), delete them now -
+script, a `debug_tools/claude_scratch/` debug wrapper target), delete them now -
 before capturing, not merely before you finish; see `rocm-build-safety`'s
 own note on why this ordering matters.
 

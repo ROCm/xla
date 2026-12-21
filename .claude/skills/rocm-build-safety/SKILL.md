@@ -22,11 +22,12 @@ it from the task skill that pointed you here.
   as a real risk in production, ROCm/xla#1720) for the ROCm/Bazel
   toolchain - every `build_tools/rocm/run_xla_ci_build.sh`/plain `bazel`
   command you run **must** be wrapped: `docker exec CONTAINER_NAME
-  <command>`. Everything else - `git`, `gh`, `gdb`, reading/writing files
-  (BUILD files, gdb scripts, reading `bazel-testlogs` output) - runs
-  directly on the host; the workspace is bind-mounted into the container at
-  the identical path, so files created either way are visible on both sides
-  with no extra copying.
+  <command>`. Everything else - `git`, `gh`, `gdb` (only ever against a
+  host-built, non-GPU binary - this runner has no GPU at all), reading/writing
+  files (BUILD files, scratch wrapper scripts, reading `bazel-testlogs`
+  output) - runs directly on the host; the workspace is bind-mounted into the
+  container at the identical path, so files created either way are visible
+  on both sides with no extra copying.
 - This runner (`build-only-xla`) has no local GPU - it's a network-access
   node, not a GPU node. Every Bazel/`run_xla_ci_build.sh` invocation you run
   **must** include `--strategy=TestRunner=remote,local`, so GPU test

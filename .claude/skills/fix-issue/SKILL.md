@@ -115,8 +115,10 @@ item: skip one an open PR already covers and name the PR in the report.
 ## 5. Root cause
 
 Read the failure, the test, and the code it exercises. For crashes and hangs,
-use the techniques in `gpu-debugging` (gdb through a `--run_under` wrapper
-target, VLOG modules, hsaco disassembly). Look first at ROCm/CUDA divergence:
+use the techniques in `gpu-debugging` (reading crash output from the test
+log, the ROCR Debug Agent for hangs, VLOG modules, hsaco disassembly -
+rocgdb/gdb attach is prohibited there, since it has caused the GPU driver on
+RBE nodes to hang permanently and unkillably). Look first at ROCm/CUDA divergence:
 `IsCuda()` gates, warp size 64, gfx predicates, a CUDA-only path with no ROCm
 counterpart.
 
