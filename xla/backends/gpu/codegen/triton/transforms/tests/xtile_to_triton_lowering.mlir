@@ -249,12 +249,45 @@ func.func @topk_lowering_bf16(%input: tensor<2x256xbf16>) -> (tensor<2x8xbf16>, 
   // CHECK: %[[BF16_BITS:.*]] = tt.bitcast %[[INPUT]] : tensor<2x256xbf16> -> tensor<2x256xi16>
   // CHECK: %[[WIDE:.*]] = arith.extui %[[BF16_BITS]] : tensor<2x256xi16> to tensor<2x256xi32>
   // CHECK: arith.shli %[[WIDE]], %{{.*}} : tensor<2x256xi32>
-  // CHECK: scf.for
+  // CHECK-NOT: i64
+  // CHECK: %[[HI16:.*]] = arith.andi {{.*}} : tensor<2x256xi32>
+  // CHECK: %[[KEYS:.*]] = arith.ori %[[HI16]], {{.*}} : tensor<2x256xi32>
+  // CHECK-NOT: i64
+  // CHECK: %[[LOOP:.*]]:2 = scf.for {{.*}} iter_args(%{{.*}} = %[[KEYS]], %{{.*}} = %{{.*}}) -> (tensor<2x256xi32>, tensor<2x8xi32>)
+  // CHECK:   arith.maxui {{.*}} : i32
+  // CHECK-NOT: i64
+  // CHECK: arith.andi %[[LOOP]]#1, %{{.*}} : tensor<2x8xi32>
+  // CHECK-NOT: i64
   // CHECK: %[[NARROW:.*]] = arith.trunci {{.*}} : tensor<2x8xi32> to tensor<2x8xi16>
   // CHECK: %[[VALUES:.*]] = tt.bitcast %[[NARROW]] : tensor<2x8xi16> -> tensor<2x8xbf16>
   // CHECK: return %[[VALUES]], %{{.*}} : tensor<2x8xbf16>, tensor<2x8xi32>
   %values, %indices = xtile.topk %input k = 8 : tensor<2x256xbf16> -> tensor<2x8xbf16>, tensor<2x8xi32>
   return %values, %indices : tensor<2x8xbf16>, tensor<2x8xi32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @topk_lowering_bitonic_bf16(
+func.func @topk_lowering_bitonic_bf16(%input: tensor<2x64xbf16>) -> (tensor<2x32xbf16>, tensor<2x32xi32>) {
+  // CHECK-NOT: i64
+  // CHECK: %[[CUBE:.*]] = tt.reshape {{.*}} : tensor<2x64xi32> -> tensor<2x2x2x2x2x2x2xi32>
+  // CHECK-NOT: i64
+  // CHECK: tt.reshape {{.*}} : tensor<2x2x2x2x2x2xi32> -> tensor<2x32xi32>
+  // CHECK-NOT: i64
+  // CHECK: return {{.*}} : tensor<2x32xbf16>, tensor<2x32xi32>
+  %values, %indices = xtile.topk %input k = 32 : tensor<2x64xbf16> -> tensor<2x32xbf16>, tensor<2x32xi32>
+  return %values, %indices : tensor<2x32xbf16>, tensor<2x32xi32>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @topk_lowering_bf16_long_row(
+func.func @topk_lowering_bf16_long_row(%input: tensor<1x65536xbf16>) -> (tensor<1x8xbf16>, tensor<1x8xi32>) {
+  // CHECK: arith.ori {{.*}} : tensor<1x65536xi64>
+  // CHECK: arith.trunci {{.*}} : tensor<1x8xi64> to tensor<1x8xi32>
+  // CHECK: return {{.*}} : tensor<1x8xbf16>, tensor<1x8xi32>
+  %values, %indices = xtile.topk %input k = 8 : tensor<1x65536xbf16> -> tensor<1x8xbf16>, tensor<1x8xi32>
+  return %values, %indices : tensor<1x8xbf16>, tensor<1x8xi32>
 }
 
 // -----

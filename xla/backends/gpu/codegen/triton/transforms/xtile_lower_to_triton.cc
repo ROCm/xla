@@ -481,12 +481,14 @@ class LowerScan : public mlir::OpRewritePattern<::xla::xtile::ScanOp> {
   }
 };
 
-// Lowers `xtile.topk` to a selection over 64-bit keys: `k` rounds of a row
+// Lowers `xtile.topk` to a selection over integer keys: `k` rounds of a row
 // maximum, or a bitonic top-k. The key of an element is `hi << 32 | lo`, with
 // `hi` the F32 bits mapped so that unsigned order is the total order of the
 // values, and `lo = 0xFFFFFFFF - col` so that among equal values the lower
 // column wins. BF16 values are widened to F32 bits, which is exact and keeps
-// the order.
+// the order; the lower half of their `hi` is then all zeros or all ones, so
+// for rows of at most 2^15 elements the 32-bit key `hi & 0xFFFF0000 | lo` with
+// `lo = 0xFFFF - col` orders them the same with half the key width.
 class LowerTopK : public mlir::OpRewritePattern<::xla::xtile::TopKOp> {
  public:
   using OpRewritePattern::OpRewritePattern;
@@ -501,8 +503,13 @@ class LowerTopK : public mlir::OpRewritePattern<::xla::xtile::TopKOp> {
     const int32_t axis = input_type.getRank() - 1;
     mlir::Type i32_type = rewriter.getI32Type();
     mlir::Type i64_type = rewriter.getI64Type();
-    mlir::RankedTensorType keys_type = input_type.clone(i64_type);
-    mlir::RankedTensorType top_type = values_type.clone(i64_type);
+    // With columns below 2^15, `lo` and thus every key is nonzero, which
+    // RoundsTopK relies on.
+    const bool keys32 = values_type.getElementType().isBF16() &&
+                        input_type.getShape().back() <= (int64_t{1} << 15);
+    mlir::Type key_type = keys32 ? i32_type : i64_type;
+    mlir::RankedTensorType keys_type = input_type.clone(key_type);
+    mlir::RankedTensorType top_type = values_type.clone(key_type);
 
     // Pack.
     Value bits = F32Bits(op.getInput(), loc, rewriter);
@@ -513,16 +520,26 @@ class LowerTopK : public mlir::OpRewritePattern<::xla::xtile::TopKOp> {
         rewriter, loc, bits,
         mlir::arith::OrIOp::create(
             rewriter, loc, sign, Const(bits_type, 0x80000000, loc, rewriter)));
+    const uint64_t lo_mask = keys32 ? 0xFFFF : 0xFFFFFFFF;
     Value lo = mlir::arith::SubIOp::create(
-        rewriter, loc, Const(bits_type, 0xFFFFFFFF, loc, rewriter),
+        rewriter, loc, Const(bits_type, lo_mask, loc, rewriter),
         CreateIota(input_type, axis, loc, rewriter));
-    Value keys = mlir::arith::OrIOp::create(
-        rewriter, loc,
-        mlir::arith::ShLIOp::create(
-            rewriter, loc,
-            mlir::arith::ExtUIOp::create(rewriter, loc, keys_type, hi),
-            Const(keys_type, 32, loc, rewriter)),
-        mlir::arith::ExtUIOp::create(rewriter, loc, keys_type, lo));
+    Value keys;
+    if (keys32) {
+      keys = mlir::arith::OrIOp::create(
+          rewriter, loc,
+          mlir::arith::AndIOp::create(
+              rewriter, loc, hi, Const(bits_type, 0xFFFF0000, loc, rewriter)),
+          lo);
+    } else {
+      keys = mlir::arith::OrIOp::create(
+          rewriter, loc,
+          mlir::arith::ShLIOp::create(
+              rewriter, loc,
+              mlir::arith::ExtUIOp::create(rewriter, loc, keys_type, hi),
+              Const(keys_type, 32, loc, rewriter)),
+          mlir::arith::ExtUIOp::create(rewriter, loc, keys_type, lo));
+    }
 
     Value top =
         UseBitonicSelection(keys_type, top_type)
@@ -531,14 +548,21 @@ class LowerTopK : public mlir::OpRewritePattern<::xla::xtile::TopKOp> {
 
     // Unpack.
     mlir::RankedTensorType top_i32_type = top_type.clone(i32_type);
-    Value top_lo =
-        mlir::arith::TruncIOp::create(rewriter, loc, top_i32_type, top);
-    Value top_hi = mlir::arith::TruncIOp::create(
-        rewriter, loc, top_i32_type,
-        mlir::arith::ShRUIOp::create(rewriter, loc, top,
-                                     Const(top_type, 32, loc, rewriter)));
+    Value top_lo, top_hi;
+    if (keys32) {
+      top_lo = mlir::arith::AndIOp::create(
+          rewriter, loc, top, Const(top_i32_type, 0xFFFF, loc, rewriter));
+      top_hi = mlir::arith::AndIOp::create(
+          rewriter, loc, top, Const(top_i32_type, 0xFFFF0000, loc, rewriter));
+    } else {
+      top_lo = mlir::arith::TruncIOp::create(rewriter, loc, top_i32_type, top);
+      top_hi = mlir::arith::TruncIOp::create(
+          rewriter, loc, top_i32_type,
+          mlir::arith::ShRUIOp::create(rewriter, loc, top,
+                                       Const(top_type, 32, loc, rewriter)));
+    }
     Value indices = mlir::arith::SubIOp::create(
-        rewriter, loc, Const(top_i32_type, 0xFFFFFFFF, loc, rewriter), top_lo);
+        rewriter, loc, Const(top_i32_type, lo_mask, loc, rewriter), top_lo);
     // bits = hi ^ (((hi >>u 31) - 1) | 0x80000000)
     Value top_bits = mlir::arith::XOrIOp::create(
         rewriter, loc, top_hi,
