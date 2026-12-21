@@ -69,42 +69,6 @@ subdirectories respectively.
 > and mapped onto the network fabric, not the compute modules being benchmarked
 > here.
 
-Every training module in the tree now has a checked-in dumper, under
-[`dumpers/`](dumpers/):
-
-| script | models |
-| --- | --- |
-| `af3_train_dump.py`, `colabfold_train_dump.py` | `science/` |
-| `hf_llm_train_dump.py` | `gpt_j_6b`, `flan_t5_large` |
-| `maxtext_train_dump.sh` | the six MaxText LLMs + three FP8 variants (training) |
-| `maxtext_decode_dump.sh` | the MaxText LLMs' prefill + generate (inference) |
-| `bv_train_dump.py` | the eight big_vision models |
-| `sd_train_dump.py` | `stable_diffusion_1_5`, `sdxl` |
-| `ssm_train_dump.py` | `lgssm_sgd` |
-| `ssm_infer_dump.py` | the four `*_parallel` state-estimation algorithms |
-| `bespoke_train_dump.py` | `imagenette`, `dit`, `efficientnet`, `detr` |
-
-Each was calibrated against that model's committed module by comparing entry
-signature and opcode histogram; the header of each script records the shapes it
-recovered and any non-obvious setting that calibration forced (momentum SGD for
-`resnet50`, bf16 compute for `stable_diffusion_1_5`, a locked image tower for
-`lit`, `sparse_matmul=false` for the MoE LLMs, and so on). They double as worked
-examples:
-
-```bash
-python3 dumpers/af3_train_dump.py       8 /tmp/af3_8        # alphafold3
-python3 dumpers/colabfold_train_dump.py 8 /tmp/colabfold_8  # colabfold
-python3 dumpers/hf_llm_train_dump.py gpt_j_6b 1 /tmp/gptj   # HF Flax LLMs
-dumpers/maxtext_train_dump.sh <maxtext> <python> llama3.1-8b 1 /tmp/llama_1gpu
-```
-
-The Python ones take a device count and an output directory, lower the training
-step under an `fsdp` mesh of that many devices, and report the resulting
-module's partition count and any non-Shardy custom calls. Copy the
-`*.before_optimizations.txt` out of the dump directory — XLA writes thousands
-of other files beside it. Each script's docstring/header records the exact
-package versions it needs; all of them pin `jax` 0.10.2 to match the corpus.
-
 ## Directory layout
 
 Models are grouped into category folders; each model has a `training/` directory
@@ -202,8 +166,7 @@ A workaround is to, instead of JAX custom calls, use XLA native ops. Do note tha
 
 > **These slowdowns predate the current modules.** They were measured against
 > the original native-op substitution, which expanded LU by hand. All three
-> models were later re-dumped at 1/2/4/8 GPUs by `dumpers/ssm_train_dump.py`
-> and `dumpers/ssm_infer_dump.py`, which substitute Cholesky for
+> models were later re-dumped at 1/2/4/8 GPUs, substituting Cholesky for
 > `jnp.linalg.slogdet` / `jnp.linalg.solve` instead. That is still native ops
 > and still custom-call free, but it is a much cheaper substitution: the
 > current `lgssm_filter_parallel` module is 4751 ops against the original's
@@ -322,12 +285,29 @@ fell 11 GiB while the activation request rose from 11.87 to 45.31 GiB. Likewise
 GiB one. Measure each combination; do not extrapolate.
 
 `alphafold3` and `colabfold` training is the one part of the corpus not dumped
-from a published training pipeline — neither model has one. Their training step
-is `jax.grad` over the same public `apply_fn` the inference modules come from,
+from a published training pipeline — AlphaFold 3 is released inference-only and
+AlphaFold 2, which ColabFold wraps, has none either. Their training step is
+`jax.grad` over the same public `apply_fn` the inference modules come from,
 plus an optax Adam update, so the backward pass and the optimizer update are
-real and only the loss is a surrogate. The dumpers are checked in under
-[`dumpers/`](dumpers/) (the scripts behind every other model's modules were
-not). Both were lowered with `jax` 0.10.2 — the corpus version, and the version
+real and only the loss is a surrogate — it sums the floating-point leaves of
+the network output rather than computing a real objective. Both are therefore
+Haiku + optax by construction; neither is an OpenFold or Equinox model.
+
+`alphafold3` differentiates what AF3 training trains, not `Model.__call__`: the
+Evoformer trunk, the diffusion head run **once** at a single noise level, and
+the distogram and confidence heads. `Model.__call__` runs
+`diffusion_head.sample()`, a multi-step sampler, and differentiating through it
+would blow up the graph for nothing. Feature shapes are lifted from the
+checked-in inference modules so each training step describes the same network:
+`alphafold3` 150 tokens, 24 dense atoms, MSA depth 16384, 4 templates (from
+`inference/8gpu/module_0052`); `colabfold` 50 residues, MSA depth 1, no
+templates (from `inference/1gpu/module_0200`). Device counts are host devices,
+not GPUs: each parameter's first N-divisible axis is sharded over an `fsdp`
+mesh axis, matching the sharding style of the multi-GPU inference modules.
+
+`alphafold3` was dumped against `dm-haiku==0.0.17` with `alphafold3` v3.0.5,
+`colabfold` against `alphafold-colabfold==2.3.29` with `colabfold_kernels`.
+Both were lowered with `jax` 0.10.2 — the corpus version, and the version
 AlphaFold3 v3.0.5 itself pins — on the **CPU** backend with
 `--xla_force_host_platform_device_count=N`, because the released ROCm plugin
 needs a ROCm 7 userspace that the dumping host did not have. Pre-optimization
@@ -392,8 +372,8 @@ Known gaps and caveats:
   modules use a surrogate loss (see above).
 - `imagenette`, `dit`, `efficientnet` and `detr` have no canonical JAX/Flax
   reference in the source stack. Their original implementations were never
-  checked in, so `dumpers/bespoke_train_dump.py` reconstructs each from its
-  committed module's parameter shapes: ResNet-18, DiT-B/2, EfficientNet-B0, and
+  checked in, so each was reconstructed from its committed module's parameter
+  shapes: ResNet-18, DiT-B/2, EfficientNet-B0, and
   a 5-conv backbone + 6+6 transformer with 100 queries. All four match the
   committed module on parameter count; `imagenette` and `dit` also match its
   opcode histogram exactly, `efficientnet` to 0.2% and `detr` to 0.5%.
@@ -407,7 +387,7 @@ Known gaps and caveats:
   paths emit `lapack_spotrf_ffi` / `hipsolver_potrf_ffi` custom calls, which
   neither convert to StableHLO nor replay.
 - `flan_t5_large`, `lgssm_sgd` and the two `lgssm_*_parallel` algorithms have
-  their 1-GPU module regenerated from the same dumper as their 2/4/8 siblings,
+  their 1-GPU module regenerated the same way as their 2/4/8 siblings,
   so all four device counts of each are directly comparable. For the two
   `lgssm_*_parallel` ones this replaced a markedly heavier module -- see the
   note under the native-op table above.
@@ -830,13 +810,18 @@ All three take the device count as their first argument — `1`, `2`, `4` or
 ./run_perf.sh 8 …/hlo_runner_main results-8gpu
 ```
 
-The nightly runs all four counts, once each, through `run_perf_under.sh` — a
-`bazel run --run_under` shim that reorders Bazel's arguments and reads
-`HLO_EVAL_GPUS` / `HLO_EVAL_OUT` / `HLO_EVAL_REPEATS` from the environment. It
-measures on BuildBarn's `linux_x64_multigpu_8` pool, including the 1-GPU
-leaves: a benchmark only compares with the runs before it when the same kind
-of worker measured it, and the 8-GPU leaves need eight devices on one worker
-regardless.
+The nightly runs all four counts in one `rbe_hlo_eval.sh` pass and turns the
+per-leaf CSVs into its TSV with `hlo_eval_tsv.sh`. It measures on BuildBarn's
+`linux_x64_multigpu_8` pool, including the 1-GPU leaves: a benchmark only
+compares with the runs before it when the same kind of worker measured it, and
+the 8-GPU leaves need eight devices on one worker regardless.
+
+**It cannot use `bazel run --run_under`** (what `run_perf_under.sh` is for).
+`bazel run` executes the binary on the machine invoking it, whatever the
+strategy flags say, and the CI runner has one GPU — so every 2/4/8-GPU leaf
+fails there with only one device visible. Only the `sh_test` targets
+`rbe_hlo_eval.sh` generates carry the pool routing, in their `exec_properties`.
+`run_perf_under.sh` remains for local runs on a machine with the GPUs.
 
 All of them delegate to `run_hlo_eval.sh`, which reads the partition count out
 of each module and supplies `--num_partitions=N --use_spmd_partitioning
@@ -935,9 +920,12 @@ Measured on the Buildbarn single-GPU pool (MI350, DPX partitions; 4 runs of the
   prints it and warns when compared runs differ, and `REQUIRE_PARTITION=DPX`
   makes a worker in another mode fail before running.
 
-If a build fails with `lost inputs with digests`, Buildbarn evicted cached
-outputs Bazel still referenced; rerun, or try one build with
-`-- --noremote_accept_cached`.
+`rbe_hlo_eval.sh` passes `--rewind_lost_inputs`. Buildbarn has been serving
+action results whose blobs it later evicted, which fails a build with `lost
+inputs with digests`; the flag re-runs whatever produced the missing output
+instead of giving up, so the cache stays usable and only the lost actions are
+redone. Refusing cached results outright (`--noremote_accept_cached`) also works
+but forfeits every cache hit, which is a full rebuild per run.
 
 Claude Code: the `run-hlo-perf-rbe` skill in `.claude/skills/` covers running and
 interpreting this; it loads automatically when Claude runs in this repository.

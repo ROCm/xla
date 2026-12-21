@@ -93,16 +93,14 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      # Resolved here, not inline under `strategy.matrix`: publish-perf-metrics
-      # needs the whole matrix for run.json, and a matrix job sees only its own
-      # entry. The set differs from rocm_xla_ci_nightly.yml's by intent.
+      # Not inline under `strategy.matrix`: publish-perf-metrics needs the
+      # whole matrix for run.json, and a matrix job sees only its own entry.
       - name: Build the benchmark matrix
         id: matrix
         shell: bash
         env:
-          # Nothing is pinned: each line resolves to whatever is newest on it.
-          # Rows are named after the line, not the build, so a line's history
-          # stays one series across bumps. Quote versions or YAML reads numbers.
+          # Nothing is pinned; rows are named after the line, not the build,
+          # so history stays one series. Quote versions or YAML reads numbers.
           MATRIX: |
             - name: therock_lts_release_{line}
               version: "7.14"
@@ -130,9 +128,8 @@ jobs:
     # that for extra modes, a CAS-eviction rebuild, and GitHub's 6h default.
     timeout-minutes: 960
     env:
-      # Both pools are BuildBarn's eight-GPU one, unlike the CI pipelines: a
-      # benchmark only compares with earlier runs when the same kind of worker
-      # measured it, and the 8-GPU leaves need eight devices on one worker.
+      # Both pools are BuildBarn's eight-GPU one: a benchmark only compares
+      # with earlier runs when the same kind of worker measured it.
       COMMON_ARGS: >-
         --config=rocm_rbe_dev
         --strategy=TestRunner=remote
@@ -179,43 +176,29 @@ jobs:
           path: perf-tools-src
           persist-credentials: false
 
-      - name: Generate required environment to run under hermetic rocm [${{ matrix.mode.name }}]
-        working-directory: xla-src
-        run: |
-          bazel_sandbox_dir="$(bazel --bazelrc=build_tools/rocm/rocm_xla.bazelrc info ${COMMON_ARGS} ${ROCM_DISTRO_ARGS} output_base)"
-          ROCM_DIST="${bazel_sandbox_dir}/external/+rocm_configure_ext+local_config_rocm/rocm/rocm_dist"
-          LD_LIBRARY_PATH="${ROCM_DIST}/lib:${ROCM_DIST}/lib/rocm_sysdeps/lib:${LD_LIBRARY_PATH}"
-          echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          echo "ROCM_DIST=${ROCM_DIST}" >> "$GITHUB_ENV"
-
       - name: Build and run multihost_hlo_runner [${{ matrix.mode.name }}]
         working-directory: xla-src
         env:
           HLO_EVAL_REPEATS: 20
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
-          # --run_under hands the script the binary bazel just built, so these
-          # flags must match the build step or this rebuilds instead of caching.
+          # Tests, not `bazel run`: that runs the binary on this one-GPU
+          # runner. Only the sh_tests carry pool routing in exec_properties.
+          TOOLS="${GITHUB_WORKSPACE}/perf-tools-src/perf_tools/hlo_eval_tools"
           fail=0
-          for n in 1 2 4 8; do
-            echo "::group::hlo_eval ${n}gpu [$MODE]"
-            # Absolute, because `bazel run` starts the command in the runfiles
-            # tree. Read by the --run_under shim along with HLO_EVAL_GPUS.
-            HLO_EVAL_GPUS="$n" \
-            HLO_EVAL_OUT="$RUNNER_TEMP/raw/hlo_eval_${n}gpu" \
-            bazel --bazelrc=build_tools/rocm/rocm_xla.bazelrc run -c opt \
-              ${COMMON_ARGS} \
-              ${ROCM_DISTRO_ARGS} \
-              --repo_env=LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
-              --run_under="${GITHUB_WORKSPACE}/perf-tools-src/perf_tools/hlo_eval_tools/run_perf_under.sh" \
-              //xla/tools/multihost_hlo_runner:hlo_runner_main || fail=1
-            echo "::endgroup::"
-          done
+          echo "::group::hlo_eval 1/2/4/8gpu [$MODE]"
+          MAX_GPUS=8 REPEATS="$HLO_EVAL_REPEATS" RBE=rocm_rbe_dev \
+          RESULTS_DIR="$RUNNER_TEMP/raw/hlo_eval" \
+          "$TOOLS/rbe_hlo_eval.sh" --xla . all \
+            inference/1gpu training/1gpu inference/2gpu training/2gpu \
+            inference/4gpu training/4gpu inference/8gpu training/8gpu \
+            -- ${COMMON_ARGS} ${ROCM_DISTRO_ARGS} || fail=1
+          echo "::endgroup::"
 
-          # Concatenate the per-count TSVs, keeping a single header row.
+          # Built from the per-leaf CSVs, whose names carry model and leaf.
           # Done even on failure so a partial pass still publishes what ran.
-          awk 'FNR == 1 && NR != 1 { next } { print }' \
-            "$RUNNER_TEMP"/raw/hlo_eval_*gpu.tsv > "$RUNNER_TEMP/raw/hlo_eval.tsv" || true
+          "$TOOLS/hlo_eval_tsv.sh" "$RUNNER_TEMP/raw/hlo_eval" \
+            > "$RUNNER_TEMP/raw/hlo_eval.tsv" || true
           wc -l "$RUNNER_TEMP/raw/hlo_eval.tsv" || true
 
           # A device count that fails should not hide the ones that worked, but
@@ -223,9 +206,8 @@ jobs:
           exit "$fail"
 
       - name: Build and run rocm_latency_check_tool [${{ matrix.mode.name }}]
-        # Measured on *every* stack: the tool times ROCm dispatch and copy
-        # overhead, which differs per stack. Bazel-run so the sh_tests'
-        # exec_properties land them on the same pools as the HLO eval.
+        # Every stack: the tool times ROCm overhead, which differs per stack.
+        # Bazel-run so exec_properties pick the same pools as the HLO eval.
         working-directory: xla-src
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
@@ -235,15 +217,13 @@ jobs:
           "${GITHUB_WORKSPACE}/perf-tools-src/perf_tools/rocm_latency_check_tool/stage_bazel_pkg.sh" \
             --xla . --pkg "$PKG"
 
-          # LATENCY_FLAGS wins over each target's own args. trends.py keys
-          # latency rows by (mode, num_gpus) alone, so the targets' ad-hoc
-          # --d2d-peer default would read as a regression, not a config change.
+          # LATENCY_FLAGS wins over each target's own args: trends.py keys by
+          # (mode, num_gpus), so --d2d-peer would read as a regression.
           fail=0
           for n in 1 2 4 8; do
             echo "::group::latency_check ${n}gpu [$MODE]"
-            # --nocache_test_results: a cached PASS would republish an old
-            # measurement. --remote_download_regex keeps the CSV coming back
-            # from the worker under a future --remote_download_minimal.
+            # A cached PASS would republish an old measurement; the regex
+            # keeps the CSV coming back under --remote_download_minimal.
             bazel --bazelrc=build_tools/rocm/rocm_xla.bazelrc test -c opt \
               ${COMMON_ARGS} \
               ${ROCM_DISTRO_ARGS} \

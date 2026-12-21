@@ -32,6 +32,17 @@ echo "device: gpus=$(echo "$gpus" | grep -c .) compute_partition=$(part current_
 
 export TMPDIR=${TEST_TMPDIR:-/tmp}
 
+# The worker has no ROCm install: libamdhip64.so and the rest ride in as test
+# inputs (:rocm_runtime_libs). The binary's rpath is relative to its runfiles,
+# so point the loader at whatever directory they actually landed in.
+rocm_lib=$(find .. -maxdepth 4 -name 'libamdhip64.so*' -printf '%h\n' 2>/dev/null | head -1)
+if [ -n "$rocm_lib" ]; then
+  export LD_LIBRARY_PATH="$rocm_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  echo "rocm libs: $rocm_lib"
+else
+  echo "rbe_test.sh: warning: no libamdhip64.so in the runfiles" >&2
+fi
+
 if [ "$MODE" = validate ]; then
   [ "$#" -ge 1 ] || { echo "rbe_test.sh: validate needs the validate.sh path" >&2; exit 2; }
   echo "run: validate.sh $BIN"

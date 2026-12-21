@@ -55,36 +55,6 @@ TAR="${OUT%/}.tar"
 tar -cf "$TAR" "$OUT"
 echo "packed $OUT -> $TAR" >&2
 
-# Emit a TSV summary: model  leaf  module  duration_ms
-# Each CSV is named <model>_<leaf>.csv (leaf = inference_<N>gpu |
-# training_<N>gpu, or a bare training_ for a model still held flat) and holds
-# one header row of module names plus one data row of durations, e.g.:
-#   Datetime,module_0087.jit__prefill_jit....txt,module_2266.jit__generate_jit....txt
-#   2026-07-31 16:28:51, 24.52ms, 25.89ms
-{
-  printf 'model\tleaf\tmodule\tduration_ms\n'
-  for csv in "$OUT"/*.csv; do
-    [ -e "$csv" ] || continue
-    base=$(basename "$csv" .csv)
-    case "$base" in
-      *_inference_[0-9]*gpu) leaf=inference_${base##*_inference_}
-                             model=${base%_inference_*} ;;
-      *_training_[0-9]*gpu)  leaf=training_${base##*_training_}
-                             model=${base%_training_*} ;;
-      *_training)            leaf=training; model=${base%_training} ;;
-      *)                     leaf=unknown;  model=$base ;;
-    esac
-
-    IFS=',' read -r -a headers < <(head -1 "$csv")
-    IFS=',' read -r -a values  < <(tail -n 1 "$csv")
-    for i in "${!headers[@]}"; do
-      [ "$i" -eq 0 ] && continue   # skip Datetime column
-      module=$(echo "${headers[$i]}" | xargs | grep -oE '^module_[0-9]+')
-      duration=$(echo "${values[$i]:-}" | xargs | sed 's/ms$//')
-      [ -n "$duration" ] || continue
-      printf '%s\t%s\t%s\t%s\n' "$model" "$leaf" "$module" "$duration"
-    done
-  done
-} | tee "${OUT%/}.tsv"
+"$HERE/hlo_eval_tsv.sh" "$OUT" | tee "${OUT%/}.tsv"
 
 exit 0

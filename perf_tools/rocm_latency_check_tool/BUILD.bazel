@@ -22,6 +22,14 @@ TAGS = [
 
 MULTI_GPU_TAGS = TAGS + ["multi_gpu"]
 
+# libamdhip64.so and friends, as test inputs. The binary rpaths them through
+# the runfiles, but only if they are actually shipped to the worker, which has
+# no ROCm of its own; rbe_test.sh also points LD_LIBRARY_PATH here.
+filegroup(
+    name = "rocm_runtime_libs",
+    srcs = ["@local_config_rocm//rocm:hip"],
+)
+
 # rocm_library compiles with "-x rocm", so the HIP kernel and wall_clock64()
 # build with the hermetic hipcc toolchain for --repo_env=TF_ROCM_AMDGPU_TARGETS.
 rocm_library(
@@ -36,7 +44,13 @@ rocm_library(
 
 cc_binary(
     name = "rocm_latency_check_tool",
-    linkopts = ["-pthread"],
+    # libstdc++/libgcc go in the binary so a worker needs nothing on
+    # LD_LIBRARY_PATH; HIP itself is shared-only and comes from the rpath below.
+    linkopts = [
+        "-pthread",
+        "-static-libstdc++",
+        "-static-libgcc",
+    ],
     tags = [
         "gpu",
         "rocm-only",
@@ -61,7 +75,10 @@ sh_test(
         "--duration-sec",
         "30",
     ],
-    data = [":rocm_latency_check_tool"],
+    data = [
+        ":rocm_latency_check_tool",
+        ":rocm_runtime_libs",
+    ],
     exec_properties = tf_exec_properties({"tags": TAGS}),
     tags = TAGS,
 )
@@ -84,7 +101,10 @@ sh_test(
         "--duration-sec",
         "30",
     ],
-    data = [":rocm_latency_check_tool"],
+    data = [
+        ":rocm_latency_check_tool",
+        ":rocm_runtime_libs",
+    ],
     exec_properties = tf_exec_properties({"tags": MULTI_GPU_TAGS}),
     tags = MULTI_GPU_TAGS,
 )
@@ -102,7 +122,10 @@ sh_test(
         "--duration-sec",
         "30",
     ],
-    data = [":rocm_latency_check_tool"],
+    data = [
+        ":rocm_latency_check_tool",
+        ":rocm_runtime_libs",
+    ],
     exec_properties = tf_exec_properties({"tags": MULTI_GPU_TAGS}),
     tags = MULTI_GPU_TAGS,
 )
@@ -120,7 +143,10 @@ sh_test(
         "--duration-sec",
         "30",
     ],
-    data = [":rocm_latency_check_tool"],
+    data = [
+        ":rocm_latency_check_tool",
+        ":rocm_runtime_libs",
+    ],
     exec_properties = tf_exec_properties({"tags": MULTI_GPU_TAGS}),
     tags = MULTI_GPU_TAGS,
 )
@@ -138,6 +164,7 @@ sh_test(
     data = [
         "validate.sh",
         ":rocm_latency_check_tool",
+        ":rocm_runtime_libs",
     ],
     exec_properties = tf_exec_properties({"tags": TAGS}),
     tags = TAGS,

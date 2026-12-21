@@ -173,26 +173,44 @@ printf 'rbe_hlo_eval.sh: %s leaves (%s skipped: no modules or > MAX_GPUS=%s GPUs
   "${#TARGETS[@]}" "$skipped" "$MAX_GPUS" "$REPEATS" "$STAT" "$XLA_DIR" "$XLA_SHA" "$DISTRO_URL" "${XLA_OUTPUT_BASE:-checkout default}" >&2
 
 cd "$XLA_DIR"
-# Action envs CI adds and this script would not: the cache busters from the
-# /etc/bazel.bazelrc of CI's jax-build-ubu24.rocmless@sha256:68854ed30b80 image
-# and the checkout's run_xla_ci_build.sh XLA_FLAGS. They are in every action
-# key, so runs without them miss CI's remote cache.
+# Action envs CI adds and this script would not: the cache busters, normally
+# the ones from the /etc/bazel.bazelrc of CI's
+# jax-build-ubu24.rocmless@sha256:68854ed30b80 image, and the checkout's
+# run_xla_ci_build.sh XLA_FLAGS. They are in every action key, so runs without
+# them miss CI's remote cache.
 CI_ACTION_ENV=(--action_env=DOCKER_CACHEBUSTER=1785421083634790774
                --host_action_env=DOCKER_HOST_CACHEBUSTER=1785421083906975395)
 CI_XLA_FLAGS=$(sed -n 's/.*--action_env=XLA_FLAGS="\([^"]*\)".*/\1/p' \
   build_tools/rocm/run_xla_ci_build.sh | head -1)
 [ -z "$CI_XLA_FLAGS" ] || CI_ACTION_ENV+=(--action_env=XLA_FLAGS="$CI_XLA_FLAGS")
+# Flags both invocations below must agree on, or the test pass rebuilds instead
+# of reusing what the build pass just made.
+# No ci_* config: those exist to tag-filter a target pattern, and the targets
+# here are listed explicitly. ci_single_gpu only added rocm_base, which
+# rocm_ci_hermetic already pulls in via rocm_clang_hermetic.
+#
+# Buildbarn serves action results whose blobs it then evicts, failing a later
+# link with "lost inputs with digests". --rewind_lost_inputs re-runs whatever
+# produced the missing output instead of failing the build, which keeps the
+# cache usable; refusing cached results outright costs a rebuild every run.
+BAZEL_CONFIG=(--config=rocm_ci_hermetic --config="${RBE:-rocm_rbe_dev}"
+              --keep_going --color=yes
+              --rewind_lost_inputs
+              --sandbox_add_mount_pair=/dev/null:/etc/ld.so.cache
+              --remote_download_minimal
+              --remote_download_regex='.*/testlogs/_hlo_eval_rbe/.*')
 run_bazel() {
   # The same startup options as run_test.sh, so both use one server.
-  # No ci_* config: those exist to tag-filter a target pattern, and the targets
-  # here are listed explicitly. ci_single_gpu only added rocm_base, which
-  # rocm_ci_hermetic already pulls in via rocm_clang_hermetic.
   #
+  # Build first, at full width, then test at --jobs=1. A leaf is a benchmark:
+  # two running at once share a worker's host memory, PCIe and power budget,
+  # and neither measures cleanly. Serialising a single `bazel test` would
+  # serialise its build too, hence the split.
+  bazel "${STARTUP[@]}" --bazelrc="$PWD/build_tools/rocm/rocm_xla_ci.bazelrc" build \
+    "${BAZEL_CONFIG[@]}" \
+    "${ROCM_ENV[@]}" "${CI_ACTION_ENV[@]}" "$@" "${TARGETS_TO_RUN[@]}" 9>&- || return $?
   bazel "${STARTUP[@]}" --bazelrc="$PWD/build_tools/rocm/rocm_xla_ci.bazelrc" test \
-    --config=rocm_ci_hermetic --config="${RBE:-rocm_rbe_dev}" \
-    --keep_going --test_output=errors --color=yes \
-    --sandbox_add_mount_pair=/dev/null:/etc/ld.so.cache \
-    --remote_download_minimal --remote_download_regex='.*/testlogs/_hlo_eval_rbe/.*' \
+    "${BAZEL_CONFIG[@]}" --jobs=1 --test_output=errors \
     --nozip_undeclared_test_outputs --nocache_test_results --test_sharding_strategy=disabled \
     "${TEST_ENV[@]}" \
     "${ROCM_ENV[@]}" "${CI_ACTION_ENV[@]}" "$@" "${TARGETS_TO_RUN[@]}" 9>&-
