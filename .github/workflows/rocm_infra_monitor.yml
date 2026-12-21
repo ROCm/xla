@@ -81,6 +81,7 @@ on:
       - "build_tools/rocm/validate_proposed_fix.sh"
       - "build_tools/rocm/capture_fix_patch.sh"
       - "build_tools/rocm/check_rbe_node_health.sh"
+      - "build_tools/rocm/detect_node_health_duplicates.sh"
       - "build_tools/rocm/report_node_health_findings.sh"
       - "build_tools/rocm/get_infra_issue_team.sh"
       - "build_tools/rocm/ensure_issue_label.sh"
@@ -280,13 +281,22 @@ jobs:
           build_tools/rocm/check_rbe_node_health.sh "${{ steps.window.outputs.cutoff }}" \
             | tee node_health_findings.jsonl
 
+      - name: Detect duplicate node-health issues
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_tools/rocm/detect_node_health_duplicates.sh \
+            node_health_findings.jsonl \
+            | tee node_health_findings_resolved.jsonl
+
       - name: Report findings
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           build_tools/rocm/report_node_health_findings.sh \
-            node_health_findings.jsonl \
+            node_health_findings_resolved.jsonl \
             "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: Clean up kubeconfig

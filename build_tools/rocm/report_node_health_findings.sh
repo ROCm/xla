@@ -15,19 +15,16 @@
 # ==============================================================================
 #
 # Turns check_rbe_node_health.sh's JSON Lines findings into GitHub issues,
-# fully deterministic - no LLM involved.
+# fully deterministic - no LLM involved. Purely mechanical: every dedup
+# decision (whether this finding is the same stuck condition still ongoing,
+# a different problem on an already-ticketed node, or genuinely new) was
+# already made by detect_node_health_duplicates.sh, which this script
+# expects to have been run first - each input line already carries
+# match_type/target_issue_number/target_issue_url, so this script never
+# itself searches for an existing issue; it only acts on where it's told
+# to report.
 #
-# A persistent finding (stuck_action, stuck_d_state, wedged_executor,
-# stuck_terminating) is keyed by "<node>:<kind>": the same stuck condition is
-# expected to still be there on the next hourly run, so instead of a fresh
-# issue every run, a still-open issue carrying that marker gets a follow-up
-# comment. A dmesg_log finding is, by construction, about lines no previous
-# run could have seen (check_rbe_node_health.sh only reads the ring buffer
-# since the last successful monitor run), so it always gets its own new
-# issue - keyed by "<node>:dmesg:<sha1 of the snippet>" purely for
-# traceability, not for dedup.
-#
-# Usage: report_node_health_findings.sh <findings_jsonl_file> <workflow_run_url>
+# Usage: report_node_health_findings.sh <resolved_findings_jsonl_file> <workflow_run_url>
 #
 # Exit codes:
 #   0: Success (including "no findings to report")
@@ -36,7 +33,7 @@
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
-    echo "Usage: $0 <findings_jsonl_file> <workflow_run_url>" >&2
+    echo "Usage: $0 <resolved_findings_jsonl_file> <workflow_run_url>" >&2
     exit 1
 fi
 
@@ -77,21 +74,57 @@ while IFS= read -r FINDING; do
     STUCK_SINCE=$(jq -r '.stuck_since // empty' <<< "$FINDING")
     DETAIL=$(jq -r '.detail' <<< "$FINDING")
     LOG_SNIPPET=$(jq -r '.log_snippet // empty' <<< "$FINDING")
+    MATCH_TYPE=$(jq -r '.match_type // "none"' <<< "$FINDING")
+    TARGET_ISSUE_URL=$(jq -r '.target_issue_url // empty' <<< "$FINDING")
 
     KIND_TITLE=$(kind_title "$KIND")
-    echo "Processing finding: ${KIND} on ${NODE} (${POD})" >&2
+    echo "Processing finding: ${KIND} on ${NODE} (${POD}) - match_type=${MATCH_TYPE}" >&2
 
-    if [ "$KIND" = "dmesg_log" ]; then
-        MARKER_SUFFIX="dmesg:$(printf '%s' "$LOG_SNIPPET" | sha1sum | cut -c1-12)"
-    else
-        MARKER_SUFFIX="$KIND"
+    if [ "$MATCH_TYPE" = "exact_kind" ]; then
+        echo "  -> still ongoing, commenting on existing issue ${TARGET_ISSUE_URL}" >&2
+        {
+            echo "Still ongoing as of $(date -u +"%Y-%m-%d %H:%M:%S UTC")."
+            echo
+            echo "**Detail:** ${DETAIL}"
+            [ -n "$DOCKER_COMMAND" ] && echo "**Docker command:** \`${DOCKER_COMMAND}\`"
+            echo
+            echo "Monitoring run: ${WORKFLOW_URL}"
+        } > /tmp/rbe_node_health_comment.txt
+        gh issue comment "$TARGET_ISSUE_URL" --body-file /tmp/rbe_node_health_comment.txt
+        continue
     fi
-    MARKER="<!-- rbe-node-health:${NODE}:${MARKER_SUFFIX} -->"
 
+    if [ "$MATCH_TYPE" = "node" ]; then
+        echo "  -> node already has an open issue, commenting on ${TARGET_ISSUE_URL}" >&2
+        {
+            echo "Detected a new issue on this node (${NODE}): ${KIND_TITLE}."
+            echo
+            echo "**Detail:** ${DETAIL}"
+            [ -n "$DOCKER_COMMAND" ] && echo "**Docker command:** \`${DOCKER_COMMAND}\`"
+            [ -n "$STUCK_SINCE" ] && echo "**Stuck since:** ${STUCK_SINCE} UTC"
+            if [ -n "$LOG_SNIPPET" ]; then
+                echo
+                echo '```'
+                echo "$LOG_SNIPPET"
+                echo '```'
+            fi
+            echo
+            echo "Monitoring run: ${WORKFLOW_URL}"
+        } > /tmp/rbe_node_health_comment.txt
+        gh issue comment "$TARGET_ISSUE_URL" --body-file /tmp/rbe_node_health_comment.txt
+        continue
+    fi
+
+    # match_type == "none" (or missing/unrecognized - fail safe to creating
+    # a new issue rather than silently dropping a real finding): genuinely
+    # new, carries both markers so a later run can match it either way.
+    MARKER="<!-- rbe-node-health:${NODE}:$([ "$KIND" = "dmesg_log" ] && echo "dmesg:$(printf '%s' "$LOG_SNIPPET" | sha1sum | cut -c1-12)" || echo "$KIND") -->"
+    NODE_MARKER="<!-- rbe-node-health-node:${NODE} -->"
     TITLE="RBE Node Health: ${KIND_TITLE} on ${NODE}"
 
     {
         echo "$MARKER"
+        echo "$NODE_MARKER"
         echo "## RBE Node Health: ${KIND_TITLE}"
         echo
         echo "**Node:** ${NODE}"
@@ -112,26 +145,5 @@ while IFS= read -r FINDING; do
         echo "cc @ROCm/ai-fw-openxla"
     } > /tmp/rbe_node_health_body.txt
 
-    if [ "$KIND" = "dmesg_log" ]; then
-        # Always new - see header comment on why this kind is never deduped.
-        "${SCRIPT_DIR}/create_tracked_issue.sh" "$CI_REPO" "$LABEL" "$TITLE" /tmp/rbe_node_health_body.txt >/dev/null
-        continue
-    fi
-
-    EXISTING_ISSUE=$("${SCRIPT_DIR}/get_issue_by_marker.sh" "$CI_REPO" "$LABEL" "$MARKER")
-
-    if [ -n "$EXISTING_ISSUE" ]; then
-        echo "  -> still ongoing, commenting on existing issue #${EXISTING_ISSUE}" >&2
-        {
-            echo "Still ongoing as of $(date -u +"%Y-%m-%d %H:%M:%S UTC")."
-            echo
-            echo "**Detail:** ${DETAIL}"
-            [ -n "$DOCKER_COMMAND" ] && echo "**Docker command:** \`${DOCKER_COMMAND}\`"
-            echo
-            echo "Monitoring run: ${WORKFLOW_URL}"
-        } > /tmp/rbe_node_health_comment.txt
-        gh issue comment "$EXISTING_ISSUE" --repo "$CI_REPO" --body-file /tmp/rbe_node_health_comment.txt
-    else
-        "${SCRIPT_DIR}/create_tracked_issue.sh" "$CI_REPO" "$LABEL" "$TITLE" /tmp/rbe_node_health_body.txt >/dev/null
-    fi
+    "${SCRIPT_DIR}/create_tracked_issue.sh" "$CI_REPO" "$LABEL" "$TITLE" /tmp/rbe_node_health_body.txt >/dev/null
 done < "$FINDINGS_FILE"
