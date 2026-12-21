@@ -1,0 +1,13 @@
+# Does not fit four DPX devices, for the same reason as the mixtral_8x7b leaf.
+# Skipped by default; run it on SPX workers, or at >4 GPUs, with RUN_SKIPPED=1.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6,
+# stock 0.75 pool (107.99 GiB per device):
+#   2 GPUs -> resident  87.00 + 28.00 = 115.00
+#   4 GPUs -> resident 101.00 + 14.00 = 115.00   (identical total, 7.0 short)
+# The buffer halves with each doubling of devices; resident takes the saving
+# back, so more sharding does not help.
+#
+# fp8 quantization does not help either: it applies to the matmuls, not to the
+# MoE buffer that binds here. See training/2gpu for the full lever table.
+SKIP = sharding halves the buffer but resident absorbs the saving; 115.00 GiB per device at 2 and 4 GPUs alike

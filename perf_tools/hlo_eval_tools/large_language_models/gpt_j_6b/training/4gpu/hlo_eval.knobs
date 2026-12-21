@@ -1,0 +1,21 @@
+# Device memory is fine here -- four-way sharding puts resident at 62.95 GiB of
+# the stock 0.75 pool (107.99 GiB on a DPX worker), so unlike training/1gpu
+# (SKIPped) and training/2gpu (needs gpu_client_mem_fraction=0.95) this leaf
+# needs no pool change.
+#
+# What it does need is a bigger **pinned host** pool. It fails on the host side
+# during a device-to-host transfer:
+#   "Failed to allocate a 206438400-byte pinned host staging buffer ... The
+#    pinned host pool may be exhausted or fragmented (see
+#    XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB)"
+# The runner defaults that pool to 64 GB. The same setting fixed the identical
+# failure at 2 GPUs, where the default gave 3 passes in 7 attempts and 128 GB
+# gave 4 of 4 (189.9-192.2 ms, iqr 0.03-0.12%).
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 4 devices, DPX/NPS2),
+# XLA 033c5976d6: stock -> resident 62.95 GiB + a 197 MiB pinned host request.
+#
+# Note --jobs and FIRST= do not help this failure, at either device count:
+# neither changes the size of the pinned pool. See training/2gpu for the full
+# evidence.
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=128
