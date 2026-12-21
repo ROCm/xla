@@ -23,6 +23,7 @@ limitations under the License.
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -44,6 +45,7 @@ limitations under the License.
 #include "xla/hlo/transforms/simplifiers/hlo_dce.h"
 #include "xla/hlo/transforms/topk_rewriter.h"
 #include "xla/service/pattern_matcher.h"
+#include "xla/shape.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/cuda/cuda_compute_capability.h"
 #include "xla/stream_executor/device_description.h"
@@ -514,14 +516,65 @@ TEST_F(TritonTopkSplitterTest, PadsTheLastChunkWithTheLowestValue) {
 }
 
 TEST_F(TritonTopkSplitterTest, SplitsTheCandidatesAgainIfTheyDoNotFitOneTile) {
-  // 256 chunks of 16384 elements give 256 * 128 candidates per row.
+  // 1024 chunks of 4096 elements give 1024 * 8 candidates per row, which fit.
+  ASSERT_OK_AND_ASSIGN(auto rounds, ParseTopK("f32", "1,4194304", "1,8"));
+  EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), rounds.get()),
+              absl_testing::IsOkAndHolds(true));
+  EXPECT_EQ(TopKs(*rounds).size(), 2);
+  // For k = 128, every row longer than 4096 is split into chunks of 1024:
+  // 4096 chunks, then 4096 * 128 candidates in 512 chunks, 512 * 128 in 64,
+  // 64 * 128 in 8, and a merge of 8 * 128.
   ASSERT_OK_AND_ASSIGN(auto module, ParseTopK("f32", "1,4194304", "1,128"));
   EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
               absl_testing::IsOkAndHolds(true));
-  std::vector<const HloInstruction*> topks = TopKs(*module);
-  EXPECT_EQ(topks.size(), 3);
-  for (const HloInstruction* topk : topks) {
+  std::vector<Shape> inputs;
+  for (const HloInstruction* topk : TopKs(*module)) {
     EXPECT_TRUE(IsTritonTopKCandidate(*topk, gpu_version_));
+    inputs.push_back(topk->operand(0)->shape());
+  }
+  EXPECT_THAT(inputs, ::testing::UnorderedElementsAre(
+                          ShapeUtil::MakeShape(F32, {1, 4096, 1024}),
+                          ShapeUtil::MakeShape(F32, {1, 512, 1024}),
+                          ShapeUtil::MakeShape(F32, {1, 64, 1024}),
+                          ShapeUtil::MakeShape(F32, {1, 8, 1024}),
+                          ShapeUtil::MakeShape(F32, {1, 1024})));
+}
+
+TEST_F(TritonTopkSplitterTest, SplitsBitonicRowsThatFitOneTile) {
+  // k = 16, 64 and 128 use the bitonic selection: chunks of 512 and 1024. Only
+  // the 64 * 64 candidates of a row are more than 2048 and split again.
+  for (const auto& [dims, k_dims, expected_inputs] :
+       std::vector<std::tuple<const char*, const char*,
+                              std::vector<std::vector<int64_t>>>>{
+           {"64,16384", "64,128", {{64, 16, 1024}, {64, 2048}}},
+           {"8,65536", "8,64", {{8, 64, 1024}, {8, 4, 1024}, {8, 256}}},
+           {"2048,8192", "2048,16", {{2048, 16, 512}, {2048, 256}}}}) {
+    SCOPED_TRACE(dims);
+    ASSERT_OK_AND_ASSIGN(auto module, ParseTopK("f32", dims, k_dims));
+    EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+                absl_testing::IsOkAndHolds(true));
+    std::vector<Shape> inputs;
+    for (const HloInstruction* topk : TopKs(*module)) {
+      EXPECT_TRUE(IsTritonTopKCandidate(*topk, gpu_version_));
+      inputs.push_back(topk->operand(0)->shape());
+    }
+    std::vector<Shape> expected;
+    for (const std::vector<int64_t>& input_dims : expected_inputs) {
+      expected.push_back(ShapeUtil::MakeShape(F32, input_dims));
+    }
+    EXPECT_THAT(inputs, ::testing::UnorderedElementsAreArray(expected));
+  }
+}
+
+TEST_F(TritonTopkSplitterTest, KeepsRowsThatFitOneTileForTheRounds) {
+  // k = 8 selects in rounds; k = 32 on a row of 4096 is not split either.
+  for (const auto& [dims, k_dims] :
+       std::vector<std::pair<const char*, const char*>>{{"512,16384", "512,8"},
+                                                        {"8,4096", "8,32"}}) {
+    SCOPED_TRACE(dims);
+    ASSERT_OK_AND_ASSIGN(auto module, ParseTopK("f32", dims, k_dims));
+    EXPECT_THAT(RunHloPass(TopKSplitter(gpu_version_), module.get()),
+                absl_testing::IsOkAndHolds(false));
   }
 }
 

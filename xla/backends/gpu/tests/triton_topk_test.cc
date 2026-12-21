@@ -66,9 +66,10 @@ std::string CaseName(const ::testing::TestParamInfo<TopKCase>& info) {
       absl::StrJoin(info.param.dims, "x"), "K", info.param.k);
 }
 
-// Returns true if a Triton fusion of `module` has a TopK and an instruction
-// with `opcode`.
-bool HasTritonTopKFusionWith(const HloModule& module, HloOpcode opcode) {
+// Counts Triton fusions containing both a TopK and the requested opcode.
+int64_t CountTritonTopKFusions(const HloModule& module,
+                               HloOpcode opcode = HloOpcode::kTopK) {
+  int64_t count = 0;
   for (const HloComputation* computation : module.computations()) {
     for (const HloInstruction* instr : computation->instructions()) {
       if (instr->opcode() != HloOpcode::kFusion) {
@@ -84,15 +85,15 @@ bool HasTritonTopKFusionWith(const HloModule& module, HloOpcode opcode) {
           absl::c_any_of(fused, [&](const HloInstruction* fused_instr) {
             return fused_instr->opcode() == opcode;
           })) {
-        return true;
+        ++count;
       }
     }
   }
-  return false;
+  return count;
 }
 
 bool HasTritonTopKFusion(const HloModule& module) {
-  return HasTritonTopKFusionWith(module, HloOpcode::kTopK);
+  return CountTritonTopKFusions(module) > 0;
 }
 
 // Integers in [-8, 8] with many ties, plus (unless `finite`) quiet NaNs of
@@ -264,6 +265,50 @@ ENTRY main {
       LiteralUtil::CreateR1<int32_t>({4001, 100002, 7, 8010}), outputs[1]));
 }
 
+TEST_F(TritonTopKTestBase, Bf16BitonicSplitPreservesBitsAndOriginalColumns) {
+  constexpr absl::string_view kHlo = R"hlo(
+HloModule topk
+ENTRY main {
+  x = bf16[9999] parameter(0)
+  ROOT topk = (bf16[16], s32[16]) topk(x), k=16, largest=true
+})hlo";
+  ASSERT_OK_AND_ASSIGN(auto optimized,
+                       GetOptimizedModule(kHlo, ConfigWithTritonTopK(true)));
+  // Both the chunk selection and the final merge must run through Triton.
+  ASSERT_GE(CountTritonTopKFusions(*optimized), 2);
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(
+                                        kHlo, ConfigWithTritonTopK(true)));
+
+  // Twenty chunks of 500. The real lowest-order values tie with padding,
+  // so the remaining nine winners must be the first nine real columns.
+  std::vector<uint16_t> bits(9999, 0xffff);
+  bits[9998] = 0x7fc2;             // Positive NaN in the last real column.
+  bits[499] = bits[500] = 0x3f80;  // Equal values across the first boundary.
+  bits[9997] = 0x0000;  // +0 must precede -0 despite its larger index.
+  bits[42] = 0x8000;
+  bits[1000] = 0xff80;  // Negative infinity.
+  bits[9499] = 0xffc1;  // Negative NaN with a distinct payload.
+  ASSERT_OK_AND_ASSIGN(Literal input,
+                       LiteralUtil::CreateR1<uint16_t>(bits).BitcastConvert(
+                           ShapeUtil::MakeShape(BF16, {9999})));
+  ASSERT_OK_AND_ASSIGN(Literal result, Execute(std::move(module), {&input}));
+  std::vector<Literal> outputs = result.DecomposeTuple();
+  ASSERT_EQ(outputs.size(), 2);
+  const std::vector<int32_t> expected_indices = {
+      9998, 499, 500, 9997, 42, 1000, 9499, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+  EXPECT_TRUE(LiteralTestUtil::Equal(
+      LiteralUtil::CreateR1<int32_t>(expected_indices), outputs[1]));
+  std::vector<uint16_t> expected_bits;
+  for (int32_t index : expected_indices) {
+    expected_bits.push_back(bits[index]);
+  }
+  ASSERT_OK_AND_ASSIGN(
+      Literal actual_bits,
+      outputs[0].BitcastConvert(ShapeUtil::MakeShape(U16, {16})));
+  EXPECT_TRUE(LiteralTestUtil::Equal(
+      LiteralUtil::CreateR1<uint16_t>(expected_bits), actual_bits));
+}
+
 // Use the default path to identify the winning indices under total order.
 TEST_P(TritonTopKTest, MatchesDefaultIndicesAndPreservesValues) {
   const TopKCase& c = GetParam();
@@ -298,6 +343,8 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         // The row is padded to 1024 elements.
         TopKCase{F32, {64, 1000}, 8}, TopKCase{BF16, {64, 1000}, 8},
+        // k is padded to 32.
+        TopKCase{F32, {64, 1000}, 20},
         // Rank 1.
         TopKCase{F32, {1000}, 4},
         // The longest row and the largest k.
@@ -305,6 +352,8 @@ INSTANTIATE_TEST_SUITE_P(
         // Split rows; 100003 and 50000 need a padded last chunk.
         TopKCase{F32, {4, 100003}, 8}, TopKCase{BF16, {4, 50000}, 8},
         TopKCase{F32, {100000}, 16}, TopKCase{F32, {8, 32768}, 128},
+        // Split for the bitonic selection although the row fits one tile.
+        TopKCase{BF16, {4, 9999}, 16},
         // The candidates of the chunks are split again.
         TopKCase{F32, {1, 2100000}, 128}),
     CaseName);
@@ -355,7 +404,7 @@ ENTRY main {
 
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> triton_optimized,
                        GetOptimizedModule(hlo, ConfigWithTritonTopK(true)));
-  EXPECT_TRUE(HasTritonTopKFusionWith(*triton_optimized, c.fused_opcode))
+  EXPECT_GT(CountTritonTopKFusions(*triton_optimized, c.fused_opcode), 0)
       << triton_optimized->ToString();
 
   ASSERT_OK_AND_ASSIGN(

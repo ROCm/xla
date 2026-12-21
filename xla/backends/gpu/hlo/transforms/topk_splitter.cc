@@ -69,6 +69,35 @@ constexpr int64_t kMaxS32Extent = int64_t{1} << 31;
 // the chunks can give a smaller length, e.g. 100000 / 25 = 4000.
 constexpr int64_t kInitialTritonChunkBound = 4096;
 
+// From this `k` tile on, the lowering selects with a bitonic top-k; must match
+// UseBitonicSelection in xtile_lower_to_triton.cc. Its rows are split into
+// short chunks, also when they fit one tile: on MI350 a row tile of 512 or
+// 1024 keys is faster than one long tile, and more chunks give more programs.
+// The candidates of such a split are split again while there are more than
+// 2048 per row; for fewer, the extra kernel costs more than it gains.
+constexpr uint64_t kMinBitonicTopKTileK = 16;
+constexpr int64_t kMaxBitonicRowLength = 4096;
+constexpr int64_t kMaxBitonicCandidateRowLength = 2048;
+
+// The upper bound of the chunk length for a row of `n` elements, or 0 if the
+// row stays whole. A bitonic row is split if it is longer than
+// `max_bitonic_row_length`.
+int64_t TritonChunkBound(int64_t n, int64_t k, int64_t max_bitonic_row_length) {
+  const uint64_t tile_k = absl::bit_ceil(static_cast<uint64_t>(k));
+  if (tile_k >= kMinBitonicTopKTileK && n > max_bitonic_row_length) {
+    return tile_k >= 64 ? 1024 : 512;
+  }
+  if (n <= kMaxTopKInputTileNumElements) {
+    return 0;
+  }
+  int64_t bound = kInitialTritonChunkBound;
+  while (bound < kMaxTopKInputTileNumElements &&
+         CeilOfRatio(n, bound) * k > kMaxTopKInputTileNumElements) {
+    bound *= 2;
+  }
+  return bound;
+}
+
 // The lowest `type` value in the total order: all bits set, a negative NaN.
 absl::StatusOr<HloInstruction*> MakeLowestTotalOrderConstant(
     HloComputation* comp, PrimitiveType type) {
@@ -101,31 +130,29 @@ HloInstruction* AddTopKLike(HloCustomCallInstruction* topk,
 
 // The visitor validates the input and result shapes before splitting. Recursive
 // calls operate on the well-formed merge produced by AddTopKLike.
-// Splits the rows of a TopK that IsTritonTopKCandidate rejects only for their
-// length. Each row of n elements is padded with the lowest value to c chunks
-// of m <= kMaxTopKInputTileNumElements elements; a TopK of each chunk gives
-// k candidates, and a TopK of the c * k candidates of a row gives the
-// result. Both TopKs are Triton TopK candidates; the second one is split again
-// if its row is too long. Returns the tuple that replaces `topk`, or nullptr
-// if `topk` is not split.
+// Splits the rows of a TopK for which TritonChunkBound gives a bound: rows that
+// do not fit one tile, and long rows of a bitonic selection. Each row of n
+// elements is padded with the lowest value to c chunks of m <= the bound
+// elements; a TopK of each chunk gives k candidates, and a TopK of the c * k
+// candidates of a row gives the result. Both TopKs are Triton TopK candidates;
+// the second one is split again by the same rule, with a bitonic row split if
+// it is longer than kMaxBitonicCandidateRowLength. Returns the tuple that
+// replaces `topk`, or nullptr if `topk` is not split.
 //
 // Equal values keep the order of their indices, as in a stable TopK: each
 // chunk returns them in index order, and the second TopK, which is stable as
 // well, takes them by their position, i.e. by chunk first. The padding is
 // never taken because it sorts last and follows all real elements of the row.
 absl::StatusOr<HloInstruction*> SplitForTriton(
-    HloCustomCallInstruction* topk,
-    const se::GpuComputeCapability& gpu_version) {
+    HloCustomCallInstruction* topk, const se::GpuComputeCapability& gpu_version,
+    int64_t max_bitonic_row_length = kMaxBitonicRowLength) {
   const Shape& data_shape = topk->operand(0)->shape();
   const int64_t n = data_shape.dimensions().back();
-  if (n <= kMaxTopKInputTileNumElements) {
-    return nullptr;
-  }
   const int64_t k = topk->shape().tuple_shapes(0).dimensions().back();
-  int64_t max_chunk_length = kInitialTritonChunkBound;
-  while (max_chunk_length < kMaxTopKInputTileNumElements &&
-         CeilOfRatio(n, max_chunk_length) * k > kMaxTopKInputTileNumElements) {
-    max_chunk_length *= 2;
+  const int64_t max_chunk_length =
+      TritonChunkBound(n, k, max_bitonic_row_length);
+  if (max_chunk_length == 0) {
+    return nullptr;
   }
   const int64_t num_chunks = CeilOfRatio(n, max_chunk_length);
   const int64_t chunk_length = CeilOfRatio(n, num_chunks);
@@ -189,7 +216,8 @@ absl::StatusOr<HloInstruction*> SplitForTriton(
   HloInstruction* merge = AddTopKLike(topk, candidates, k);
   ABSL_ASSIGN_OR_RETURN(
       HloInstruction * split_merge,
-      SplitForTriton(Cast<HloCustomCallInstruction>(merge), gpu_version));
+      SplitForTriton(Cast<HloCustomCallInstruction>(merge), gpu_version,
+                     kMaxBitonicCandidateRowLength));
   if (split_merge != nullptr) {
     ABSL_RETURN_IF_ERROR(comp->RemoveInstruction(merge));
     merge = split_merge;
