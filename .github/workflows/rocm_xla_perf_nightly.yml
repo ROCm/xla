@@ -21,9 +21,8 @@ permissions:
 on:
   workflow_dispatch:
   schedule:
-    # Daily run at 18:00 UTC. The odd minute is deliberate: GitHub delays or
-    # drops schedules landing on the hour, when every repository's cron fires
-    # at once, so this sits clear of it like the other nightlies here do.
+    # Daily at 18:23 UTC, off the hour because GitHub delays schedules that
+    # land on it.
     - cron: '23 18 * * *'
   pull_request:
     branches:
@@ -43,10 +42,8 @@ env:
   DATA_BRANCH: perf-metrics-data
 
 jobs:
-  # Trigger gate for the whole pipeline: scheduled runs, manual dispatch, or a
-  # PR to rocm-dev-infra that touches it. Both jobs below hang off this one, so
-  # the condition is spelled out here once and they re-state it by reading the
-  # `enabled` output back.
+  # Trigger gate for the whole pipeline. Both jobs below hang off this one and
+  # re-state the condition by reading the `enabled` output back.
   rocm-config:
     if: >-
       github.event_name == 'schedule'
@@ -59,9 +56,8 @@ jobs:
       # jobs can read it as "the nightly pipeline is enabled for this event".
       enabled: "true"
       docker-image: ${{ steps.out.outputs.docker-image }}
-      # The benchmark matrix as JSON. Drives the matrix below *and* is recorded
-      # verbatim in run.json, so a published directory says which ROCm build
-      # produced it.
+      # Drives the matrix below *and* is recorded verbatim in run.json, so a
+      # published directory says which ROCm build produced it.
       modes: ${{ steps.matrix.outputs.modes }}
       # Upstream XLA commit under test, resolved once so that every matrix mode
       # measures the *same* tree instead of racing a moving `main`.
@@ -97,47 +93,16 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      # The stacks to benchmark, resolved here rather than inline under
-      # `strategy.matrix` so that one definition serves both readers of it.
-      # publish-perf-metrics needs the whole matrix to record it in run.json,
-      # and a matrix job cannot supply that: each job sees only its own entry,
-      # and matrix jobs overwrite each other's outputs. Hard-coding the list a
-      # second time in the publish job is exactly the copy that would drift,
-      # so both read it from here instead.
-      #
-      # Nothing is pinned: the list below is release lines, and
-      # compute_nightly_matrix.py turns each into whatever tarball is newest
-      # on it, so a new LTS patch or a freshly published RC is benchmarked
-      # without editing this file. Rows are labelled by line, so a line's
-      # history stays one series across those bumps.
-      #
-      # Which lines to benchmark is this file's decision, as the set tested by
-      # rocm_xla_ci_nightly.yml is deliberately a different one (its BB-RBE leg
-      # would just re-measure 10.2 here, and its separate nightly and RC legs
-      # are one benchmark row); the two share only the version lookup.
+      # Resolved here, not inline under `strategy.matrix`: publish-perf-metrics
+      # needs the whole matrix for run.json, and a matrix job sees only its own
+      # entry. The set differs from rocm_xla_ci_nightly.yml's by intent.
       - name: Build the benchmark matrix
         id: matrix
         shell: bash
         env:
-          # Every line this dashboard tracks, so the whole matrix is whatever
-          # is newest on each: a 7.14.2, a second 10.3 RC or that morning's
-          # 10.4 nightly is picked up with no edit here. The two shipped lines
-          # resolve to their released build and so sit still in practice, while
-          # 10.4 - which has no RC cut yet - is measured off the nightly stream
-          # and promotes itself to the RC and then to the release as those
-          # appear, all without the series breaking.
-          #
-          # Rows are named after the line rather than the build, so that a
-          # line's published history stays one series across those bumps;
-          # `release` records which version actually got measured. A line with
-          # nothing published yet simply drops out. Versions must be quoted, or
-          # YAML reads them as numbers.
-          #
-          # The rows say only what to resolve. One runner serves every mode --
-          # the stacks are only comparable when the same hardware measured
-          # them -- so the job below names it once instead of each row
-          # repeating it. Any key besides name, version and channel would be
-          # copied onto the row as-is.
+          # Nothing is pinned: each line resolves to whatever is newest on it.
+          # Rows are named after the line, not the build, so a line's history
+          # stays one series across bumps. Quote versions or YAML reads numbers.
           MATRIX: |
             - name: therock_lts_release_{line}
               version: "7.14"
@@ -161,34 +126,13 @@ jobs:
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
     runs-on: amd-do-linux-xla-gpu-gfx950-dpx-1
-    # One mode walks all four device counts. Measured 2026-12-21 on
-    # linux_x64_multigpu_8 (MI350X, DPX/NPS2), 56 leaves per count, with the
-    # XLA build served from cache -- end to end per count, including the
-    # noisy-retry round:
-    #
-    #   1 GPU  23 min   2 GPU  38 min   4 GPU  54 min   8 GPU  72 min
-    #
-    # That is ~3h 7min at the repeats=5 those runs used; at the repeats=20
-    # below, ~3h 30min. Two things make a real run longer than that, and the
-    # timeout has to cover both:
-    #
-    #   - A leaf that fits fails fast; a leaf that *works* runs to completion.
-    #     mixtral_8x7b training/8gpu failed in 439s before its knob and takes
-    #     1937s with it, which alone makes the 8-GPU leg ~85-90 min.
-    #   - Buildbarn evicting a blob from its CAS forces a full local rebuild
-    #     (and can lose an attempt outright before that).
-    #
-    # Add the latency tool and more than one mode in the matrix and the job
-    # runs for many hours, so this is sized well above the measured figure
-    # rather than near it. GitHub's default would be 6h.
+    # ~3h30 measured for one mode over all four device counts; sized well above
+    # that for extra modes, a CAS-eviction rebuild, and GitHub's 6h default.
     timeout-minutes: 960
     env:
-      # Both pools are BuildBarn's eight-GPU one, unlike in the CI pipelines,
-      # which keep single-GPU work on linux_x64_gpu. A benchmark is only
-      # comparable with the runs before it when the same kind of worker
-      # measured it, so every device count is pinned to one pool rather than
-      # taking whichever machine the smaller pool had free -- and the 8-GPU
-      # leaves need eight devices on the same worker anyway.
+      # Both pools are BuildBarn's eight-GPU one, unlike the CI pipelines: a
+      # benchmark only compares with earlier runs when the same kind of worker
+      # measured it, and the 8-GPU leaves need eight devices on one worker.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
         --strategy=TestRunner=remote
@@ -203,7 +147,6 @@ jobs:
         --remote_cache="grpcs://cas.bb-rbe.amd.com"
         --tls_client_certificate="/data/bb-rbe-client.crt"
         --tls_client_key="/data/bb-rbe-client.key"
-        --tls_certificate="/data/bb-rbe-ca.crt"
         --remote_timeout=3600
         --remote_cache_compression
       MODE: ${{ matrix.mode.name }}
@@ -257,20 +200,8 @@ jobs:
           HLO_EVAL_REPEATS: 20
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
-          # Every model is dumped at 1, 2, 4 and 8 GPUs for both training and
-          # inference, so the suite is measured once per device count. Each
-          # pass writes its own results dir and TSV, and they are concatenated
-          # below: the TSV already carries a `leaf` column (inference_4gpu,
-          # training_8gpu, ...), so one file stays unambiguous and the
-          # downstream stamp/publish steps are unchanged.
-          #
-          # --run_under hands the script the binary bazel just built, so the
-          # path never has to be reconstructed from the output base -- that
-          # spelling bakes in both the `k8-opt` configuration fragment and the
-          # canonical `+rocm_configure_ext+local_config_rocm` repo name.
-          # The flags must match the build step above, or this runs in a
-          # different configuration and rebuilds instead of hitting the cache.
-          # Only the first pass builds; the rest hit the analysis cache.
+          # --run_under hands the script the binary bazel just built, so these
+          # flags must match the build step or this rebuilds instead of caching.
           fail=0
           for n in 1 2 4 8; do
             echo "::group::hlo_eval ${n}gpu [$MODE]"
@@ -299,54 +230,27 @@ jobs:
           exit "$fail"
 
       - name: Build and run rocm_latency_check_tool [${{ matrix.mode.name }}]
-        # Measured on *every* stack in the matrix, not just the newest. These
-        # numbers characterise the ROCm runtime rather than the XLA tree, which
-        # is exactly why each stack has to measure them itself: the dispatch and
-        # copy overhead the tool times is the part that differs between a pinned
-        # release and the nightly, and a figure from one stack says nothing
-        # about another. Built per mode against that mode's own hermetic ROCm
-        # (ROCM_DISTRO_ARGS), so the runtime under test is the one the rest of
-        # this job built against.
-        #
-        # Run through Bazel on the RBE pools rather than compiled with hipcc and
-        # run on the runner host: the sh_test targets carry the pool routing in
-        # their exec_properties, so they land on the same workers COMMON_ARGS
-        # names for the HLO eval above -- the measurement is only comparable
-        # with earlier runs when the same kind of worker produced it, and the
-        # 8-GPU count needs eight devices on one worker, which the runner host
-        # does not necessarily have.
+        # Measured on *every* stack: the tool times ROCm dispatch and copy
+        # overhead, which differs per stack. Bazel-run so the sh_tests'
+        # exec_properties land them on the same pools as the HLO eval.
         working-directory: xla-src
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
-          # The tool is not part of this repo's Bazel tree; stage it into the
-          # XLA checkout as _rocm_latency_rbe/ so the hermetic ROCm toolchain
-          # and the pool properties resolve.
+          # Not part of this repo's Bazel tree; staged into the XLA checkout so
+          # the hermetic ROCm toolchain and pool properties resolve.
           PKG=_rocm_latency_rbe
           "${GITHUB_WORKSPACE}/perf-tools-src/perf_tools/rocm_latency_check_tool/stage_bazel_pkg.sh" \
             --xla . --pkg "$PKG"
 
-          # :latency_check_1gpu carries the plain GPU tags and so goes to
-          # TF_ROCM_RBE_SINGLE_GPU_POOL; the rest carry multi_gpu and go to
-          # TF_ROCM_RBE_MULTI_GPU_POOL. Both are set to the same pool in
-          # COMMON_ARGS.
-          #
-          # LATENCY_FLAGS is appended after each target's own args, so it wins.
-          # It restores the configuration this nightly has always published:
-          # the targets are tuned for ad-hoc RBE benchmarking (30s, and
-          # --d2d-peer on the multi-GPU ones), but `latency.csv` on the data
-          # branch is a continuous series, and trends.py keys its rows by
-          # (mode, num_gpus) alone -- so a peer-copy run would merge into the
-          # intra-device history and read as a step regression that is really
-          # a config change. 180s also keeps the sample count behind each
-          # percentile the same as every earlier run.
+          # LATENCY_FLAGS wins over each target's own args. trends.py keys
+          # latency rows by (mode, num_gpus) alone, so the targets' ad-hoc
+          # --d2d-peer default would read as a regression, not a config change.
           fail=0
           for n in 1 2 4 8; do
             echo "::group::latency_check ${n}gpu [$MODE]"
-            # --nocache_test_results: this is a benchmark, a cached PASS would
-            # republish an old measurement. --remote_download_regex keeps the
-            # undeclared outputs (the CSV) coming back from the worker even if
-            # this job later adopts --remote_download_minimal, which would
-            # otherwise leave them remote.
+            # --nocache_test_results: a cached PASS would republish an old
+            # measurement. --remote_download_regex keeps the CSV coming back
+            # from the worker under a future --remote_download_minimal.
             bazel test -c opt \
               ${ROCM_BB_CACHE_ARGS} \
               ${COMMON_ARGS} \
@@ -397,10 +301,8 @@ jobs:
           ls -l "$out"
 
       - name: Upload stamped results [${{ matrix.mode.name }}]
-        # Transport to publish-perf-metrics only, not a published deliverable:
-        # that job assembles every mode into one commit on the data branch and
-        # then deletes these artifacts. retention-days is only the backstop for
-        # the case where it never gets that far.
+        # Transport to publish-perf-metrics only, which deletes these once the
+        # push lands; retention-days is the backstop if it never gets there.
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -411,10 +313,8 @@ jobs:
 
   publish-perf-metrics:
     needs: [rocm-config, execute-xla-perf-nightly]
-    # Publish whatever completed, even if some modes failed. PR runs publish
-    # too, so that a change to this workflow exercises the push path as well.
-    # always() also defeats the implicit "needs succeeded" check, so the gate
-    # on rocm-config has to be restated here rather than inherited.
+    # Publish whatever completed, PR runs included. always() defeats the
+    # implicit "needs succeeded" check, so the gate is restated, not inherited.
     if: always() && needs.rocm-config.outputs.enabled == 'true' && needs.rocm-config.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -427,10 +327,8 @@ jobs:
       ISO: ${{ needs.rocm-config.outputs.iso }}
       XLA_SHA: ${{ needs.rocm-config.outputs.xla-sha }}
       SHA6: ${{ needs.rocm-config.outputs.xla-sha6 }}
-      # The ROCm builds this run benchmarked, recorded in run.json. The whole
-      # matrix, not just the modes that published results: a stack that failed
-      # outright is part of what the run was, and the pair of lists says which
-      # is which.
+      # Recorded in run.json: the whole matrix, not just the modes that
+      # published, so a stack that failed outright is still part of the record.
       MODES_JSON: ${{ needs.rocm-config.outputs.modes }}
     steps:
       - name: Check out the perf tools
