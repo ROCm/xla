@@ -34,15 +34,16 @@ limitations under the License.
 #include "mlir/IR/OwningOpRef.h"
 #include "xla/backends/gpu/codegen/triton/collective_emitter.h"
 #include "xla/backends/gpu/codegen/triton/xtile_compiler.h"
+#include "xla/backends/gpu/core/backend_configs.pb.h"
 #include "xla/backends/gpu/hlo/analysis/cost_model/triton_emitter_constraints.h"
 #include "xla/backends/gpu/hlo/analysis/hlo_fusion_analysis.h"
-#include "xla/codegen/tiling/tiled_hlo.h"
-#include "xla/codegen/tiling/tiling_space.h"
-#include "xla/codegen/tiling/tiling_util.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/codegen/xtile/codegen/emitter_helpers.h"
 #include "xla/codegen/xtile/codegen/fusion_emitter.h"
 #include "xla/codegen/xtile/tiling_from_block_parameters.h"
+#include "xla/hlo/analysis/tiling/tiled_hlo.h"
+#include "xla/hlo/analysis/tiling/tiling_space.h"
+#include "xla/hlo/analysis/tiling/tiling_util.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -51,8 +52,6 @@ limitations under the License.
 #include "xla/hlo/transforms/instruction_fusion.h"
 #include "xla/hlo/utils/hlo_traversal.h"
 #include "xla/service/decision.h"
-#include "xla/service/gpu/backend_configs.pb.h"
-#include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/status_macros.h"
 #include "xla/stream_executor/gpu_device_info_for_tests.h"
 #include "xla/util.h"
@@ -120,7 +119,9 @@ XTileTestBase::CreateXTileIrAndFileCheck(
     if (auto backend_config = fusion->backend_config<GpuBackendConfig>();
         backend_config.ok() && backend_config->fusion_backend_config().kind() ==
                                    kTritonCollectiveFusionKind) {
-      ABSL_ASSIGN_OR_RETURN(collective_spec, BuildCollectiveEntrySpec(*fusion));
+      ABSL_ASSIGN_OR_RETURN(CollectiveCodegenInfo collective_info,
+                            BuildCollectiveCodegenInfo(*fusion));
+      collective_spec = std::move(collective_info.entry_spec);
     }
   }
   ABSL_ASSIGN_OR_RETURN(

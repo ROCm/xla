@@ -31,10 +31,11 @@ limitations under the License.
 #include "absl/strings/substitute.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/IR/MLIRContext.h"
-#include "xla/codegen/tiling/tiling_space.h"
+#include "xla/backends/gpu/core/backend_configs.pb.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/codegen/xtile/xtile_config.pb.h"
 #include "xla/hlo/analysis/symbolic_expr.h"
+#include "xla/hlo/analysis/tiling/tiling_space.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
@@ -42,7 +43,6 @@ limitations under the License.
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/hlo/utils/hlo_traversal.h"
-#include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/status_macros.h"
 #include "xla/tsl/platform/test.h"
 #include "xla/xla.pb.h"
@@ -74,7 +74,7 @@ class GetTileTilingSpaceConcreteSizesTest
     auto fusion_adaptor = HloFusionAdaptor::ForInstruction(fusion);
     ABSL_ASSIGN_OR_RETURN(
         auto tiling_space,
-        ::xla::gpu::TilingSpace::Create(*fusion_adaptor, &mlir_context_));
+        ::xla::TilingSpace::Create(*fusion_adaptor, &mlir_context_));
     return GetTilingSpaceConcreteSizes(
         *tiling_space, block_level_parameters,
         GetDebugOptionsForTest()

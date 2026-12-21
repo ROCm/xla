@@ -48,7 +48,7 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "google/protobuf/descriptor.h"
 #include "google/protobuf/text_format.h"
-#include "xla/backends/core/autotuner/backends.pb.h"
+#include "xla/core/autotuner/backends.pb.h"
 #include "xla/debug_options_parsers.h"
 #include "xla/hlo/pass/hlo_pass_filter.h"
 #include "xla/parse_flags_from_env.h"
@@ -221,6 +221,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_autotune_max_solutions(0);
   opts.set_xla_gpu_blas_max_algorithms(0);
   opts.set_xla_gpu_fusion_autotune_top_k_configs(1);
+  opts.set_xla_cpu_all_gather_combine_threshold_bytes(0);
   opts.set_xla_cpu_multi_thread_eigen(true);
   opts.set_xla_enable_hlo_modules_upload(true);
   opts.set_xla_gpu_cuda_data_dir("./cuda_sdk_lib");
@@ -306,6 +307,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.add_xla_gpu_unsupported_use_cross_host_one_shot_kernel(
       DebugOptions::ALLCOLLECTIVES);
   opts.set_xla_gpu_graph_min_graph_size(5);
+  opts.set_xla_gpu_graph_max_graph_size(0);
   opts.set_xla_gpu_command_buffer_scheduling_mode(DebugOptions::LHS);
   opts.set_xla_gpu_command_buffer_unroll_loops(false);
   // `xla_gpu_command_buffer_keep_collectives_out_of_outputs` is left unset on
@@ -360,7 +362,6 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_enable_allocator_spatial_partitioning(true);
   opts.set_xla_gpu_memory_fraction_policy("");
   opts.set_xla_gpu_experimental_enable_nccl_symmetric_buffers(false);
-  opts.set_xla_gpu_experimental_nccl_window_symmetric(false);
   opts.set_xla_gpu_experimental_cache_nccl_window_in_communicator(true);
   opts.set_xla_gpu_experimental_vmm_disabled(false);
   opts.set_xla_gpu_experimental_emit_collective_reduce(false);
@@ -413,7 +414,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
 
   opts.set_xla_gpu_enable_triton_gemm(true);
   opts.set_xla_gpu_unsupported_enable_triton_multi_output_fusion(false);
-  opts.set_xla_gpu_experimental_enable_same_shape_multi_output_fusion(true);
+  opts.set_xla_gpu_experimental_enable_same_shape_multi_output_fusion(false);
   opts.set_xla_gpu_enable_cudnn_int8x32_convolution_reordering(true);
   opts.set_xla_gpu_triton_gemm_any(true);
   opts.set_xla_gpu_verify_triton_fusion_numerics(false);
@@ -447,6 +448,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_topology_filename("");
   opts.set_xla_gpu_enable_cub_radix_sort(true);
   opts.set_xla_gpu_enable_cudnn_layer_norm(false);
+  opts.set_xla_gpu_enable_miopen_fused_convs(true);
   opts.set_xla_gpu_threshold_for_windowed_einsum_mib(100000);
   opts.set_xla_gpu_operand_bytes_threshold_for_windowed_einsum(-1);
 
@@ -629,6 +631,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_experimental_multi_phase_fusion(true);
   opts.set_xla_gpu_enable_nontemporal_hints(false);
   opts.set_xla_gpu_disable_layout_normalization(false);
+  opts.set_xla_gpu_experimental_while_loop_sink_broadcast_constants(false);
   opts.set_xla_gpu_async_copy_min_bytes(-1);
 
   // Disable float checks.
@@ -884,8 +887,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
       };
 
   // Custom "sub-parser" lambda for
-  // xla_enable_nccl_symmetric_buffers_for_collectives.
-  auto setter_for_xla_enable_nccl_symmetric_buffers_for_collectives =
+  // xla_gpu_use_symmetric_memory_for_collectives.
+  auto setter_for_xla_gpu_use_symmetric_memory_for_collectives =
       [debug_options](std::string comma_separated_values) {
         for (const absl::string_view& token :
              absl::StrSplit(comma_separated_values, ',')) {
@@ -913,8 +916,7 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
           }
 
           auto* filter =
-              debug_options
-                  ->add_xla_enable_nccl_symmetric_buffers_for_collectives();
+              debug_options->add_xla_gpu_use_symmetric_memory_for_collectives();
           filter->set_collective(op_type);
 
           // If max_size_bytes is specified, only collectives with size <=
@@ -2322,6 +2324,12 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         bool_setter_for(&DebugOptions::set_xla_gpu_enable_cudnn_layer_norm),
         debug_options->xla_gpu_enable_cudnn_layer_norm(),
         "Rewrite layer norm patterns into cuDNN library call."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_enable_miopen_fused_convs",
+        bool_setter_for(&DebugOptions::set_xla_gpu_enable_miopen_fused_convs),
+        debug_options->xla_gpu_enable_miopen_fused_convs(),
+        "If false, the MIOpen does not offer fused convolution algorithms "
+        "and only considers unfused convolution algorithms."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_enable_cublaslt",
                   bool_setter_for(&DebugOptions::set_xla_gpu_enable_cublaslt),
@@ -2387,6 +2395,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         debug_options->xla_gpu_graph_min_graph_size(),
         "Capture a region as a function to be launched as cuda graph if the "
         "number of moved instructions reaches this threshold."));
+
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_graph_max_graph_size",
+        int32_setter_for(&DebugOptions::set_xla_gpu_graph_max_graph_size),
+        debug_options->xla_gpu_graph_max_graph_size(),
+        "Split a region captured as cuda graph when the number of moved "
+        "instructions reaches this threshold. 0 means no limit; otherwise it "
+        "must be at least xla_gpu_graph_min_graph_size."));
 
     flag_list->push_back(
         tsl::Flag("xla_gpu_graph_enable_concurrent_region",
@@ -2520,7 +2536,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
             &DebugOptions::
                 set_xla_gpu_experimental_enable_nccl_symmetric_buffers),
         debug_options->xla_gpu_experimental_enable_nccl_symmetric_buffers(),
-        "Enables NCCL symmetric buffer registration."));
+        "Deprecated, same as "
+        "--xla_gpu_use_symmetric_memory_for_collectives=all."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_nccl_window_symmetric",
         bool_setter_for(
@@ -2549,10 +2566,9 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "rolled out."));
     flag_list->push_back(tsl::Flag(
         "xla_enable_nccl_symmetric_buffers_for_collectives",
-        setter_for_xla_enable_nccl_symmetric_buffers_for_collectives,
+        setter_for_xla_gpu_use_symmetric_memory_for_collectives,
         absl::StrJoin(
-            debug_options->xla_enable_nccl_symmetric_buffers_for_collectives(),
-            ",",
+            debug_options->xla_gpu_use_symmetric_memory_for_collectives(), ",",
             [](std::string* out, const DebugOptions::CollectiveFilter& filter) {
               absl::StrAppend(out, DebugOptions::CollectiveOpType_Name(
                                        filter.collective()));
@@ -2563,9 +2579,16 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
                 absl::StrAppend(out, ":", PrimitiveType_Name(filter.op_type()));
               }
             }),
-        "Enables NCCL symmetric buffer registration for specific collectives "
-        "and sizes. Format: op:size:op_type or op. E.g. "
-        "AllReduce:1024:F32,AllGather:2048,ReduceScatter,all."));
+        "Deprecated, use --xla_gpu_use_symmetric_memory_for_collectives, the "
+        "same list."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_use_symmetric_memory_for_collectives",
+        setter_for_xla_gpu_use_symmetric_memory_for_collectives, "",
+        "Collectives that run on NCCL symmetric memory, as "
+        "Kind[:max_result_bytes[:operand_type]] or all. Their buffers are "
+        "placed in collective memory and registered as NCCL windows. Only with "
+        "the value all and NCCL 2.32.6 or later the windows have the symmetric "
+        "type, which lets NCCL select its symmetric kernels."));
 
     flag_list->push_back(tsl::Flag(
         "xla_gpu_temp_buffer_use_separate_color",
@@ -3262,14 +3285,15 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         collectives_mode_setter_for(
             &DebugOptions::set_xla_gpu_collective_permute_mode),
         absl::StrCat(debug_options->xla_gpu_collective_permute_mode()),
-        "Memory mode for collective-permute: private, symmetric, "
-        "peer. See CollectivesMode for details."));
+        "Memory mode for collective-permute: private, symmetric, peer. "
+        "symmetric is deprecated, same as --xla_gpu_use_symmetric_"
+        "memory_for_collectives=collectivepermute."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_all_gather_mode",
         collectives_mode_setter_for(&DebugOptions::set_xla_gpu_all_gather_mode),
         absl::StrCat(debug_options->xla_gpu_all_gather_mode()),
-        "Memory mode for all-gather: private, symmetric, peer. "
-        "See CollectivesMode for details."));
+        "Deprecated, symmetric is the same as "
+        "--xla_gpu_use_symmetric_memory_for_collectives=allgather."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_dump_autotune_logs_to",
         string_setter_for(&DebugOptions::set_xla_dump_autotune_logs_to),
@@ -3855,17 +3879,13 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
           auto* ops =
               debug_options
                   ->mutable_xla_gpu_experimental_use_collective_kernels();
-          const bool already_present =
-              absl::c_find(*ops,
-                           static_cast<int>(
-                               DebugOptions::COLLECTIVE_KERNEL_ALL_REDUCE)) !=
-              ops->end();
-          if (value && !already_present) {
+          auto it = absl::c_find(
+              *ops,
+              static_cast<int>(DebugOptions::COLLECTIVE_KERNEL_ALL_REDUCE));
+          if (value && it == ops->end()) {
             ops->Add(DebugOptions::COLLECTIVE_KERNEL_ALL_REDUCE);
-          } else if (!value) {
-            ops->erase(absl::c_find(
-                *ops,
-                static_cast<int>(DebugOptions::COLLECTIVE_KERNEL_ALL_REDUCE)));
+          } else if (!value && it != ops->end()) {
+            ops->erase(it);
           }
           return true;
         },
@@ -4047,9 +4067,8 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
                   collectives_mode_setter_for(
                       &DebugOptions::set_xla_gpu_ragged_all_to_all_mode),
                   absl::StrCat(debug_options->xla_gpu_ragged_all_to_all_mode()),
-                  "Memory mode for ragged-all-to-all: private, symmetric, "
-                  "peer. In symmetric mode, the put/signal path is used. See "
-                  "CollectivesMode for details."));
+                  "Deprecated, symmetric is the same as --xla_gpu_use_"
+                  "symmetric_memory_for_collectives=raggedalltoall."));
     flag_list->push_back(
         tsl::Flag("xla_gpu_enable_gxl_ragged_all_to_all",
                   bool_setter_for(
@@ -4106,6 +4125,16 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "fusions are emitted as a sequence of phases of a single kernel. "
         "Phases exchange data via HBM or caches and synchronize with block "
         "cluster barriers."));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_while_loop_sink_broadcast_constants",
+        bool_setter_for(
+            &DebugOptions::
+                set_xla_gpu_experimental_while_loop_sink_broadcast_constants),
+        debug_options
+            ->xla_gpu_experimental_while_loop_sink_broadcast_constants(),
+        "If true, WhileLoopConstantSinking in the GPU optimization pipeline "
+        "also sinks loop-invariant broadcasts of constants into while loops, "
+        "unless no use in the loop body can fuse the broadcast."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_ragged_all_to_all_use_device_kernel",
         bool_setter_for(
@@ -4202,6 +4231,13 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         int32_setter_for(&DebugOptions::set_xla_cpu_collective_timeout_seconds),
         debug_options->xla_cpu_collective_timeout_seconds(),
         "Set timeout for CPU collectives"));
+    flag_list->push_back(tsl::Flag(
+        "xla_cpu_all_gather_combine_threshold_bytes",
+        int64_setter_for(
+            &DebugOptions::set_xla_cpu_all_gather_combine_threshold_bytes),
+        debug_options->xla_cpu_all_gather_combine_threshold_bytes(),
+        "Maximum result bytes for CPU all-gather combining. Zero disables "
+        "it."));
     flag_list->push_back(tsl::Flag(
         "xla_keep_shardings_after_spmd",
         bool_setter_for(&DebugOptions::set_xla_keep_shardings_after_spmd),
@@ -4395,6 +4431,25 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         "selection; comma-separated list of 'key=val' strings (=val may be "
         "omitted); no whitespace around commas."));
     flag_list->push_back(tsl::Flag(
+        "xla_experimental_tiling_options",
+        SetterForRepeatedEnum<DebugOptions::ExperimentalTilingOption>(
+            "xla_experimental_tiling_options",
+            /*enum_prefix=*/"EXPERIMENTAL_TILING_OPTION_",
+            [](absl::string_view s, DebugOptions::ExperimentalTilingOption* v) {
+              return DebugOptions::ExperimentalTilingOption_Parse(s, v) &&
+                     *v != DebugOptions::EXPERIMENTAL_TILING_OPTION_UNSPECIFIED;
+            },
+            [debug_options]() {
+              return debug_options->mutable_xla_experimental_tiling_options();
+            }),
+        "",
+        "Comma-separated list of experimental tiling options "
+        "(ExperimentalTilingOption names without the "
+        "EXPERIMENTAL_TILING_OPTION_ prefix, e.g., 'all'; case-insensitive; no "
+        "whitespace around commas). Supports '+'/'-' incremental modifiers to "
+        "add/remove from existing options; an empty value clears all "
+        "options."));
+    flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_cost_model_gemm_tiling_default",
         bool_setter_for(
             &DebugOptions::
@@ -4533,6 +4588,19 @@ bool ParseFlagsFromDebugOptionsFile(absl::string_view filename) {
   return true;
 };
 
+std::vector<DebugOptions::CollectiveFilter> SymmetricMemoryFilters(
+    const DebugOptions& opts) {
+  std::vector<DebugOptions::CollectiveFilter> filters(
+      opts.xla_gpu_use_symmetric_memory_for_collectives().begin(),
+      opts.xla_gpu_use_symmetric_memory_for_collectives().end());
+  for (const auto& filter :
+       // NOLINTNEXTLINE(clang-diagnostic-deprecated-declarations)
+       opts.xla_enable_nccl_symmetric_buffers_for_collectives()) {
+    filters.push_back(filter);
+  }
+  return filters;
+}
+
 void ResetFlagValues() {
   if (flag_values != nullptr) {
     *flag_values = DefaultDebugOptionsIgnoringFlags();
@@ -4573,11 +4641,18 @@ void ApplyLoadTimeDebugOptionsOverrides(
     target_debug_options.set_xla_dump_to(load_time_debug_options.xla_dump_to());
   }
 
-  // Only enable when true so a default `false` does not disable an AOT-compiled
-  // `true` value.
+  // Enable when true, or copy an explicit false when the target did not set the
+  // field so load-time flags can disable auto-enabled symmetric windows.
   if (load_time_debug_options.xla_gpu_experimental_nccl_window_symmetric() &&
       !target_debug_options.xla_gpu_experimental_nccl_window_symmetric()) {
     target_debug_options.set_xla_gpu_experimental_nccl_window_symmetric(true);
+  } else if (load_time_debug_options
+                 .has_xla_gpu_experimental_nccl_window_symmetric() &&
+             !load_time_debug_options
+                  .xla_gpu_experimental_nccl_window_symmetric() &&
+             !target_debug_options
+                  .has_xla_gpu_experimental_nccl_window_symmetric()) {
+    target_debug_options.set_xla_gpu_experimental_nccl_window_symmetric(false);
   }
   if (load_time_debug_options.xla_gpu_experimental_explicit_launch_ordering() &&
       !target_debug_options.xla_gpu_experimental_explicit_launch_ordering()) {

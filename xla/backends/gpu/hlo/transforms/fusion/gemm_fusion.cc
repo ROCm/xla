@@ -44,17 +44,18 @@ limitations under the License.
 #include "xla/backends/gpu/codegen/triton/support.h"
 #include "xla/backends/gpu/codegen/triton/triton_gemm_config.h"
 #include "xla/backends/gpu/core/autotuner/triton/triton_configs.h"
+#include "xla/backends/gpu/core/backend_configs.pb.h"
 #include "xla/backends/gpu/hlo/analysis/gpu_fusible.h"
 #include "xla/backends/gpu/hlo/analysis/hlo_fusion_analysis.h"
 #include "xla/backends/gpu/hlo/transforms/bitcast_utils.h"
 #include "xla/backends/gpu/hlo/transforms/convert_triton_gemm_config.h"
 #include "xla/backends/gpu/hlo/utils/dot_utils.h"
-#include "xla/codegen/tiling/tile.h"
-#include "xla/codegen/tiling/tiled_hlo.h"
-#include "xla/codegen/tiling/tiling_space.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/hlo/analysis/shape_tracker.h"
 #include "xla/hlo/analysis/symbolic_expr.h"
+#include "xla/hlo/analysis/tiling/tile.h"
+#include "xla/hlo/analysis/tiling/tiled_hlo.h"
+#include "xla/hlo/analysis/tiling/tiling_space.h"
 #include "xla/hlo/ir/dfs_hlo_visitor_with_default.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_computation.h"
@@ -68,8 +69,6 @@ limitations under the License.
 #include "xla/literal.h"
 #include "xla/map_util.h"
 #include "xla/primitive_util.h"
-#include "xla/service/gpu/backend_configs.pb.h"
-#include "xla/service/gpu/ir_emission_utils.h"
 #include "xla/service/matmul_indexing_utils.h"
 #include "xla/shape.h"
 #include "xla/shape_util.h"
@@ -996,6 +995,14 @@ FusionDecision ShouldFuseConcat(const HloInstruction& concat,
   return FusionDecision::Allow();
 }
 
+// Returns the index of the last non-unit dimension in `dims`, or -1 if all
+// dimensions have size 1.
+int64_t MinorMostNonUnitDim(absl::Span<const int64_t> dims) {
+  return dims.rend() - 1 -
+         std::find_if(dims.rbegin(), dims.rend(),
+                      [](int64_t size) { return size != 1; });
+}
+
 // Returns true if the specified dimensions map to the parameter such that their
 // minor-most physical dimension has stride 1 and a size that is at least 16
 // bytes (128 bits) and 16-byte aligned for vectorized and coalesced memory
@@ -1010,10 +1017,7 @@ bool HasCoalescedMinorDimension(const ShapeTracker& physical_tracker,
   }
 
   const Shape& physical_shape = physical_tracker.output_shape();
-  absl::Span<const int64_t> physical_dims = physical_shape.dimensions();
-  int64_t minor_dim = physical_dims.rend() - 1 -
-                      std::find_if(physical_dims.rbegin(), physical_dims.rend(),
-                                   [](int64_t size) { return size != 1; });
+  int64_t minor_dim = MinorMostNonUnitDim(physical_shape.dimensions());
   if (minor_dim < 0 || !absl::c_linear_search(*mapped_dims, minor_dim)) {
     return false;
   }
@@ -1021,6 +1025,35 @@ bool HasCoalescedMinorDimension(const ShapeTracker& physical_tracker,
   int64_t minor_bits = physical_shape.dimensions(minor_dim) *
                        primitive_util::BitWidth(physical_shape.element_type());
   return minor_bits >= 128 && minor_bits % 128 == 0;
+}
+
+// Checks whether the batch dimensions in `physical_tracker` (whose output shape
+// is in physical major-to-minor order) are compatible with Triton GEMM tiling.
+// Each batch dimension is tiled to size 1, so batch dimensions do not need to
+// be physically adjacent to each other as long as they are not merged with
+// non-batch dimensions and no non-unit batch dimension is the minor-most
+// physical dimension (unless all batch dimensions form a single contiguous
+// block, e.g. for broadcasted scale tensors).
+FusionDecision CheckBatchDimsForTransposeFusion(
+    const ShapeTracker& physical_tracker, absl::Span<const int64_t> batch) {
+  if (batch.empty()) {
+    return FusionDecision::Allow();
+  }
+  std::optional<std::vector<int64_t>> mapped_batch =
+      physical_tracker.MapInputDimensionsToOutputUnordered(batch);
+  if (!mapped_batch.has_value()) {
+    return FusionDecision::Forbid("Batch dimension splits other dimensions.");
+  }
+  int64_t minor_dim =
+      MinorMostNonUnitDim(physical_tracker.output_shape().dimensions());
+  if (minor_dim < 0 || !absl::c_linear_search(*mapped_batch, minor_dim)) {
+    return FusionDecision::Allow();
+  }
+  if (physical_tracker.MapsToOneStride(batch, /*allow_swaps=*/true)) {
+    return FusionDecision::Allow();
+  }
+  return FusionDecision::Forbid(
+      "Minor-most physical dimension is a batch dimension.");
 }
 
 // Returns true if the producer of `transpose` is going to be emitted by a
@@ -1074,8 +1107,10 @@ FusionDecision ShouldFuseTranspose(const HloInstruction& transpose,
     return FusionDecision::Forbid(
         "Contracting dimension has non-contiguous section.");
   }
-  if (!inverted_tracker->MapsToOneStride(batch, /*allow_swaps=*/true)) {
-    return FusionDecision::Forbid("Batch dimension splits other dimensions.");
+  if (FusionDecision batch_decision =
+          CheckBatchDimsForTransposeFusion(*inverted_tracker, batch);
+      !batch_decision.IsAllowed()) {
+    return batch_decision;
   }
   if (operand_index == 1 &&
       !inverted_tracker->MapsToOneStride(non_contracting) &&
@@ -1225,7 +1260,12 @@ FusionDecision ShouldFuseUserTranspose(const HloInstruction& transpose,
     return FusionDecision::Forbid("Failed to apply transpose output layout.");
   }
 
-  for (auto& dim : {batch_dims, lhs_nc_dims, rhs_nc_dims}) {
+  if (FusionDecision batch_decision =
+          CheckBatchDimsForTransposeFusion(transpose_tracker, batch_dims);
+      !batch_decision.IsAllowed()) {
+    return batch_decision;
+  }
+  for (auto& dim : {lhs_nc_dims, rhs_nc_dims}) {
     if (!dim.empty() &&
         !transpose_tracker.MapsToOneStride(dim, /*allow_swaps=*/true)) {
       return FusionDecision::Forbid("Dimension has non-contiguous section.");
@@ -1263,43 +1303,6 @@ std::optional<ShapeTracker> ComputeUserTracker(
   return std::nullopt;
 }
 
-bool DependsOnInstruction(const HloInstruction* root,
-                          const HloInstruction* target) {
-  absl::flat_hash_set<const HloInstruction*> visited;
-  std::vector<const HloInstruction*> worklist = {root};
-  while (!worklist.empty()) {
-    const HloInstruction* curr = worklist.back();
-    worklist.pop_back();
-    if (curr == target) {
-      return true;
-    }
-    if (!visited.insert(curr).second) {
-      continue;
-    }
-    for (const HloInstruction* operand : curr->operands()) {
-      worklist.push_back(operand);
-    }
-  }
-  return false;
-}
-
-bool IsUnaryChainOfEffectiveParamOrConst(const HloInstruction& instr) {
-  const HloInstruction* curr = &instr;
-  while (true) {
-    if (curr->opcode() == HloOpcode::kConstant ||
-        hlo_query::IsEffectiveParameter(*curr)) {
-      return true;
-    }
-    if (curr->operand_count() == 1 &&
-        (curr->IsElementwise() ||
-         HloPredicateIsOp<HloOpcode::kBitcast, HloOpcode::kReshape>(curr))) {
-      curr = curr->operand(0);
-      continue;
-    }
-    return false;
-  }
-}
-
 FusionDecision ShouldFuseUser(const HloInstruction* user,
                               const HloInstruction& original_user,
                               const HloInstruction* fusion,
@@ -1324,21 +1327,16 @@ FusionDecision ShouldFuseUser(const HloInstruction* user,
     if (i == src_operand_index) {
       continue;
     }
-    const HloInstruction* stripped = SkipBitcasts(operand);
-    // Currently only:
+    // Currently only
     //  - effective parameters
-    //  - broadcasts of scalars or unary chains of effective
-    //    parameters/constants (optionally bitcasted)
-    //  - elementwise residual operands of kAdd that do not depend on `fusion`
-    // are accepted as other inputs of non-unary operations in the output
-    // fusion.
-    if (hlo_query::IsEffectiveParameter(*operand) ||
-        (stripped->opcode() == HloOpcode::kBroadcast &&
-         (IsUnaryChainOfEffectiveParamOrConst(*stripped->operand(0)) ||
-          (ShapeUtil::IsScalar(stripped->operand(0)->shape()) &&
-           !DependsOnInstruction(stripped->operand(0), fusion)))) ||
-        (user->opcode() == HloOpcode::kAdd && stripped->IsElementwise() &&
-         !DependsOnInstruction(operand, fusion))) {
+    //  - broadcasts of effective parameters
+    //  - broadcasts of scalars
+    // are accepted as other inputs of non-unary operations in
+    // the output fusion.
+    if ((operand->opcode() == HloOpcode::kBroadcast &&
+         (ShapeUtil::IsScalar(operand->operand(0)->shape()) ||
+          hlo_query::IsEffectiveParameter(*operand->operand(0)))) ||
+        hlo_query::IsEffectiveParameter(*operand)) {
       continue;
     }
     return FusionDecision::Forbid(

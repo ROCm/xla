@@ -30,7 +30,6 @@ limitations under the License.
 #include "google/protobuf/repeated_field.h"
 #include "llvm/ADT/STLExtras.h"
 #include "tsl/platform/protobuf.h"
-#include "xla/backends/gpu/codegen/triton/tma_utils.h"
 #include "xla/backends/gpu/codegen/triton/triton_gemm_config.h"
 #include "xla/backends/gpu/hlo/analysis/cost_model/gpu_performance_model_base.h"
 #include "xla/hlo/ir/hlo_instructions.h"
@@ -48,6 +47,21 @@ limitations under the License.
 
 namespace xla::gpu {
 namespace {
+
+// Recommends whether to attempt using TMA for a given configuration. This helps
+// prune the search space and avoid compile-time regressions from trying out all
+// configurations.
+//
+// The current recommendation is based on analyzing the E2E "Nucleo" group
+// data. It might make sense to re-evaluate this recommendation later if we
+// believe there are missed opportunities.
+bool IsTmaRecommended(const TritonGemmConfig& config) {
+  return config.num_warps <= 8 &&
+         (config.num_stages == 1 || config.num_stages == 3 ||
+          config.num_stages == 4) &&
+         config.block_m <= 256 && config.block_n <= 256 &&
+         config.block_k <= 256;
+}
 
 // Returns the size (in number of elements) of the subshape of `shape` defined
 // by `dimensions`.
@@ -456,15 +470,17 @@ int TritonDotFusionSearchSpace::GetMaxWarpsPerCta(OutputTile tile) const {
 }
 
 int TritonDotFusionSearchSpace::GetMinContractingTileSize() const {
-  // The number of bits that both MMA and WGMMA instructions expect to have in
-  // the contracting dimension. See
-  // https://docs.nvidia.com/cuda/parallel-thread-execution/#asynchronous-warpgroup-level-matrix-shape
-  constexpr int kMmaContractingBitwidth = 128;
+  // Minimum contracting dimension bitwidth expected by matrix instructions:
+  // Triton's NVIDIA MMA/WGMMA/tcgen05 lowering requires 256 bits
+  // (https://docs.nvidia.com/cuda/parallel-thread-execution/#asynchronous-warpgroup-level-matrix-shape),
+  // whereas AMD 32x32 MFMA instructions use a 128-bit K step.
+  const int mma_contracting_bitwidth =
+      device_description_.gpu_compute_capability().IsRocm() ? 128 : 256;
   /// TODO: b/395572776 - Triton currently requires at least 16 elements, but we
   // should be able to relax this and remove this limit here.
   constexpr int kTritonLowerLimit = 16;
   const int min_contracting_tile_size =
-      std::max(kMmaContractingBitwidth / operand_bitwidth_, kTritonLowerLimit);
+      std::max(mma_contracting_bitwidth / operand_bitwidth_, kTritonLowerLimit);
   VLOG(5) << "Computing min_contracting_tile_size: Based on bitwidth of "
           << operand_bitwidth_
           << ", min_contracting_tile_size = " << min_contracting_tile_size;
