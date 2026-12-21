@@ -134,7 +134,7 @@ jobs:
       # benchmark only compares with earlier runs when the same kind of worker
       # measured it, and the 8-GPU leaves need eight devices on one worker.
       COMMON_ARGS: >-
-        --config=rocm_ci_hermetic
+        --config=rocm_rbe_dev
         --strategy=TestRunner=remote
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_multigpu_8
@@ -143,12 +143,6 @@ jobs:
         --repo_env=ROCM_PATH=
         --repo_env=ROCM_DISTRO_URL=${{ matrix.mode.distro_url }}
         --repo_env=ROCM_DISTRO_HASH=${{ matrix.mode.distro_hash }}
-      ROCM_BB_CACHE_ARGS: >-
-        --remote_cache="grpcs://cas.bb-rbe.amd.com"
-        --tls_client_certificate="/data/bb-rbe-client.crt"
-        --tls_client_key="/data/bb-rbe-client.key"
-        --remote_timeout=3600
-        --remote_cache_compression
       MODE: ${{ matrix.mode.name }}
       # Stamp applied to every result row, so rows stay self-describing once
       # they are concatenated across runs for plotting.
@@ -188,7 +182,7 @@ jobs:
       - name: Generate required environment to run under hermetic rocm [${{ matrix.mode.name }}]
         working-directory: xla-src
         run: |
-          bazel_sandbox_dir="$(bazel info ${ROCM_BB_CACHE_ARGS} ${COMMON_ARGS} ${ROCM_DISTRO_ARGS} output_base)"
+          bazel_sandbox_dir="$(bazel --bazelrc=build_tools/rocm/rocm_xla.bazelrc info ${COMMON_ARGS} ${ROCM_DISTRO_ARGS} output_base)"
           ROCM_DIST="${bazel_sandbox_dir}/external/+rocm_configure_ext+local_config_rocm/rocm/rocm_dist"
           LD_LIBRARY_PATH="${ROCM_DIST}/lib:${ROCM_DIST}/lib/rocm_sysdeps/lib:${LD_LIBRARY_PATH}"
           echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
@@ -209,8 +203,7 @@ jobs:
             # tree. Read by the --run_under shim along with HLO_EVAL_GPUS.
             HLO_EVAL_GPUS="$n" \
             HLO_EVAL_OUT="$RUNNER_TEMP/raw/hlo_eval_${n}gpu" \
-            bazel run -c opt \
-              ${ROCM_BB_CACHE_ARGS} \
+            bazel --bazelrc=build_tools/rocm/rocm_xla.bazelrc run -c opt \
               ${COMMON_ARGS} \
               ${ROCM_DISTRO_ARGS} \
               --repo_env=LD_LIBRARY_PATH=${LD_LIBRARY_PATH} \
@@ -251,8 +244,7 @@ jobs:
             # --nocache_test_results: a cached PASS would republish an old
             # measurement. --remote_download_regex keeps the CSV coming back
             # from the worker under a future --remote_download_minimal.
-            bazel test -c opt \
-              ${ROCM_BB_CACHE_ARGS} \
+            bazel --bazelrc=build_tools/rocm/rocm_xla.bazelrc test -c opt \
               ${COMMON_ARGS} \
               ${ROCM_DISTRO_ARGS} \
               --test_env=LATENCY_LABEL="$MODE" \
