@@ -34,7 +34,8 @@ on:
   schedule:
     # 04:19 UTC daily - after the UTC day has rolled over, so the previous day
     # is complete and gets finalised on this run. Deliberately off the hour and
-    # clear of the 03:47 ci-metrics and 02:00 perf jobs.
+    # clear of the 03:47 ci-metrics job. The perf job starts at 18:23 but may
+    # still be running here: it owns a different runner, so they do not clash.
     - cron: '19 4 * * *'
   pull_request:
     branches:

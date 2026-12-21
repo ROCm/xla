@@ -52,6 +52,16 @@ XLA_SHA=$(git -C "$XLA_DIR" rev-parse --short=10 HEAD 2>/dev/null || echo nogit)
 git -C "$XLA_DIR" diff --quiet HEAD 2>/dev/null || XLA_SHA+=-dirty
 REPEATS=${REPEATS:-20} STAT=${STAT:-median} MAX_GPUS=${MAX_GPUS:-1}
 NOISY_PCT=${NOISY_PCT:-2} RETRY_NOISY=${RETRY_NOISY:-1}
+
+# FIRST=<model>[,<model>...] runs those models' leaves in their own bazel
+# invocation, before everything else, instead of letting Bazel schedule them
+# alongside the rest. Bazel gives no ordering control within one invocation, so
+# this is the only way to say "run this one on its own first". Use it when a
+# leaf behaves differently alone than in a full-suite run -- e.g. gpt_j_6b
+# training/2gpu passes in isolation but fails on a pinned host staging buffer
+# when run with the others. Results land in the same round as the rest, so the
+# summary is unchanged.
+FIRST=${FIRST:-}
 # ROCm as run_test.sh sets it (tarball: the checkout's rocm_redist.bzl
 # default), so both keep local_config_rocm as is in their shared output base.
 ROCM_ENV=(--repo_env=ROCM_PATH= --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
@@ -123,6 +133,9 @@ EOF
     if [ "${#files[@]}" -eq 0 ] || [ "${n:-1}" -gt "$MAX_GPUS" ]; then skipped=$((skipped + 1)); continue; fi
     mkdir -p "$XLA_DIR/$pkg/hlo_eval_tools/$rel/$leaf"
     ln -s "${files[@]}" "$XLA_DIR/$pkg/hlo_eval_tools/$rel/$leaf/"
+    # The leaf's own knobs travel with its modules; run_hlo_eval.sh reads them.
+    [ ! -f "$mdir/$leaf/hlo_eval.knobs" ] ||
+      ln -s "$mdir/$leaf/hlo_eval.knobs" "$XLA_DIR/$pkg/hlo_eval_tools/$rel/$leaf/"
     tags='"external", "gpu", "requires-gpu-amd", "requires-gpu-rocm", "manual"'
     [ "${n:-1}" -eq 1 ] || tags="$tags, \"multi_gpu\""
     cat >> "$XLA_DIR/$pkg/BUILD" <<EOF
@@ -146,7 +159,7 @@ done
 # would otherwise reach it.
 TEST_ENV=(--test_env=HLO_EVAL_REPEATS="$REPEATS" --test_env=STAT="$STAT"
           --test_env=XLA_FLAGS="${XLA_FLAGS:-}")
-for v in CMD_BUFFER ARG_MODE SETTLE_SEC REQUIRE_PARTITION; do
+for v in CMD_BUFFER ARG_MODE SETTLE_SEC REQUIRE_PARTITION RUNNER_ARGS; do
   [ -z "${!v+x}" ] || TEST_ENV+=(--test_env="$v=${!v}")
 done
 RESULTS_DIR=$(realpath -m "${RESULTS_DIR:-hlo_eval_results/$XLA_SHA-${MODELS//,/+}-$(date +%Y%m%d-%H%M%S)}")
@@ -171,8 +184,12 @@ CI_XLA_FLAGS=$(sed -n 's/.*--action_env=XLA_FLAGS="\([^"]*\)".*/\1/p' \
 [ -z "$CI_XLA_FLAGS" ] || CI_ACTION_ENV+=(--action_env=XLA_FLAGS="$CI_XLA_FLAGS")
 run_bazel() {
   # The same startup options as run_test.sh, so both use one server.
+  # No ci_* config: those exist to tag-filter a target pattern, and the targets
+  # here are listed explicitly. ci_single_gpu only added rocm_base, which
+  # rocm_ci_hermetic already pulls in via rocm_clang_hermetic.
+  #
   bazel "${STARTUP[@]}" --bazelrc="$PWD/build_tools/rocm/rocm_xla_ci.bazelrc" test \
-    --config=rocm_ci_hermetic --config=ci_single_gpu --config="${RBE:-rocm_rbe_dev}" \
+    --config=rocm_ci_hermetic --config="${RBE:-rocm_rbe_dev}" \
     --keep_going --test_output=errors --color=yes \
     --sandbox_add_mount_pair=/dev/null:/etc/ld.so.cache \
     --remote_download_minimal --remote_download_regex='.*/testlogs/_hlo_eval_rbe/.*' \
@@ -196,10 +213,29 @@ collect() {
 }
 
 rc=0
-TARGETS_TO_RUN=("${TARGETS[@]}")
-touch "$RESULTS_DIR/.round_start"
-run_bazel "$@" || rc=$?
-collect 1 "${TARGETS[@]}"
+FIRST_TARGETS=() REST_TARGETS=("${TARGETS[@]}")
+if [ -n "$FIRST" ]; then
+  FIRST_TARGETS=() REST_TARGETS=()
+  for t in "${TARGETS[@]}"; do
+    m=${t#//_hlo_eval_rbe/}; m=${m%%:*}
+    case ",$FIRST," in *",$m,"*) FIRST_TARGETS+=("$t") ;; *) REST_TARGETS+=("$t") ;; esac
+  done
+  [ "${#FIRST_TARGETS[@]}" -gt 0 ] ||
+    echo "rbe_hlo_eval.sh: warning: FIRST=$FIRST matched no model in this run" >&2
+fi
+if [ "${#FIRST_TARGETS[@]}" -gt 0 ]; then
+  echo "rbe_hlo_eval.sh: running first, on their own: ${FIRST_TARGETS[*]}" >&2
+  TARGETS_TO_RUN=("${FIRST_TARGETS[@]}")
+  touch "$RESULTS_DIR/.round_start"
+  run_bazel "$@" || rc=$?
+  collect 1 "${FIRST_TARGETS[@]}"
+fi
+if [ "${#REST_TARGETS[@]}" -gt 0 ]; then
+  TARGETS_TO_RUN=("${REST_TARGETS[@]}")
+  touch "$RESULTS_DIR/.round_start"
+  run_bazel "$@" || rc=$?
+  collect 1 "${REST_TARGETS[@]}"
+fi
 # Rerun leaves whose spread is too wide (failed leaves have no timings).
 for ((round = 2; round <= RETRY_NOISY + 1; round++)); do
   python3 -I "$HERE/hlo_eval_summarize.py" "$RESULTS_DIR" "$NOISY_PCT" > /dev/null

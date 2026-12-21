@@ -15,7 +15,7 @@
 #   <gpus>             1, 2, 4 or 8.
 #   <hlo_runner_main>  Path to the built multihost_hlo_runner binary.
 #   <results-dir>      Output dir for the per-model CSVs (created if missing).
-#   [num_repeats]      Executions per module (default 5); forwarded as-is.
+#   [num_repeats]      Executions per module (default 20); forwarded as-is.
 #
 # Produces:
 #   <results-dir>/*.csv   one CSV per model/leaf
@@ -37,7 +37,7 @@ die() { echo "error: $*" >&2; exit 2; }
 GPUS=$1
 RUNNER=$2
 OUT=$3
-REPEATS=${4:-5}
+REPEATS=${4:-20}
 
 case "$GPUS" in 1|2|4|8) ;; *) die "gpus must be 1, 2, 4 or 8 (got '$GPUS')" ;; esac
 

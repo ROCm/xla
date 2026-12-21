@@ -58,13 +58,9 @@ jobs:
 
   execute-xla-ut-sanitizers:
     needs: rocm-config
-    runs-on: amd-do-linux-xla-gpu-gfx950-dpx-1
+    runs-on: amd-do-linux-xla-gpu-gfx950-dpx-4
     timeout-minutes: 1860
     env:
-      # Both steps send their tests to BuildBarn - rocm_rbe_dev brings
-      # TestRunner=remote,local - so the runner itself needs no four GPUs: the
-      # multi-GPU ones go to BuildBarn's four-GPU pool, the same one the
-      # nightly pipeline uses.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
         --config=rocm_rbe_dev
@@ -74,7 +70,7 @@ jobs:
         --test_timeout=1800,7200,14400,21600
         --nocache_test_results
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
-        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4
+        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=default
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
         --repo_env=TF_ROCM_RBE_DOCKER_IMAGE=${{ needs.rocm-config.outputs.docker-image }}
         --bes_keywords=xla

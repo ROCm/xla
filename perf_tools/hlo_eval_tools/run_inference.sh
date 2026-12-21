@@ -16,7 +16,7 @@
 #   <gpus>             1, 2, 4 or 8.
 #   <hlo_runner_main>  Path to the built multihost_hlo_runner binary.
 #   <out>              Output dir (one CSV per model) or a .csv path.
-#   [num_repeats]      Executions per module (default 5); forwarded to run_hlo_eval.sh.
+#   [num_repeats]      Executions per module (default 20); forwarded to run_hlo_eval.sh.
 #
 # RESUME=1 (default) skips leaves whose CSV already exists, so the pass is
 # restartable. Leaves are run smallest-HLO first so SDXL / SD1.5 land last.
@@ -33,7 +33,7 @@ die() { echo "error: $*" >&2; exit 2; }
 GPUS=$1
 RUNNER=$2
 OUT=$3
-REPEATS=${4:-5}
+REPEATS=${4:-20}
 
 case "$GPUS" in 1|2|4|8) ;; *) die "gpus must be 1, 2, 4 or 8 (got '$GPUS')" ;; esac
 [ -x "$RUNNER" ] || die "runner not found or not executable: $RUNNER"

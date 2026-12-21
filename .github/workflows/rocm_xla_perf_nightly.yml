@@ -21,8 +21,10 @@ permissions:
 on:
   workflow_dispatch:
   schedule:
-    # Daily run at 02:00 UTC.
-    - cron: '00 2 * * *'
+    # Daily run at 18:00 UTC. The odd minute is deliberate: GitHub delays or
+    # drops schedules landing on the hour, when every repository's cron fires
+    # at once, so this sits clear of it like the other nightlies here do.
+    - cron: '23 18 * * *'
   pull_request:
     branches:
       - rocm-dev-infra
@@ -159,6 +161,27 @@ jobs:
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
     runs-on: amd-do-linux-xla-gpu-gfx950-dpx-1
+    # One mode walks all four device counts. Measured 2026-12-21 on
+    # linux_x64_multigpu_8 (MI350X, DPX/NPS2), 56 leaves per count, with the
+    # XLA build served from cache -- end to end per count, including the
+    # noisy-retry round:
+    #
+    #   1 GPU  23 min   2 GPU  38 min   4 GPU  54 min   8 GPU  72 min
+    #
+    # That is ~3h 7min at the repeats=5 those runs used; at the repeats=20
+    # below, ~3h 30min. Two things make a real run longer than that, and the
+    # timeout has to cover both:
+    #
+    #   - A leaf that fits fails fast; a leaf that *works* runs to completion.
+    #     mixtral_8x7b training/8gpu failed in 439s before its knob and takes
+    #     1937s with it, which alone makes the 8-GPU leg ~85-90 min.
+    #   - Buildbarn evicting a blob from its CAS forces a full local rebuild
+    #     (and can lose an attempt outright before that).
+    #
+    # Add the latency tool and more than one mode in the matrix and the job
+    # runs for many hours, so this is sized well above the measured figure
+    # rather than near it. GitHub's default would be 6h.
+    timeout-minutes: 960
     env:
       # Both pools are BuildBarn's eight-GPU one, unlike in the CI pipelines,
       # which keep single-GPU work on linux_x64_gpu. A benchmark is only
@@ -231,7 +254,7 @@ jobs:
       - name: Build and run multihost_hlo_runner [${{ matrix.mode.name }}]
         working-directory: xla-src
         env:
-          HLO_EVAL_REPEATS: 5
+          HLO_EVAL_REPEATS: 20
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
           # Every model is dumped at 1, 2, 4 and 8 GPUs for both training and

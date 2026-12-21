@@ -249,12 +249,77 @@ shardings (`devices=[...]` giving way to `{replicated}`). The MoE models need
 `sparse_matmul=false`: MaxText's default MoE path is a Pallas megablox kernel
 that lowers only in interpret mode on CPU, and the committed 8-GPU modules do
 not use it either — they carry no Pallas custom call and no `ragged-dot`, only
-plain `dot`.
+plain `dot`. This holds for every 1-GPU training leaf except the three re-dumped
+at a smaller memory footprint, which deliberately no longer match their
+multi-GPU siblings; see
+[Reduced-memory 1-GPU training modules](#reduced-memory-1-gpu-training-modules).
 The MaxText training modules of `llama3_8b`, `qwen3_14b` and `mixtral_8x7b` are
-reproduced byte for byte by MaxText `87331f618a` (see
+reproduced byte for byte by MaxText `87331f618a`, at each leaf's own flags (see
 [FP8 training modules](#fp8-training-modules)). Multi-GPU inference uses
 tensor-parallel for the MaxText LLMs and FSDP for everything else (see
 [Multi-GPU inference](#multi-gpu-inference)).
+
+#### Reduced-memory 1-GPU training modules
+
+The MaxText defaults the corpus is dumped at — batch 12, seq 2048, and
+`weight_dtype`/`grad_dtype: float32` (`dtype: bfloat16` is compute only) — put
+~16 bytes/param of resident state on the device. That floor, not activations, is
+what kept the larger LLM training modules off a device smaller than SPX, such as
+a ~144 GiB DPX partition. Three `training/1gpu` leaves are therefore dumped at
+reduced settings instead of the corpus defaults:
+
+| Leaf | Differs from the corpus defaults | Module |
+| --- | --- | :---: |
+| `llama3_8b` | `per_device_batch_size=4` | `module_0034` |
+| `qwen3_14b` | `per_device_batch_size=4`, `weight_dtype`/`grad_dtype=bfloat16` | `module_0034` |
+| `deepseek2_16b` | `per_device_batch_size=1`, `weight_dtype`/`grad_dtype=bfloat16` | `module_0038` |
+
+Only `training/1gpu` is affected; the 2/4/8-GPU leaves of all three are
+unchanged, so within each of these models the 1-GPU module is not comparable
+with its siblings, and its own history has a step change where it was replaced.
+
+Measured on MI355X gfx950 (SPX, 287.98 GiB), XLA `033c5976d6`, hermetic ROCm
+10.2.0, against a 129.6 GiB pool — a DPX device (~143.99 GiB) at
+`--gpu_client_mem_fraction=0.9`, emulated on SPX by halving the fraction:
+578.8 ms for `llama3_8b`, 1061.5 ms for `qwen3_14b`, 337.3 ms for
+`deepseek2_16b`. These are SPX timings at a DPX-sized *memory budget*; DPX also
+halves the XCDs, so they say only that the module fits, not what it would cost
+there.
+
+**On a device smaller than SPX these still need `--gpu_client_mem_fraction=0.9`,
+and the scripts cannot pass it.** `run_hlo_eval.sh` has no hook for extra runner
+flags, and `XLA_CLIENT_MEM_FRACTION` is a Python-layer variable
+`hlo_runner_main` does not read. At the 0.75 default a DPX device gives a 108
+GiB pool, which none of the three fit. Until a flag hook exists, run them
+directly:
+
+```sh
+HIP_VISIBLE_DEVICES=0 XLA_FLAGS='--xla_gpu_enable_command_buffer= ' \
+  hlo_runner_main --device_type=gpu --hlo_argument_mode=uninitialized \
+    --num_repeats=5 --profile_execution=true --gpu_client_mem_fraction=0.9 \
+    large_language_models/qwen3_14b/training/1gpu/*.txt
+```
+
+Which lever works depends on where a model's resident state sits relative to the
+pool. `llama3_8b` was at ~90 GiB resident, well under it, so activations were
+the binding term and batch alone fixed it. `qwen3_14b` was at ~123 GiB: batch
+did nothing (136.6 GiB at batch 12 *and* at batch 4, identical) and only cutting
+the dtype floor helped. `deepseek2_16b` needed both — bf16 dropped resident
+124 → 87.8 GiB, which moved it into the regime where batch helps, but bf16 alone
+still missed by 2.4 GiB.
+
+Three models have no setting that fits them this way. `mixtral_8x7b` and
+`mixtral_8x7b_fp8` still want 143.0 GiB at bf16 and batch 1, essentially the
+whole DPX device. `gp3_oss_20b` reached 139.6 GiB at fp32 and batch 1.
+`gpt_j_6b` is already at batch 4×128 with a maximum allocation of 803 MiB —
+pure state, and not a MaxText dump.
+
+**Peak demand is not monotonic in these knobs.** XLA re-schedules to whatever
+pool it is handed, so lowering the resident floor can raise total demand:
+`gp3_oss_20b` needed 139.6 GiB at fp32/bs1 but 162.2 GiB at bf16/bs1 — resident
+fell 11 GiB while the activation request rose from 11.87 to 45.31 GiB. Likewise
+`qwen3_14b` demanded 136.6 GiB from a 129.6 GiB pool but 110.0 GiB from a 108
+GiB one. Measure each combination; do not extrapolate.
 
 `alphafold3` and `colabfold` training is the one part of the corpus not dumped
 from a published training pipeline — neither model has one. Their training step
@@ -273,12 +338,12 @@ use: no module in `science/` carries a non-Shardy custom call.
 
 | Model | Training (GPUs) | Inference (GPUs) | Source / notes |
 | --- | :---: | :---: | --- |
-| `llama3_8b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText; tensor-parallel; prefill + generate |
-| `deepseek2_16b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText MLA; decode needs `mla_naive_kvcache=False` |
+| `llama3_8b` | 1‡ / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText; tensor-parallel; prefill + generate |
+| `deepseek2_16b` | 1‡ / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText MLA; decode needs `mla_naive_kvcache=False` |
 | `gemma3_4b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8† | MaxText. **† the 8-GPU inference modules are a modified gemma3-4b** (`base_num_kv_heads=8`, i.e. MHA) — stock gemma3-4b has 4 KV heads, which 8-way tensor-parallel cannot shard. Not comparable with its own 1/2/4-GPU modules. |
 | `gp3_oss_20b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText (gpt-oss-20b); 1-GPU training too large to replay on one GPU |
 | `mixtral_8x7b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText; 1-GPU inference leaf has 2 prefill buckets + generate; 1-GPU training too large to replay on one GPU |
-| `qwen3_14b` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText |
+| `qwen3_14b` | 1‡ / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MaxText |
 | `llama3_8b_fp8` | 1 / 2 / 4 / 8 | — | MaxText `quantization=fp8`; see [FP8 training modules](#fp8-training-modules) |
 | `mixtral_8x7b_fp8` | 1 / 2 / 4 / 8 | — | MaxText `quantization=fp8`; 1-GPU too large to replay on one GPU |
 | `qwen3_14b_fp8` | 1 / 2 / 4 / 8 | — | MaxText `quantization=fp8` |
@@ -305,6 +370,11 @@ use: no module in `science/` carries a non-Shardy custom call.
 | `lgssm_filter_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan Kalman filter |
 | `lgssm_smoother_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan RTS smoother |
 | `lgssm_sgd` | 1 / 2 / 4 / 8 | — | dynamax; one SGD step on the LGSSM marginal log-likelihood |
+
+`‡` marks a `training/1gpu` leaf dumped at reduced batch and/or `bfloat16`
+weights and gradients rather than the corpus defaults, so that it fits a device
+smaller than SPX; see
+[Reduced-memory 1-GPU training modules](#reduced-memory-1-gpu-training-modules).
 
 `—` in Inference means the FP8 variants are training-only. For the 5
 `state_space_models/` rows, `—` instead means this
@@ -585,7 +655,7 @@ selection and per-leaf CSV naming — behind three arguments:
 - `<out>` — a **directory** (one CSV per leaf, e.g.
   `large_language_models_llama3_8b_inference_8gpu.csv`) **or** a path ending in
   `.csv` (all results append into that single file).
-- `[num_repeats]` — executions per module (default 5; the warmup is skipped).
+- `[num_repeats]` — executions per module (default 20; the warmup is skipped).
 
 ```bash
 # Whole suite -> one CSV per model+workload under results/
@@ -614,9 +684,130 @@ Behavior is tunable with environment variables:
 | `ORDER` | `size` | `size` profiles smallest-HLO leaves first (fast models first, biggest last); `path` = alphabetical. |
 | `ARG_MODE` | `uninitialized` | The runner's `--hlo_argument_mode`. |
 | `SETTLE_SEC` | `2` | Seconds paused between runner processes so GPU memory is reclaimed (helps back-to-back multi-GPU runs). |
+| `RUNNER_ARGS` | empty | Extra `hlo_runner_main` flags, word-split and appended after the ones built here, so they override them. For flags with no env of their own, e.g. `RUNNER_ARGS=--gpu_client_mem_fraction=0.9` to size the BFC pool (the default 0.75 of a ~144 GiB DPX device gives a 107.99 GiB pool). |
 | `CAPTURE_RESOLVED_XLA_FLAGS` | `false` | `true` enables `gpu_compiler` VLOG(1) for the first runner process and records its resolved `DebugOptions`; later invocations retain normal logging. |
 | `INPUT_FORMAT` | `hlo` | `hlo` profiles the `*.txt`/`*.hlo` modules; `stablehlo` profiles the `*.mlirbc` artifacts written by `convert_hlo_to_stablehlo.py` (see below). |
 | `XLA_TRANSLATE`, `STABLEHLO_TRANSLATE` | next to the runner in the same `bazel-bin` | Tools used to lower `*.mlirbc` to HLO when the runner lacks `--input_format=stablehlo`. Build them at the runner's revision. |
+
+### Per-leaf knobs (`hlo_eval.knobs`)
+
+A leaf that only runs under particular flags can carry them next to its
+modules, so every runner picks them up without the caller having to remember:
+
+```
+perf_tools/hlo_eval_tools/large_language_models/gemma3_4b/training/1gpu/
+    module_0033.jit_train_step.before_optimizations.txt
+    hlo_eval.knobs
+```
+
+`KEY = value` lines, `#` comments. Three keys are honoured — `XLA_FLAGS`,
+`RUNNER_ARGS` and `SKIP` — and any other warns and is ignored, as does a line
+with no `=`. The file is **parsed, never sourced** — it is corpus data, not a
+script. For the two flag keys the leaf's values are applied first and the
+caller's environment is appended after, so both are last-wins and an explicit
+`XLA_FLAGS=...` on the command line still overrides the file.
+`run_hlo_eval.sh` prints a `knobs:` line whenever it applies one, and
+`rbe_hlo_eval.sh` stages the file alongside the modules so it reaches RBE
+workers too.
+
+`SKIP = <reason>` drops the leaf, for modules that cannot fit the device at
+all. **`RUN_SKIPPED=1` overrides it**, so a skip is a default rather than a
+wall: re-testing on a bigger device, or after a change meant to fix it, needs
+no edit to the corpus. A skipped leaf is `SKIPPED` in `summary.tsv`, distinct
+from the `NO_DATA` of a leaf that tried and failed — but note it still reports
+PASSED to Bazel, so count TSV rows, not Bazel results, when checking coverage.
+
+Twenty-seven leaves carry knob files today, all under `large_language_models/`
+and all written against DPX/NPS2 workers (~143.99 GiB per device, so the
+runner's 0.75 default gives a 107.99 GiB pool). They are per device count —
+a leaf's 1-GPU knob says nothing about its 8-GPU one, and in several cases the
+two contradict each other outright. Counts: 11 at 1 GPU, 7 at 2, 4 at 4, 5 at 8.
+
+#### 1 GPU
+
+Six set flags to make a leaf fit (below), and five set `SKIP`. All ten LLM
+training leaves except `flan_t5_large` OOM at the 0.75 default; with these
+knobs the 1-GPU training suite runs 24 of 28 leaves. Each file records the
+ladder behind its value:
+
+| Leaf | Knob | Module | ms |
+| --- | --- | --- | ---: |
+| `gemma3_4b` | `XLA_FLAGS=--xla_gpu_memory_limit_slop_factor=85` | corpus | 1532 |
+| `llama3_8b` | `RUNNER_ARGS=--gpu_client_mem_fraction=0.95` | **re-dump**, batch 4 | 1288 |
+| `llama3_8b_fp8` | `RUNNER_ARGS=--gpu_client_mem_fraction=0.95` | corpus | 3184 |
+| `deepseek2_16b` | `RUNNER_ARGS=--gpu_client_mem_fraction=0.95` | **re-dump**, bf16 + batch 1 | 719 |
+| `qwen3_14b` | `RUNNER_ARGS=--gpu_client_mem_fraction=0.95` | **re-dump**, bf16 + batch 4 | 2280 |
+| `qwen3_14b_fp8` | `RUNNER_ARGS=--gpu_client_mem_fraction=0.95` | **re-dump**, bf16 + batch 1 | 643 |
+
+**Four of these leaves are reduced-memory re-dumps, not MaxText defaults**, because
+their stock modules do not fit one DPX device under any setting tested. Their own
+2/4/8-GPU siblings are still the stock configuration, so those four leaves are not
+comparable with the rest of their series, and a perf history spanning the switch
+steps for a configuration reason rather than a performance one.
+
+`gemma3_4b` is the only leaf the slop factor reaches: its peak is activations
+(43.36 GiB resident vs a 67.81 GiB request), so a trimmed scheduler budget fits it
+in the stock pool — 90 misses by ~174 MiB, 80 also works but is slower. Everywhere
+else **slop changes nothing**: measured over the full matrix (0.90/0.95/0.97 x
+with/without slop=85), every other leaf returned a byte-identical failing request
+with and without it. That is why the five fraction leaves carry no slop setting.
+
+Prefer 0.95 over 0.97: the higher fraction recovers nothing extra, leaves only
+~4 GiB for driver context, and makes `gp3_oss_20b` expand to fill the pool (its
+request collapses from 11.87 GiB to 4.22 MiB).
+
+Five leaves carry `SKIP` instead, because nothing recovers them on a DPX device.
+With them skipped the whole 1-GPU suite — 28 inference and 28 training leaves —
+runs with no failures:
+
+| Leaf | Why it cannot fit |
+| --- | --- |
+| `mixtral_8x7b` `training/1gpu` | 56.02 GiB request invariant under mem_fraction 0.75-0.97, slop 80-95, batch 12->1 and seq 2048->512; bf16 reaches 142.99 GiB, still ~the whole device. Structural to the MoE path. |
+| `mixtral_8x7b_fp8` `training/1gpu` | Same; fp8 applies to the matmuls, not the binding buffer. |
+| `mixtral_8x7b` `inference/1gpu` | A larger pool makes it *worse*: 56.00+56.00=112 GiB at 0.75, but 112.00+56.00=168 GiB at 0.95. Not module contention — one prefill module alone needs ~168 GiB. |
+| `gp3_oss_20b` `training/1gpu` | Resident grows to fill any pool (139.67 of 139.67 at 0.97, then dies on 4.22 MiB). bf16 makes it far worse (240.85 GiB total). |
+| `gpt_j_6b` `training/1gpu` | ~96 GiB of fp32 weights/grads/adam at batch 4x128; an HF dump, so no MaxText knob applies. |
+
+**Do not use `optimizer_memory_host_offload` to make these green.** It does fix
+`gp3_oss_20b`'s device side (resident 127.77 -> 36.79 GiB), but XLA's host
+offloader then converted 1222 instructions to *host compute* — the leaf would
+stop measuring the GPU. Raising `XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB` to 256 GB
+only moved the failure to a 156.89 GiB device request.
+
+These five need a larger device (SPX rather than DPX) or more than one GPU, and
+are the argument for keeping such a leg in the nightly.
+
+#### 2, 4 and 8 GPUs
+
+Sharding changes which leaves bind and why, so the knobs do not carry over.
+All measured on Buildbarn `linux_x64_multigpu_8` (MI350X, DPX/NPS2), XLA
+033c5976d6. Each knob below was verified on its own leaf; the 4- and 8-GPU
+suites have not been re-run end to end since their last knobs landed:
+
+| Leaf | 2 GPU | 4 GPU | 8 GPU |
+| --- | --- | --- | --- |
+| `gpt_j_6b` `training` | `RUNNER_ARGS=0.95` + host 128 GB | host 128 GB | *none needed* |
+| `qwen3_14b` `training` | `RUNNER_ARGS=0.95` | — | — |
+| `qwen3_14b_fp8` `training` | `RUNNER_ARGS=0.95` | — | — |
+| `deepseek2_16b` `training` | **re-dump**, bf16 (no flag) | — | — |
+| `llama3_8b` `training` | — | — | host 128 GB |
+| `llama3_8b_fp8` `training` | — | — | host 128 GB |
+| `gp3_oss_20b` `training` | `SKIP` | `SKIP` | `RUNNER_ARGS=0.95` |
+| `mixtral_8x7b` `training` | `SKIP` | `SKIP` | `RUNNER_ARGS=0.95` |
+| `mixtral_8x7b_fp8` `training` | `SKIP` | `SKIP` | `RUNNER_ARGS=0.95` |
+
+Three things in that table are easy to get wrong:
+
+- **`gp3_oss_20b` and the two mixtrals reverse at 8 GPUs.** At 1-4 GPUs a
+  bigger pool made them *worse* (the request grew to absorb it), which is why
+  they are skipped there; at 8 GPUs resident finally collapses and a 0.95 pool
+  fits them. Do not propagate either conclusion across device counts.
+- **The host-pool knob is not about device memory.** `gpt_j_6b` needs it at 2
+  and 4 GPUs but not at 8; `llama3_8b`/`_fp8` need it only at 8. The failure
+  is a pinned host staging buffer against the runner's 64 GB default, and it
+  migrates between leaves as sharding changes transfer sizes.
+- **`deepseek2_16b` `training/2gpu` is a re-dump, not stock**, so it is not
+  comparable with its own 4/8-GPU siblings.
 
 ### Whole-corpus passes by device count
 
@@ -716,11 +907,12 @@ about a quarter of the samples are disturbed, before the median moves.
 |---|---|---|
 | `REPEATS`, `STAT` | `20`, `median` | Executions per module (the first is the warmup) and the CSV statistic. |
 | `NOISY_PCT`, `RETRY_NOISY` | `2`, `1` | Noise threshold (% of median) and reruns of noisy leaves. |
+| `FIRST` | (unset) | `FIRST=<model>[,<model>...]` runs those models' leaves in their own Bazel invocation, before the rest. Bazel gives no ordering control within one invocation, so this is the only way to say "on its own, first". For leaves that behave differently alone than in a full run — `gpt_j_6b` `training/2gpu` passes in isolation but fails on a pinned host staging buffer when scheduled alongside the others. Results land in the same round, so the summary is unchanged. |
 | `MAX_GPUS` | `1` | Leaves needing more GPUs are skipped; 2+ GPU leaves use the `linux_x64_multi4` pool (unverified). |
 | `XLA_OUTPUT_BASE` | the checkout's default | Bazel output base; set it if `$HOME` is on NFS. |
 | `XLA_DIR` | `.` | Same as `--xla <dir>`. |
 | `RESULTS_DIR`, `RBE` | see above, `rocm_rbe_dev` | Results directory and RBE config. |
-| `CMD_BUFFER`, `ARG_MODE`, `SETTLE_SEC`, `XLA_FLAGS` | `run_hlo_eval.sh`'s | Forwarded when set. |
+| `CMD_BUFFER`, `ARG_MODE`, `SETTLE_SEC`, `RUNNER_ARGS`, `XLA_FLAGS` | `run_hlo_eval.sh`'s | Forwarded when set. |
 | `REQUIRE_PARTITION` | (unset) | e.g. `DPX`: fail on a worker whose compute partition differs, before running. |
 
 Measured on the Buildbarn single-GPU pool (MI350, DPX partitions; 4 runs of the
@@ -762,7 +954,10 @@ than that of the oldest XLA that has to read them.
 
 `convert_hlo_to_stablehlo.py` converts the collected modules. Build its tools at
 the XLA revision that produced the HLO (`rocm-jaxlib-v0.10.2` for the current
-corpus, see [Collected results](#collected-results)):
+corpus, see [Collected results](#collected-results)). The three
+[reduced-memory 1-GPU](#reduced-memory-1-gpu-training-modules) artifacts were
+instead produced by tools built at `033c5976d6`, which was first checked to
+reproduce an untouched corpus artifact byte for byte:
 
 ```bash
 bazel build -c opt //xla/hlo/translate:xla-translate //xla/mlir_hlo:mlir-hlo-opt \

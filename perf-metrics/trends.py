@@ -89,14 +89,29 @@ LATENCY_METRICS = (
     ("p50_us", "Median (p50)", "us"),
 )
 
-# The leaves `run_1gpu_perf.sh` emits, in the order the page shows them: the
-# tab order, and the column order on the overview. The two are separate suites,
-# and training leads because it is the larger of the two -- its HLO carries the
-# backward pass, the gradient all-reduce and the optimizer update, none of which
-# inference runs, so it is where a compiler change shows up first.
+# The leaves `run_perf.sh` emits, in the order the page shows them: the tab
+# order, and the column order on the overview. The nightly measures every model
+# at 1, 2, 4 and 8 GPUs for both suites, so there is one leaf per
+# workload+device count. Training leads because it is the larger suite -- its
+# HLO carries the backward pass, the gradient all-reduce and the optimizer
+# update, none of which inference runs, so it is where a compiler change shows
+# up first.
+#
+# `training` is the pre-split name: training used to be a flat leaf before the
+# corpus was dumped at 1/2/4/8 GPUs, so runs from before that emit
+# `<model>_training.csv` rather than `<model>_training_1gpu.csv`. Both are
+# listed so a page spanning the rename still shows the older runs; leaves that
+# do not appear in the data are dropped below.
 LEAVES = (
-    ("training", "Training"),
-    ("inference_1gpu", "Inference"),
+    ("training_1gpu", "Training 1 GPU"),
+    ("training_2gpu", "Training 2 GPU"),
+    ("training_4gpu", "Training 4 GPU"),
+    ("training_8gpu", "Training 8 GPU"),
+    ("training", "Training (pre-split)"),
+    ("inference_1gpu", "Inference 1 GPU"),
+    ("inference_2gpu", "Inference 2 GPU"),
+    ("inference_4gpu", "Inference 4 GPU"),
+    ("inference_8gpu", "Inference 8 GPU"),
 )
 
 # What `doc["series"][mode]` carries. The page reads one field per mode: the

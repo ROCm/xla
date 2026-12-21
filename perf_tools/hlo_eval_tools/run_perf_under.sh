@@ -22,7 +22,7 @@
 #   HLO_EVAL_OUT       Output dir for the per-model CSVs. Required, and must be
 #                      absolute: `bazel run` starts the command in the runfiles
 #                      tree, not in the directory bazel was invoked from.
-#   HLO_EVAL_REPEATS   Executions per module (default 5).
+#   HLO_EVAL_REPEATS   Executions per module (default 20).
 #   HLO_EVAL_GPUS      Device count: 1, 2, 4 or 8 (default 1).
 
 set -uo pipefail
@@ -38,4 +38,4 @@ esac
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-exec "$HERE/run_perf.sh" "${HLO_EVAL_GPUS:-1}" "$1" "$HLO_EVAL_OUT" "${HLO_EVAL_REPEATS:-5}"
+exec "$HERE/run_perf.sh" "${HLO_EVAL_GPUS:-1}" "$1" "$HLO_EVAL_OUT" "${HLO_EVAL_REPEATS:-20}"
