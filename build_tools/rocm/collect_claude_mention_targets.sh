@@ -34,6 +34,12 @@
 #     since that's a new, distinct ask.
 #
 # Each qualifying comment is classified by the issue it's on:
+#   - "priority": the issue carries `rocm-infra-error` or `rbe-node-health`
+#     and the instructions start with "priority", "prioritize",
+#     "reprioritize" or "deprioritize" (any case, -ise too). Checked first,
+#     so a priority request never reaches the code-changing skills. Handled
+#     by handle-priority-request; mention marker:
+#     `<!-- claude-priority-mention:INSTRUCTIONS_HASH -->`.
 #   - "ci_failure": the issue carries the `rocm-infra-error` label, its
 #     body carries a `<!-- rocm-nightly-failure:SIGNATURE -->` marker
 #     (never the title - see collect_claude_debug_targets.sh for why: the
@@ -63,7 +69,9 @@
 #
 # Output:
 #   A single compact JSON array on stdout (diagnostics on stderr). Each
-#   element has `type: "ci_failure"` and {issue_number, comment_id,
+#   element has `type: "priority"` and {issue_number, comment_id,
+#   commenter_login, instructions, instructions_hash}, or
+#   `type: "ci_failure"` and {issue_number, comment_id,
 #   commenter_login, job_name, step_name, repository, head_sha, failure_url,
 #   run_id, job_id, instructions, instructions_hash, base_branch}, or
 #   `type: "general"` and {issue_number, comment_id, commenter_login,
@@ -104,6 +112,7 @@ set -euo pipefail
 # Repository hosting the monitored runs and the per-failure issues.
 CI_REPO="ROCm/xla"
 LABEL="rocm-infra-error"
+NODE_HEALTH_LABEL="rbe-node-health"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -120,7 +129,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # cross-repository PR, in which case this falls back to the plain
 # "main"-based general target exactly as before.
 process_comment() {
-    local ISSUE_NUMBER="$1" COMMENT_ID="$2" COMMENT_BODY="$3" ISSUE_BODY="$4" ISSUE_HAS_LABEL="$5" ALL_COMMENTS_TEXT="$6" COMMENTER_LOGIN="$7" PR_BRANCH_NAME="$8" PR_HEAD_SHA="$9"
+    local ISSUE_NUMBER="$1" COMMENT_ID="$2" COMMENT_BODY="$3" ISSUE_BODY="$4" ISSUE_HAS_LABEL="$5" ALL_COMMENTS_TEXT="$6" COMMENTER_LOGIN="$7" PR_BRANCH_NAME="$8" PR_HEAD_SHA="$9" ISSUE_IS_INFRA="${10}"
 
     echo "Checking comment ${COMMENT_ID} on issue #${ISSUE_NUMBER}" >&2
 
@@ -166,6 +175,25 @@ process_comment() {
 
     local INSTRUCTIONS_HASH MENTION_MARKER
     INSTRUCTIONS_HASH=$(printf '%s' "$INSTRUCTIONS" | sha256sum | cut -c1-12)
+
+    if [ "$ISSUE_IS_INFRA" = "true" ] \
+        && printf '%s' "$INSTRUCTIONS" | head -n1 | grep -qiP '^((re|de)-?)?prioriti[sz]e\b|^priority\b'; then
+        if printf '%s' "$ALL_COMMENTS_TEXT" | grep -qF "<!-- claude-priority-mention:${INSTRUCTIONS_HASH} -->"; then
+            echo "  -> this exact priority request was already handled, skipping" >&2
+            return
+        fi
+        echo "  -> queued (priority): ${INSTRUCTIONS}" >&2
+        jq -nc \
+            --arg issue_number "$ISSUE_NUMBER" \
+            --arg comment_id "$COMMENT_ID" \
+            --arg commenter_login "$COMMENTER_LOGIN" \
+            --arg instructions "$INSTRUCTIONS" \
+            --arg instructions_hash "$INSTRUCTIONS_HASH" \
+            '{type: "priority", issue_number: $issue_number, comment_id: $comment_id,
+              commenter_login: $commenter_login,
+              instructions: $instructions, instructions_hash: $instructions_hash}'
+        return
+    fi
     if [ "$IS_CI_FAILURE" = true ]; then
         MENTION_MARKER="<!-- rocm-nightly-claude-mention:${SIGNATURE}:${INSTRUCTIONS_HASH} -->"
     else
@@ -295,6 +323,8 @@ COMMENTER_LOGIN="$4"
 ISSUE_JSON=$(gh issue view "$ISSUE_NUMBER" --repo "$CI_REPO" --json body,labels)
 ISSUE_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body')
 ISSUE_HAS_LABEL=$(printf '%s' "$ISSUE_JSON" | jq --arg l "$LABEL" '[.labels[].name] | any(. == $l)')
+ISSUE_IS_INFRA=$(printf '%s' "$ISSUE_JSON" | jq --arg a "$LABEL" --arg b "$NODE_HEALTH_LABEL" \
+    '[.labels[].name] | any(. == $a or . == $b)')
 ALL_COMMENTS_TEXT=$(gh api --paginate "/repos/${CI_REPO}/issues/${ISSUE_NUMBER}/comments" | jq -r '[.[].body] | join("\n")')
 
 # Is ISSUE_NUMBER actually a PR? (issue_comment fires for PR comments too -
@@ -315,7 +345,7 @@ if [ "$IS_PR" = "true" ]; then
     fi
 fi
 
-TARGET=$(process_comment "$ISSUE_NUMBER" "$COMMENT_ID" "$COMMENT_BODY" "$ISSUE_BODY" "$ISSUE_HAS_LABEL" "$ALL_COMMENTS_TEXT" "$COMMENTER_LOGIN" "$PR_BRANCH_NAME" "$PR_HEAD_SHA")
+TARGET=$(process_comment "$ISSUE_NUMBER" "$COMMENT_ID" "$COMMENT_BODY" "$ISSUE_BODY" "$ISSUE_HAS_LABEL" "$ALL_COMMENTS_TEXT" "$COMMENTER_LOGIN" "$PR_BRANCH_NAME" "$PR_HEAD_SHA" "$ISSUE_IS_INFRA")
 if [ -n "$TARGET" ]; then
     TARGETS=$(printf '%s' "$TARGETS" | jq -c --argjson t "$TARGET" '. + [$t]')
 fi

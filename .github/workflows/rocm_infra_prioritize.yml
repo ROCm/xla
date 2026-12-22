@@ -1,0 +1,126 @@
+# Copyright 2026 The OpenXLA Authors. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
+
+# Priorities for the issues rocm_infra_monitor.yml opens (rocm-infra-error,
+# rbe-node-health), as priority:P0..P3 labels. Reads the issues only - the
+# monitor itself is unaware of this job. Claude (prioritize-infra-issues)
+# ranks every open issue by recurrence across recent nightlies, age, outcome
+# and duplicates: on the hourly run when some issue has no priority yet, and
+# on every issue once a day.
+
+name: ROCm Infra Issue Prioritization
+permissions:
+  contents: read
+  issues: write
+  id-token: write  # Required by claude-code-action for OIDC auth.
+
+env:
+  MONITORED_WORKFLOWS: "rocm_xla_ci_nightly.yml rocm_xla_ci_sanitizers.yml"
+  # Recent completed runs of each monitored workflow to scan for recurrence.
+  LOOKBACK_RUNS: "7"
+  # UTC hour of the daily full re-rank, after the nightlies usually finish.
+  RERANK_HOUR: "07"
+
+on:
+  schedule:
+    # Off the hour, so issues the hourly monitor run opens are picked up.
+    - cron: "30 * * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/rocm_infra_prioritize.yml"
+      - "build_tools/rocm/collect_prioritize_input.sh"
+      - "build_tools/rocm/apply_priorities.sh"
+      - "build_tools/rocm/set_issue_priority.sh"
+      - ".claude/skills/prioritize-infra-issues/**"
+
+concurrency:
+  group: rocm-infra-prioritize
+  cancel-in-progress: false
+
+jobs:
+  prioritize:
+    name: Prioritize infra issues
+    # The only pool that can reach the LLM gateway.
+    runs-on: build-only-xla
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+          persist-credentials: false
+
+      - name: Collect open issues
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_tools/rocm/collect_prioritize_input.sh \
+            "${GITHUB_REPOSITORY}" "${LOOKBACK_RUNS}" prioritize_prompt.txt open_issues.json
+          cat open_issues.json
+          UNRANKED=$(jq '[.[] | select(.priority == "")] | length' open_issues.json)
+          TOTAL=$(jq 'length' open_issues.json)
+          RANK=false
+          if [ "$TOTAL" -gt 0 ] && { [ "$UNRANKED" -gt 0 ] \
+              || [ "$(date -u +%H)" = "$RERANK_HOUR" ] \
+              || [ "${{ github.event_name }}" != "schedule" ]; }; then
+            RANK=true
+          fi
+          echo "Open: ${TOTAL}, without priority: ${UNRANKED}, rank: ${RANK}"
+          echo "rank=${RANK}" >> "$GITHUB_OUTPUT"
+
+      - name: Ask Claude to prioritize
+        if: steps.collect.outputs.rank == 'true'
+        timeout-minutes: 10
+        uses: anthropics/claude-code-action@v1
+        env:
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          ANTHROPIC_CUSTOM_HEADERS: |
+            Ocp-Apim-Subscription-Key: ${{ secrets.LLM_GATEWAY_KEY }}
+            user: ${{ secrets.USER_NTID }}
+          ANTHROPIC_MODEL: "Claude-Sonnet-5.5"
+          ANTHROPIC_DEFAULT_OPUS_MODEL: "Claude-Opus-5.5"
+          ANTHROPIC_DEFAULT_SONNET_MODEL: "Claude-Sonnet-5.5"
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: "Claude-Haiku-5.5"
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          anthropic_api_key: "sk-ant-dummy-gateway-key"
+          allowed_bots: "github-actions[bot]"
+          show_full_output: true
+          prompt: |
+            Run the /prioritize-infra-issues skill.
+            INPUT_FILE: prioritize_prompt.txt
+            OUTPUT_FILE: claude_priorities.json
+          claude_args: |
+            --allowedTools "Skill,Read,Write"
+            --max-turns 8
+          settings: |
+            {
+              "hasCompletedOnboarding": true
+            }
+
+      - name: Show proposed priorities
+        if: steps.collect.outputs.rank == 'true'
+        run: cat claude_priorities.json 2>/dev/null || echo "(no answer)"
+
+      # A PR run only shows what it would do; it never touches issues.
+      - name: Apply priorities
+        if: steps.collect.outputs.rank == 'true' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_tools/rocm/apply_priorities.sh \
+            open_issues.json claude_priorities.json "${GITHUB_REPOSITORY}"

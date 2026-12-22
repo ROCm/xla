@@ -23,7 +23,10 @@
 # different approach, devise a new solution) or `general` (an ordinary
 # issue - answer a question, investigate something, build/test/debug
 # something, or make a code change), and dispatched to the matching skill:
-# respond-to-mention or respond-to-issue respectively. Keeping this
+# respond-to-mention or respond-to-issue respectively. A third type,
+# `priority` (`@claude priority/prioritize/deprioritize ...` on an infra
+# issue), only sets the issue's priority:Px label via
+# handle-priority-request and never changes code. Keeping this
 # separate from rocm_infra_monitor.yml meant cross-cutting
 # `if: github.event_name != 'issue_comment'` gates on the unrelated jobs
 # just to keep a skipped job's outputs from reaching `fromJson` - a sign
@@ -62,6 +65,7 @@ jobs:
     outputs:
       ci_failure_targets: ${{ steps.collect.outputs.ci_failure_targets }}
       general_targets: ${{ steps.collect.outputs.general_targets }}
+      priority_targets: ${{ steps.collect.outputs.priority_targets }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,6 +86,80 @@ jobs:
             "${ISSUE_NUMBER}" "${COMMENT_ID}" "${COMMENT_BODY}" "${COMMENT_AUTHOR}")
           echo "ci_failure_targets=$(printf '%s' "$TARGETS" | jq -c '[.[] | select(.type == "ci_failure")]')" >> "$GITHUB_OUTPUT"
           echo "general_targets=$(printf '%s' "$TARGETS" | jq -c '[.[] | select(.type == "general")]')" >> "$GITHUB_OUTPUT"
+          echo "priority_targets=$(printf '%s' "$TARGETS" | jq -c '[.[] | select(.type == "priority")]')" >> "$GITHUB_OUTPUT"
+
+  prioritize_mention:
+    name: "Prioritize: issue #${{ matrix.issue_number }}"
+    needs: collect_mention_targets
+    if: needs.collect_mention_targets.outputs.priority_targets != '[]'
+    # The only pool that can reach the LLM gateway.
+    runs-on: build-only-xla
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.collect_mention_targets.outputs.priority_targets) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEBUG_PIPELINE_REF }}
+          persist-credentials: false
+
+      - name: Prepare request input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTER: ${{ matrix.commenter_login }}
+          INSTRUCTIONS: ${{ matrix.instructions }}
+        run: |
+          build_tools/rocm/collect_prioritize_input.sh \
+            "${GITHUB_REPOSITORY}" 7 issues_context.txt open_issues.json
+          {
+            echo "=== Request ==="
+            echo "Issue: #${{ matrix.issue_number }}"
+            echo "Requested by: @${REQUESTER}"
+            echo "Request: ${INSTRUCTIONS}"
+            echo
+            cat issues_context.txt
+          } > priority_request.txt
+
+      - name: Ask Claude to handle the priority request
+        timeout-minutes: 5
+        uses: anthropics/claude-code-action@v1
+        env:
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          ANTHROPIC_CUSTOM_HEADERS: |
+            Ocp-Apim-Subscription-Key: ${{ secrets.LLM_GATEWAY_KEY }}
+            user: ${{ secrets.USER_NTID }}
+          ANTHROPIC_MODEL: "Claude-Sonnet-5.5"
+          ANTHROPIC_DEFAULT_OPUS_MODEL: "Claude-Opus-5.5"
+          ANTHROPIC_DEFAULT_SONNET_MODEL: "Claude-Sonnet-5.5"
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: "Claude-Haiku-5.5"
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          anthropic_api_key: "sk-ant-dummy-gateway-key"
+          allowed_bots: "github-actions[bot]"
+          show_full_output: true
+          prompt: |
+            Run the /handle-priority-request skill.
+            INPUT_FILE: priority_request.txt
+            OUTPUT_FILE: claude_priority_request.json
+          claude_args: |
+            --allowedTools "Skill,Read,Write"
+            --max-turns 6
+          settings: |
+            {
+              "hasCompletedOnboarding": true
+            }
+
+      - name: Apply priority and reply
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_tools/rocm/apply_priority_request.sh \
+            "${{ matrix.issue_number }}" "${{ matrix.commenter_login }}" \
+            "${{ matrix.instructions_hash }}" claude_priority_request.json "${GITHUB_REPOSITORY}"
 
   respond_to_mention:
     # Only the `ci_failure`-typed entries - see collect_mention_targets's
