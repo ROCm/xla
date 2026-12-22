@@ -243,26 +243,31 @@ def PromoteShuffleToDPPPass
 
 def VirtualizeSubKernelPass
     : Pass<"xla-gpu-virtualize-sub-kernel", "mlir::ModuleOp"> {
-  let summary = "Virtualizes a lowered LLVM/NVVM sub-kernel for horizontal fusion.";
+  let summary = "Virtualizes a lowered LLVM/NVVM/ROCDL sub-kernel for horizontal fusion.";
 
   let description = [{
-    Transforms a lowered sub-kernel module (in the `llvm` and `nvvm` dialects)
-    into a virtualized sub-kernel ready to be spliced into a horizontal fusion
-    launcher module:
+    Transforms a lowered sub-kernel module (in the `llvm` dialect with `nvvm`
+    or `rocdl` ops) into a virtualized sub-kernel ready to be spliced into a
+    horizontal fusion launcher module:
       1. Strips trailing scratch pointer arguments when the entry function has
          more arguments than `expected_num_tensor_args`.
       2. Appends `%rel_bid_i32 : i32` to the entry function signature.
-      3. Replaces `nvvm.read.ptx.sreg.ctaid.{x,y,z}` and `nctaid.{x,y,z}` ops
-         using `%rel_bid_i32` (clamping to `[0, total_blocks - 1]` with
+      3. Replaces `nvvm.read.ptx.sreg.ctaid.{x,y,z}` / `rocdl.workgroup.id.*`
+         ops using `%rel_bid_i32` (clamping to `[0, total_blocks - 1]` with
          `llvm.intr.umin`, assuming the caller guards
-         `%rel_bid_i32 < total_blocks`, and delinearizing for 2D/3D grids).
-      4. Replaces `nvvm.read.ptx.sreg.tid.{x,y,z}` and `ntid.{x,y,z}` ops
+         `%rel_bid_i32 < total_blocks`, and delinearizing for 2D/3D grids), and
+         `nvvm.read.ptx.sreg.nctaid.{x,y,z}` / `__ockl_get_num_groups` calls
+         with constants.
+      4. Replaces `nvvm.read.ptx.sreg.tid.{x,y,z}` / `rocdl.workitem.id.*` ops
          from 1D `tid.x` (clamping to `[0, sub_threads - 1]` with
          `llvm.intr.umin`, assuming the caller guards `tid.x < sub_threads`, and
-         delinearizing for 2D/3D thread blocks).
+         delinearizing for 2D/3D thread blocks), and
+         `nvvm.read.ptx.sreg.ntid.{x,y,z}` / `__ockl_get_local_size` calls with
+         constants.
       5. Rewrites 0-operand `nvvm.barrier` ops to partial-CTA
          `nvvm.barrier id = 0 number_of_threads = %sub_threads` when the
-         sub-kernel uses fewer threads than `max_threads`.
+         sub-kernel uses fewer threads than `max_threads`. ROCDL barriers stay
+         as they are; such a sub-kernel must cover whole waves.
       6. Packs private `addrspace(3)` globals into 16-byte-aligned byte offsets
          of external `@global_smem` and records the sub-kernel's total shared
          memory requirement in `"xla.shared_memory_bytes"` on the module.
@@ -271,6 +276,7 @@ def VirtualizeSubKernelPass
   let dependentDialects = [
     "mlir::LLVM::LLVMDialect",
     "mlir::NVVM::NVVMDialect",
+    "mlir::ROCDL::ROCDLDialect",
   ];
 
   let options = [
