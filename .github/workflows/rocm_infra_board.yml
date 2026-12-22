@@ -1,0 +1,149 @@
+# Copyright 2026 The OpenXLA Authors. All Rights Reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ============================================================================
+
+# Kanban board and priorities for the issues rocm_infra_monitor.yml opens
+# (rocm-infra-error, rbe-node-health). Reads the issues only - the monitor
+# itself knows nothing about the board.
+#   - Every hour: each open issue's card goes to the column its labels and
+#     comments imply (collect_board_input.sh), and its priority:Px label is
+#     mirrored onto the card.
+#   - When an issue has no priority yet, and once a day for all of them,
+#     Claude (prioritize-infra-issues) ranks every open issue P0-P3 using
+#     recurrence across recent nightlies, age, outcome and duplicates.
+#
+# Board, one-time setup:
+#   1. Create an org project (Projects v2) under ROCm, Board layout, and link
+#      it to ROCm/xla (repo -> Projects -> Link a project).
+#   2. Status field options, in column order: Triage, Analyzing,
+#      Fix proposed, PR open, Needs human, Duplicate, Done.
+#   3. Single-select field "Priority" with options P0, P1, P2, P3. In the
+#      board view, sort by Priority.
+#   4. Text field "Auto status" (can be hidden): the column this job last
+#      set, so a card moved by hand stays put until the issue moves on.
+#   5. Project workflows: enable "Item closed" -> Done.
+#   6. Repo variable ROCM_INFRA_PROJECT_NUMBER (the number in the project
+#      URL) and, if not ROCm, ROCM_INFRA_PROJECT_OWNER.
+#   7. Repo secret ROCM_INFRA_PROJECT_TOKEN: a GitHub App installation token
+#      or fine-grained PAT with read/write org Projects access (the workflow
+#      GITHUB_TOKEN cannot write org projects).
+# Without 6 and 7 the job still keeps the priority:Px labels up to date.
+
+name: ROCm Infra Issue Board
+permissions:
+  contents: read
+  issues: write
+  id-token: write  # Required by claude-code-action for OIDC auth.
+
+env:
+  MONITORED_WORKFLOWS: "rocm_xla_ci_nightly.yml rocm_xla_ci_sanitizers.yml"
+  # Recent completed runs of each monitored workflow to scan for recurrence.
+  LOOKBACK_RUNS: "7"
+  # UTC hour of the daily full re-rank, after the nightlies usually finish.
+  RERANK_HOUR: "07"
+  PROJECT_OWNER: ${{ vars.ROCM_INFRA_PROJECT_OWNER || 'ROCm' }}
+  PROJECT_NUMBER: ${{ vars.ROCM_INFRA_PROJECT_NUMBER }}
+
+on:
+  schedule:
+    # Off the hour, so issues the hourly monitor run opens are picked up.
+    - cron: "30 * * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/rocm_infra_board.yml"
+      - "build_tools/rocm/collect_board_input.sh"
+      - "build_tools/rocm/sync_issue_board.sh"
+      - "build_tools/rocm/update_issue_board.sh"
+      - ".claude/skills/prioritize-infra-issues/**"
+
+concurrency:
+  group: rocm-infra-board
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync infra issues to the board
+    # The only pool that can reach the LLM gateway.
+    runs-on: build-only-xla
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+          persist-credentials: false
+
+      - name: Collect open issues
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_tools/rocm/collect_board_input.sh \
+            "${GITHUB_REPOSITORY}" "${LOOKBACK_RUNS}" prioritize_prompt.txt open_issues.json
+          cat open_issues.json
+          UNRANKED=$(jq '[.[] | select(.priority == "")] | length' open_issues.json)
+          TOTAL=$(jq 'length' open_issues.json)
+          RANK=false
+          if [ "$TOTAL" -gt 0 ] && { [ "$UNRANKED" -gt 0 ] \
+              || [ "$(date -u +%H)" = "$RERANK_HOUR" ] \
+              || [ "${{ github.event_name }}" != "schedule" ]; }; then
+            RANK=true
+          fi
+          echo "Open: ${TOTAL}, without priority: ${UNRANKED}, rank: ${RANK}"
+          echo "rank=${RANK}" >> "$GITHUB_OUTPUT"
+
+      - name: Ask Claude to prioritize
+        if: steps.collect.outputs.rank == 'true'
+        timeout-minutes: 10
+        uses: anthropics/claude-code-action@v1
+        env:
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          ANTHROPIC_CUSTOM_HEADERS: |
+            Ocp-Apim-Subscription-Key: ${{ secrets.LLM_GATEWAY_KEY }}
+            user: ${{ secrets.USER_NTID }}
+          ANTHROPIC_MODEL: "Claude-Sonnet-5.5"
+          ANTHROPIC_DEFAULT_OPUS_MODEL: "Claude-Opus-5.5"
+          ANTHROPIC_DEFAULT_SONNET_MODEL: "Claude-Sonnet-5.5"
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: "Claude-Haiku-5.5"
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          anthropic_api_key: "sk-ant-dummy-gateway-key"
+          allowed_bots: "github-actions[bot]"
+          show_full_output: true
+          prompt: |
+            Run the /prioritize-infra-issues skill.
+            INPUT_FILE: prioritize_prompt.txt
+            OUTPUT_FILE: claude_priorities.json
+          claude_args: |
+            --allowedTools "Skill,Read,Write"
+            --max-turns 8
+          settings: |
+            {
+              "hasCompletedOnboarding": true
+            }
+
+      - name: Show proposed priorities
+        if: steps.collect.outputs.rank == 'true'
+        run: cat claude_priorities.json 2>/dev/null || echo "(no answer)"
+
+      # A PR run only shows what it would do; it never touches issues.
+      - name: Sync board
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ secrets.ROCM_INFRA_PROJECT_TOKEN }}
+        run: |
+          build_tools/rocm/sync_issue_board.sh \
+            open_issues.json claude_priorities.json "${GITHUB_REPOSITORY}"
