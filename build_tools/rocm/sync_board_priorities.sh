@@ -55,8 +55,13 @@ PROJECT_TOKEN="${PROJECT_TOKEN:-}"
 
 warn() { echo "Warning: $*" >&2; }
 
-if [ -z "$PROJECT_NUMBER" ] || [ -z "$PROJECT_TOKEN" ]; then
-    echo "Board not configured (PROJECT_NUMBER/PROJECT_TOKEN unset), nothing to sync." >&2
+if [ -z "$PROJECT_NUMBER" ]; then
+    echo "No board configured (PROJECT_NUMBER is empty), nothing to sync." >&2
+    exit 0
+fi
+if [ -z "$PROJECT_TOKEN" ]; then
+    # A workflow command, so that the run page shows it as an annotation.
+    echo "::warning title=Infra board not updated::No token for project ${PROJECT_OWNER}#${PROJECT_NUMBER}, so priorities were not copied to it. The priority labels are not affected. If the token step failed with \"permissions requested are not granted to this installation\", the repo-management GitHub App lacks the organization permission \"Projects: Read and write\"." >&2
     exit 0
 fi
 

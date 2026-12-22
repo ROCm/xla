@@ -164,7 +164,7 @@ jobs:
       # The repo-management GitHub App, scoped down to org Projects only
       # (GITHUB_TOKEN cannot write org projects). If the app lacks that
       # permission the board is skipped; the labels are already set.
-      - name: Create GitHub App token for the board
+      - name: Get board token from the existing repo-management app
         id: board-token
         if: ${{ !cancelled() }}
         continue-on-error: true
