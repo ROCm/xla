@@ -24,6 +24,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -83,8 +84,8 @@ thread_local absl::InlinedVector<uint64_t, 4> tls_stream_stack = {0};
 // Thread-local ROCTX range stack. roctxRangePushA/Pop are thread-local by
 // definition and the rocprofiler marker callback runs synchronously on the
 // calling thread, so this needs no lock -- which matters because the HIP API
-// callback reads the current label on EVERY HIP call. Dies with the thread,
-// so no per-thread bookkeeping outlives it.
+// callback reads the current label on EVERY traced HIP call. Dies with the
+// thread, so no per-thread bookkeeping outlives it.
 thread_local std::vector<RoctxFrame> tls_roctx_stack;
 
 // Returns the PCI address of each HIP device, in HIP order.
@@ -170,6 +171,124 @@ bool isCopyApi(uint32_t id) {
   }
   return false;
 }
+
+// The HIP calls that queue a kernel, copy or fill. The collector exports a HIP
+// call only with its GPU row, so tracing only these loses no host row and
+// spares every other call rocprofiler's API tracing (calls that take a stream
+// still pass its HIP_STREAM wrapper). A GPU row whose call is missing here,
+// e.g. a copy API newer than the oldest supported headers, can still be
+// exported without its call.
+#define HIP_OP(name) ROCPROFILER_HIP_RUNTIME_API_ID_##name
+constexpr rocprofiler_tracing_operation_t kHipOpsWithGpuWork[] = {
+    // Kernel and graph launches.
+    HIP_OP(hipLaunchKernel),
+    HIP_OP(hipLaunchKernel_spt),
+    HIP_OP(hipExtLaunchKernel),
+    HIP_OP(hipLaunchKernelExC),
+    HIP_OP(hipLaunchByPtr),
+    HIP_OP(hipLaunchCooperativeKernel),
+    HIP_OP(hipLaunchCooperativeKernel_spt),
+    HIP_OP(hipLaunchCooperativeKernelMultiDevice),
+    HIP_OP(hipExtLaunchMultiKernelMultiDevice),
+    HIP_OP(hipModuleLaunchKernel),
+    HIP_OP(hipExtModuleLaunchKernel),
+    HIP_OP(hipHccModuleLaunchKernel),
+    HIP_OP(hipModuleLaunchCooperativeKernel),
+    HIP_OP(hipModuleLaunchCooperativeKernelMultiDevice),
+    HIP_OP(hipDrvLaunchKernelEx),
+    HIP_OP(hipGraphLaunch),
+    HIP_OP(hipGraphLaunch_spt),
+    // Stream memory operations, which run as blit kernels.
+    HIP_OP(hipStreamWriteValue32),
+    HIP_OP(hipStreamWriteValue64),
+    HIP_OP(hipStreamWaitValue32),
+    HIP_OP(hipStreamWaitValue64),
+    HIP_OP(hipStreamBatchMemOp),
+    // Copies.
+    HIP_OP(hipDrvMemcpy2DUnaligned),
+    HIP_OP(hipDrvMemcpy3D),
+    HIP_OP(hipDrvMemcpy3DAsync),
+    HIP_OP(hipMemcpy),
+    HIP_OP(hipMemcpy_spt),
+    HIP_OP(hipMemcpy2D),
+    HIP_OP(hipMemcpy2D_spt),
+    HIP_OP(hipMemcpy2DArrayToArray),
+    HIP_OP(hipMemcpy2DAsync),
+    HIP_OP(hipMemcpy2DAsync_spt),
+    HIP_OP(hipMemcpy2DFromArray),
+    HIP_OP(hipMemcpy2DFromArray_spt),
+    HIP_OP(hipMemcpy2DFromArrayAsync),
+    HIP_OP(hipMemcpy2DFromArrayAsync_spt),
+    HIP_OP(hipMemcpy2DToArray),
+    HIP_OP(hipMemcpy2DToArray_spt),
+    HIP_OP(hipMemcpy2DToArrayAsync),
+    HIP_OP(hipMemcpy2DToArrayAsync_spt),
+    HIP_OP(hipMemcpy3D),
+    HIP_OP(hipMemcpy3D_spt),
+    HIP_OP(hipMemcpy3DAsync),
+    HIP_OP(hipMemcpy3DAsync_spt),
+    HIP_OP(hipMemcpy3DBatchAsync),
+    HIP_OP(hipMemcpy3DPeer),
+    HIP_OP(hipMemcpy3DPeerAsync),
+    HIP_OP(hipMemcpyAsync),
+    HIP_OP(hipMemcpyAsync_spt),
+    HIP_OP(hipMemcpyAtoA),
+    HIP_OP(hipMemcpyAtoD),
+    HIP_OP(hipMemcpyAtoH),
+    HIP_OP(hipMemcpyAtoHAsync),
+    HIP_OP(hipMemcpyBatchAsync),
+    HIP_OP(hipMemcpyDtoA),
+    HIP_OP(hipMemcpyDtoD),
+    HIP_OP(hipMemcpyDtoDAsync),
+    HIP_OP(hipMemcpyDtoH),
+    HIP_OP(hipMemcpyDtoHAsync),
+    HIP_OP(hipMemcpyFromArray),
+    HIP_OP(hipMemcpyFromArray_spt),
+    HIP_OP(hipMemcpyFromSymbol),
+    HIP_OP(hipMemcpyFromSymbol_spt),
+    HIP_OP(hipMemcpyFromSymbolAsync),
+    HIP_OP(hipMemcpyFromSymbolAsync_spt),
+    HIP_OP(hipMemcpyHtoA),
+    HIP_OP(hipMemcpyHtoAAsync),
+    HIP_OP(hipMemcpyHtoD),
+    HIP_OP(hipMemcpyHtoDAsync),
+    HIP_OP(hipMemcpyParam2D),
+    HIP_OP(hipMemcpyParam2DAsync),
+    HIP_OP(hipMemcpyPeer),
+    HIP_OP(hipMemcpyPeerAsync),
+    HIP_OP(hipMemcpyToArray),
+    HIP_OP(hipMemcpyToSymbol),
+    HIP_OP(hipMemcpyToSymbol_spt),
+    HIP_OP(hipMemcpyToSymbolAsync),
+    HIP_OP(hipMemcpyToSymbolAsync_spt),
+    HIP_OP(hipMemcpyWithStream),
+    // Fills.
+    HIP_OP(hipMemset),
+    HIP_OP(hipMemset_spt),
+    HIP_OP(hipMemset2D),
+    HIP_OP(hipMemset2D_spt),
+    HIP_OP(hipMemset2DAsync),
+    HIP_OP(hipMemset2DAsync_spt),
+    HIP_OP(hipMemset3D),
+    HIP_OP(hipMemset3D_spt),
+    HIP_OP(hipMemset3DAsync),
+    HIP_OP(hipMemset3DAsync_spt),
+    HIP_OP(hipMemsetAsync),
+    HIP_OP(hipMemsetAsync_spt),
+    HIP_OP(hipMemsetD8),
+    HIP_OP(hipMemsetD8Async),
+    HIP_OP(hipMemsetD16),
+    HIP_OP(hipMemsetD16Async),
+    HIP_OP(hipMemsetD32),
+    HIP_OP(hipMemsetD32Async),
+    HIP_OP(hipMemsetD2D8),
+    HIP_OP(hipMemsetD2D8Async),
+    HIP_OP(hipMemsetD2D16),
+    HIP_OP(hipMemsetD2D16Async),
+    HIP_OP(hipMemsetD2D32),
+    HIP_OP(hipMemsetD2D32Async),
+};
+#undef HIP_OP
 
 // ----------------------------------------------------------------------------
 // Stub implementations for RocmTracer static functions expected by
@@ -674,7 +793,7 @@ static void hip_stream_callback(rocprofiler_callback_tracing_record_t record,
 }
 
 // External correlation ID request callback. rocprofiler-SDK invokes it on the
-// calling thread for every HIP API call, kernel dispatch and memory copy.
+// calling thread for each traced HIP API call, kernel dispatch and memory copy.
 // HIP API records get the thread's TraceMe id: TraceMe keys host lines by
 // tsl::Env::GetCurrentThreadId(), and XProf groups a HIP launch into a step
 // only when it shares the step's line, while the record's own thread_id is the
@@ -739,8 +858,8 @@ absl::Status RocmTracer::InitProfiling(void* tool_data) {
 
   ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
       rocprofiler_configure_buffer_tracing_service(
-          context_, ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API, nullptr, 0,
-          buffer_)));
+          context_, ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API,
+          kHipOpsWithGpuWork, std::size(kHipOpsWithGpuWork), buffer_)));
 
   ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
       rocprofiler_configure_buffer_tracing_service(
@@ -788,13 +907,10 @@ absl::Status RocmTracer::InitProfiling(void* tool_data) {
   VLOG(1) << "rocprofiler start hip_stream_ctx";
 
   {
-    const rocprofiler_tracing_operation_t* hip_ops = nullptr;
-    size_t hip_ops_count = 0;
-
     ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
         rocprofiler_configure_callback_tracing_service(
-            context_, ROCPROFILER_CALLBACK_TRACING_HIP_RUNTIME_API, hip_ops,
-            hip_ops_count,
+            context_, ROCPROFILER_CALLBACK_TRACING_HIP_RUNTIME_API,
+            kHipOpsWithGpuWork, std::size(kHipOpsWithGpuWork),
             [](rocprofiler_callback_tracing_record_t record,
                rocprofiler_user_data_t*, void*) {
               if (record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER) {
