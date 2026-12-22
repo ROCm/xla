@@ -43,6 +43,7 @@ on:
       - ".github/workflows/rocm_infra_prioritize.yml"
       - "build_tools/rocm/collect_prioritize_input.sh"
       - "build_tools/rocm/apply_priorities.sh"
+      - "build_tools/rocm/set_issue_priority.sh"
       - ".claude/skills/prioritize-infra-issues/**"
 
 concurrency:

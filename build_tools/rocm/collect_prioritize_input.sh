@@ -28,9 +28,12 @@
 #   lookback_runs:   how many recent completed runs of each workflow in
 #                    MONITORED_WORKFLOWS to scan for recurrences.
 #   data_out_file:   the skill's INPUT_FILE.
-#   issues_out_file: JSON array of {number, priority} for every open issue,
-#                    priority being its current priority:Px label or "".
-#                    apply_priorities.sh touches only these issues.
+#   issues_out_file: JSON array of {number, priority, pinned} for every open
+#                    issue: priority is its current priority:Px label or "",
+#                    pinned whether the latest `<!-- rocm-infra-priority-pin:
+#                    Px|none -->` comment marker (written by
+#                    apply_priority_request.sh) pins it. apply_priorities.sh
+#                    touches only these issues, and never pinned ones.
 #
 # Env:
 #   MONITORED_WORKFLOWS: space-separated workflow file names to scan.
@@ -120,7 +123,12 @@ printf '%s' "$ISSUES" | jq -c '.[]' | while IFS= read -r ISSUE; do
         | grep -m1 -oE '\*\*Outcome:\*\* .*' | sed 's/\*\*Outcome:\*\* //' || true)
     HAS_PR=$(printf '%s' "$COMMENTS" | jq -r 'any(.[]; .body | contains("[draft PR]("))')
     HUMAN_COMMENTS=$(printf '%s' "$COMMENTS" | jq -r '[.[] | select(.user.type != "Bot")] | length')
-    jq -cn --argjson n "$NUMBER" --arg p "$PRIORITY" '{number: $n, priority: $p}' >> "$ISSUE_LINES"
+    PIN=$(printf '%s' "$COMMENTS" \
+        | jq -r '[.[].body | scan("<!-- rocm-infra-priority-pin:(P[0-3]|none) -->") | .[0]] | last // "none"')
+    PINNED=false
+    [ "$PIN" != "none" ] && PINNED=true
+    jq -cn --argjson n "$NUMBER" --arg p "$PRIORITY" --argjson pinned "$PINNED" \
+        '{number: $n, priority: $p, pinned: $pinned}' >> "$ISSUE_LINES"
 
     DUPLICATES=$(printf '%s' "$ISSUES" | jq -r --arg p "Likely duplicate of #${NUMBER}:" \
         '[.[] | select(.title | startswith($p)) | "#\(.number)"] | join(", ")')
@@ -138,6 +146,7 @@ printf '%s' "$ISSUES" | jq -c '.[]' | while IFS= read -r ISSUE; do
         echo "--- Issue #${NUMBER} ---"
         echo "Title: ${TITLE}"
         echo "Labels: ${LABELS}"
+        echo "Pinned by a human request: ${PINNED}"
         echo "Signature: ${SIGNATURE:-n/a}"
         echo "Age: ${AGE_DAYS} days (opened ${CREATED%%T*}, last activity ${UPDATED%%T*})"
         echo "Recurrence: ${RECURRENCE}"

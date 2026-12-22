@@ -16,12 +16,13 @@
 #
 # Applies the prioritize-infra-issues skill's (untrusted) output: on every
 # issue whose priority changed, sets the priority:Px label (removing any
-# other) and comments the reason.
+# other) and comments the reason. Issues pinned by an `@claude priority`
+# request (handle-priority-request) are never changed here.
 #
 # Usage: apply_priorities.sh <issues_json_file> <results_json_file> <ci_repo>
 #
 # Args:
-#   issues_json_file:  {number, priority} array from
+#   issues_json_file:  {number, priority, pinned} array from
 #                      collect_prioritize_input.sh; only these issues are
 #                      touched.
 #   results_json_file: the skill's answer, a JSON array of
@@ -57,7 +58,8 @@ fi
 # Only changed priorities; the last valid answer wins if the model repeats
 # an issue.
 CHANGES=$(printf '%s' "$RAW_RESULTS" | jq -c --argjson issues "$ISSUES" '
-    ($issues | map({key: (.number | tostring), value: .priority}) | from_entries) as $current
+    ($issues | map(select(.pinned | not) | {key: (.number | tostring), value: .priority})
+        | from_entries) as $current
     | [.[] | select(type == "object")
         | .issue_number |= tostring
         | select($current[.issue_number] != null)
@@ -68,27 +70,6 @@ CHANGES=$(printf '%s' "$RAW_RESULTS" | jq -c --argjson issues "$ISSUES" '
 ')
 echo "$(printf '%s' "$CHANGES" | jq 'length') of $(printf '%s' "$ISSUES" | jq 'length') issue priorities changed." >&2
 
-priority_color() {
-    case "$1" in
-        P0) echo "b60205" ;;
-        P1) echo "d93f0b" ;;
-        P2) echo "fbca04" ;;
-        P3) echo "c5def5" ;;
-    esac
-}
-priority_description() {
-    case "$1" in
-        P0) echo "Infra monitor priority: blocks the nightly, fix now" ;;
-        P1) echo "Infra monitor priority: real regression, fix this week" ;;
-        P2) echo "Infra monitor priority: important, not urgent" ;;
-        P3) echo "Infra monitor priority: low impact or one-off" ;;
-    esac
-}
-for P in P0 P1 P2 P3; do
-    "${SCRIPT_DIR}/ensure_issue_label.sh" "$CI_REPO" "priority:${P}" \
-        "$(priority_color "$P")" "$(priority_description "$P")"
-done
-
 printf '%s' "$CHANGES" | jq -c '.[]' | while IFS= read -r ENTRY; do
     NUMBER=$(printf '%s' "$ENTRY" | jq -r '.issue_number')
     PRIORITY=$(printf '%s' "$ENTRY" | jq -r '.priority')
@@ -96,10 +77,7 @@ printf '%s' "$CHANGES" | jq -c '.[]' | while IFS= read -r ENTRY; do
     REASON=$(printf '%s' "$ENTRY" | jq -r '.reason // ""' | head -n1 | cut -c1-500)
 
     echo "  #${NUMBER}: ${PREVIOUS:-none} -> ${PRIORITY}" >&2
-    EDIT_ARGS=(--add-label "priority:${PRIORITY}")
-    [ -n "$PREVIOUS" ] && EDIT_ARGS+=(--remove-label "priority:${PREVIOUS}")
-    gh issue edit "$NUMBER" --repo "$CI_REPO" "${EDIT_ARGS[@]}" >/dev/null 2>&1 \
-        || { echo "Warning: could not relabel #${NUMBER}" >&2; continue; }
+    "${SCRIPT_DIR}/set_issue_priority.sh" "$CI_REPO" "$NUMBER" "$PRIORITY" || continue
     gh issue comment "$NUMBER" --repo "$CI_REPO" \
         --body "**Priority:** ${PREVIOUS:-none} -> **${PRIORITY}**. ${REASON}" >/dev/null \
         || echo "Warning: could not comment on #${NUMBER}" >&2

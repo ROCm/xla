@@ -33,6 +33,9 @@ restates both on their own labeled lines - read them from there.
      where the work stands, not how urgent it is, except where the rubric
      says otherwise.
    - `Open duplicates pointing here` counts as more affected configs.
+   - `Pinned by a human request: true` means a person set this priority
+     through `@claude priority`. Return its current priority unchanged; it
+     is still useful as a reference point for ranking the others.
 3. Keep the current priority unless the evidence supports a change. Churn
    costs reviewers attention: move an issue only when a rubric rule clearly
    puts it at another level, and name that rule in the reason.
