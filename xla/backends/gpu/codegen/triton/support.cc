@@ -1014,6 +1014,9 @@ CodegenDecision IsTritonSupportedInstructionImpl(
     case HloOpcode::kScan:
       return CanTritonHandleScan(instr, gpu_version);
     case HloOpcode::kTopK: {
+      if (!gpu_version.IsRocm()) {
+        return CodegenDecision::Forbid("Triton TopK requires ROCm.");
+      }
       const auto& topk = *Cast<HloTopKInstruction>(&instr);
       return CanTritonHandleTopK(topk.operand(0)->shape(), topk.k(),
                                  topk.largest());
@@ -1197,6 +1200,9 @@ CodegenDecision CanTritonHandleTopK(const Shape& input_shape, int64_t k,
   if (input_shape.dimensions().empty()) {
     return CodegenDecision::Forbid("TopK needs an input of rank >= 1.");
   }
+  if (ShapeUtil::IsZeroElementArray(input_shape)) {
+    return CodegenDecision::Forbid("TopK requires a nonempty input.");
+  }
   const int64_t n = input_shape.dimensions().back();
   if (k < 1 || k > kMaxK) {
     return CodegenDecision::Forbid(
@@ -1239,7 +1245,8 @@ CodegenDecision IsTritonSupportedComputation(
       // is supported for scan and variadic reduce results.
       continue;
     }
-    if (instruction->opcode() == HloOpcode::kGetTupleElement &&
+    if (gpu_compute_capability.IsRocm() &&
+        instruction->opcode() == HloOpcode::kGetTupleElement &&
         instruction->operand(0)->opcode() == HloOpcode::kTopK) {
       // The values and indices of a TopK are emitted together and picked by
       // index.

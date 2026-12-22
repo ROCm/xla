@@ -3789,6 +3789,22 @@ std::string ParamToStringTopK(
 
 TEST_P(TopKTest, TopK) {
   auto [data_type, cc, largest] = GetParam();
+  if (!cc.IsRocm()) {
+    const std::string kHloTestTemplate = absl::Substitute(
+        R"(
+ENTRY triton_computation {
+  operand = $$0[11,33,77] parameter(0)
+  ROOT topk_op = ($$0[11,33,10], s32[11,33,10]) topk(operand), k=10, largest=$0
+})",
+        largest);
+    ASSERT_OK_AND_ASSIGN(TestedInstruction ti,
+                         ParseTemplateAndGetInstruction(
+                             kHloTestTemplate, data_type, HloOpcode::kTopK));
+    RunSupportTestMultipleOutputTiles(
+        std::move(ti),
+        /*output_tile_sizes=*/{{2, 2, 1}, {2, 2, 1}}, cc);
+    return;
+  }
   const std::string kHloTestTemplate = absl::Substitute(
       R"(
 ENTRY triton_computation {
@@ -3815,6 +3831,19 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::ValuesIn(AllOpSupportedTypes(HloOpcode::kTopK)),
         ::testing::ValuesIn(AllDevicesToTest()), ::testing::Bool()),
     ParamToStringTopK);
+
+TEST(TopKShapeSupportTest, RejectsEmptyInputs) {
+  for (PrimitiveType type : {F32, BF16}) {
+    EXPECT_FALSE(CanTritonHandleTopK(ShapeUtil::MakeShape(type, {0, 64}), 8,
+                                     /*largest=*/true));
+    EXPECT_FALSE(CanTritonHandleTopK(ShapeUtil::MakeShape(type, {4, 0, 64}), 8,
+                                     /*largest=*/true));
+    EXPECT_FALSE(CanTritonHandleTopK(ShapeUtil::MakeShape(type, {4, 0}), 8,
+                                     /*largest=*/true));
+    EXPECT_TRUE(CanTritonHandleTopK(ShapeUtil::MakeShape(type, {4, 1, 64}), 8,
+                                    /*largest=*/true));
+  }
+}
 
 TEST(TopKShapeSupportTest, LimitsOfKAndRowLength) {
   auto shape = [](int64_t n) { return ShapeUtil::MakeShape(F32, {8, n}); };

@@ -16,7 +16,6 @@ limitations under the License.
 #ifndef XLA_BACKENDS_GPU_HLO_TRANSFORMS_TOPK_REWRITER_TRITON_H_
 #define XLA_BACKENDS_GPU_HLO_TRANSFORMS_TOPK_REWRITER_TRITON_H_
 
-#include <cstdint>
 #include <utility>
 
 #include "absl/container/flat_hash_set.h"
@@ -27,6 +26,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/pass/hlo_pass_interface.h"
 #include "xla/service/hlo_cost_analysis.h"
+#include "xla/shape.h"
 #include "xla/stream_executor/device_description.h"
 
 namespace xla {
@@ -37,17 +37,13 @@ namespace gpu {
 bool HasValidStaticTopKShapes(const HloInstruction& instr);
 
 // Returns true for a static F32 or BF16 "TopK" call with a descending
-// total-order comparator, supported shape and GPU, and Triton TopK enabled.
-// The specializer and late decomposer leave these calls for the rewriter.
+// total-order comparator, supported shape, ROCm target, and Triton TopK
+// enabled. Require a feasible one-row tile before skipping the ordinary
+// fallback. The splitter can supply the proposed input shape of a chunk or
+// merge before creating any instructions.
 bool IsTritonTopKCandidate(const HloInstruction& instr,
-                           const se::GpuComputeCapability& gpu_version);
-
-// Like `IsTritonTopKCandidate`, but as if the rows of `instr` had `row_length`
-// elements. TopKSplitter uses it for the chunks of rows that are too long for
-// one tile.
-bool IsTritonTopKCandidateWithRowLength(
-    const HloInstruction& instr, int64_t row_length,
-    const se::GpuComputeCapability& gpu_version);
+                           const se::DeviceDescription& device_info,
+                           const Shape* planned_input = nullptr);
 
 // Rewrites each "TopK" custom call that `IsTritonTopKCandidate` accepts into a
 // custom fusion of a TopK op, code-generated with the Triton fusion emitter.

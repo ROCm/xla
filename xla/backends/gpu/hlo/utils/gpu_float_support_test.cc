@@ -801,7 +801,7 @@ ENTRY main {
   }
 }
 
-TEST_F(FloatSupportTest, BF16TopKIsOnlyKeptInsideTritonFusions) {
+TEST_F(FloatSupportTest, BF16TopKIsOnlyKeptInsideRocmTritonFusions) {
   constexpr absl::string_view kFusion = R"(
 HloModule module
 
@@ -833,7 +833,7 @@ ENTRY main {
     ASSERT_OK_AND_ASSIGN(
         auto triton,
         ParseAndReturnVerifiedModule(absl::Substitute(kFusion, "__triton")));
-    EXPECT_FALSE(Normalize(triton.get(), cc, BF16, F32));
+    EXPECT_EQ(Normalize(triton.get(), cc, BF16, F32), !cc.IsRocm());
     ASSERT_OK_AND_ASSIGN(auto custom,
                          ParseAndReturnVerifiedModule(
                              absl::Substitute(kFusion, kCustomFusionKind)));

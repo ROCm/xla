@@ -131,6 +131,9 @@ class TritonTopKTestBase : public HloPjRtGpuTestBase {
  protected:
   void SetUp() override {
     HloPjRtGpuTestBase::SetUp();
+    if (!device_description().gpu_compute_capability().IsRocm()) {
+      GTEST_SKIP() << "Triton TopK routing is enabled only on ROCm.";
+    }
     absl::Status triton_support = EnsureTritonSupportsComputeCapability(
         device_description().gpu_compute_capability());
     if (!triton_support.ok()) {
@@ -237,6 +240,23 @@ ENTRY main {
 INSTANTIATE_TEST_SUITE_P(TritonTopKTestSuite, TritonTopKSignedZeroTest,
                          ::testing::Values(F32, BF16));
 
+TEST_F(TritonTopKTestBase, EmptyBatchMatchesDefaultPath) {
+  const std::string kHlo = R"hlo(
+HloModule topk
+
+ENTRY main {
+  x = f32[0,8192] parameter(0)
+  ROOT topk = (f32[0,16], s32[0,16]) topk(x), k=16, largest=true
+}
+)hlo";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> optimized,
+                       GetOptimizedModule(kHlo, ConfigWithTritonTopK(true)));
+  EXPECT_FALSE(HasTritonTopKFusion(*optimized));
+  ASSERT_OK_AND_ASSIGN(const Literal input,
+                       Literal::Make(ShapeUtil::MakeShape(F32, {0, 8192})));
+  ExpectSameResultWithTritonTopK(kHlo, input, F32);
+}
+
 TEST_F(TritonTopKTestBase, RecoversOriginalColumnsAcrossChunks) {
   constexpr absl::string_view kHlo = R"hlo(
 HloModule topk
@@ -299,6 +319,7 @@ ENTRY main {
   EXPECT_TRUE(LiteralTestUtil::Equal(
       LiteralUtil::CreateR1<int32_t>(expected_indices), outputs[1]));
   std::vector<uint16_t> expected_bits;
+  expected_bits.reserve(expected_indices.size());
   for (int32_t index : expected_indices) {
     expected_bits.push_back(bits[index]);
   }

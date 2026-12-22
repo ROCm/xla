@@ -4114,7 +4114,7 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         bool_setter_for(
             &DebugOptions::set_xla_gpu_experimental_enable_triton_topk),
         debug_options->xla_gpu_experimental_enable_triton_topk(),
-        "If true, lowers TopKs that the Triton fusion emitter supports to "
+        "On ROCm, lowers TopKs that the Triton fusion emitter supports to "
         "Triton fusions."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_experimental_multi_phase_fusion",

@@ -46,6 +46,7 @@ limitations under the License.
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "stablehlo/dialect/StablehloOps.h"
 #include "xla/backends/gpu/codegen/triton/transforms/lowering_utils.h"
+#include "xla/backends/gpu/codegen/triton/triton_topk_config.h"
 #include "xla/codegen/xtile/ir/xtile_ops.h"
 #include "xla/service/llvm_ir/llvm_util.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -602,7 +603,8 @@ class LowerTopK : public mlir::OpRewritePattern<::xla::xtile::TopKOp> {
                                   mlir::RankedTensorType top_type) {
     const int64_t block_n = keys_type.getShape().back();
     const int64_t block_k = top_type.getShape().back();
-    return block_k >= 16 && block_k <= block_n;
+    return block_k >= ::xla::gpu::TritonTopKConfig::kMinBitonicTileK &&
+           block_k <= block_n;
   }
 
   // Round j moves the largest remaining key of each row to column j and

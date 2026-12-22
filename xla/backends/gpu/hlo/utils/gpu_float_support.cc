@@ -226,8 +226,8 @@ bool GpuFloatSupport::IsSupported(const HloInstruction& hlo) const {
     // and a convert between the TopK and the fusion root would break tiling.
     case HloOpcode::kTopK: {
       const HloInstruction* fusion = hlo.parent()->FusionInstruction();
-      return LowPrecisionType() == BF16 && fusion != nullptr &&
-             IsGpuFusionKind(*fusion, kTritonFusionKind);
+      return compute_capability_.IsRocm() && LowPrecisionType() == BF16 &&
+             fusion != nullptr && IsGpuFusionKind(*fusion, kTritonFusionKind);
     }
     default:
       return false;

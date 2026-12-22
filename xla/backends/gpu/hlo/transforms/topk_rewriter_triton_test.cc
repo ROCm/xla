@@ -30,6 +30,7 @@ limitations under the License.
 #include "absl/strings/substitute.h"
 #include "mlir/IR/MLIRContext.h"
 #include "xla/backends/gpu/core/backend_configs.pb.h"
+#include "xla/backends/gpu/hlo/transforms/topk_specializer.h"
 #include "xla/hlo/analysis/symbolic_expr.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -105,7 +106,7 @@ ENTRY main {
     return rewriter.Run(module);
   }
 
-  se::DeviceDescription device_info_{TestGpuDeviceInfo::RTXA6000DeviceInfo()};
+  se::DeviceDescription device_info_{TestGpuDeviceInfo::AMDMI300DeviceInfo()};
   mlir::MLIRContext mlir_context_;
 };
 
@@ -166,7 +167,7 @@ TEST_F(TopKRewriterTritonTest, ChecksCustomCallShapesAndComparator) {
     auto module = ParseCall("f32", input, values, indices, comparison);
     EXPECT_EQ(
         IsTritonTopKCandidate(*module->entry_computation()->root_instruction(),
-                              device_info_.gpu_compute_capability()),
+                              device_info_),
         expected);
   };
   constexpr absl::string_view kGt = "direction=GT, order=TOTAL";
@@ -180,6 +181,49 @@ TEST_F(TopKRewriterTritonTest, ChecksCustomCallShapesAndComparator) {
   check("16,1024", "16,200", "16,200", kGt, false);  // k above 128
   check("4,1000", "4,4", "4,4", "direction=LT, order=TOTAL", false);
   check("4,1000", "4,4", "4,4", "direction=GT, order=PARTIAL", false);
+}
+
+TEST_F(TopKRewriterTritonTest, RejectsEmptyBatchesBeforeTiling) {
+  auto check = [&](absl::string_view input, absl::string_view output) {
+    SCOPED_TRACE(input);
+    auto module = ParseCall("f32", input, output, output);
+    const HloInstruction* topk =
+        module->entry_computation()->root_instruction();
+    EXPECT_FALSE(IsTritonTopKCandidate(*topk, device_info_));
+    EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(false));
+  };
+  check("0,8192", "0,16");
+  check("4,0,8192", "4,0,16");
+
+  auto nonempty = ParseTopK(1, 8192, 16);
+  EXPECT_TRUE(IsTritonTopKCandidate(
+      *nonempty->entry_computation()->root_instruction(), device_info_));
+}
+
+TEST_F(TopKRewriterTritonTest, RequiresOneBlockPerRowToFitTheGrid) {
+  // A larger tile could fit the smaller grid, but we conservatively require
+  // the one-row candidate to be feasible before skipping decomposition.
+  for (int64_t limit : {127, 128}) {
+    SCOPED_TRACE(limit);
+    device_info_.set_block_dim_limit_x(limit);
+    auto module = ParseCall("f32", "8,16,512", "8,16,16", "8,16,16");
+    const auto* topk = module->entry_computation()->root_instruction();
+    EXPECT_EQ(IsTritonTopKCandidate(*topk, device_info_), limit == 128);
+    EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(limit == 128));
+  }
+}
+
+TEST_F(TopKRewriterTritonTest, ChecksPaddedRowAgainstRegisterBudget) {
+  // The model charges one 32-bit register per BF16 element. The padded
+  // width is 2048, exactly 40% of 5120.
+  for (int64_t limit : {5119, 5120}) {
+    SCOPED_TRACE(limit);
+    device_info_.set_registers_per_block_limit(limit);
+    auto module = ParseCall("bf16", "7,1025", "7,17", "7,17");
+    const auto* topk = module->entry_computation()->root_instruction();
+    EXPECT_EQ(IsTritonTopKCandidate(*topk, device_info_), limit == 5120);
+    EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(limit == 5120));
+  }
 }
 
 TEST_F(TopKRewriterTritonTest, RejectsMissingComparator) {
@@ -200,8 +244,7 @@ TEST_F(TopKRewriterTritonTest, RewritesComparatorFormsOfThePipeline) {
   auto module = ParseTopK(4, 1000, 4);
   const HloInstruction* topk = module->entry_computation()->root_instruction();
   ASSERT_THAT(ComparisonExpander().Run(module.get()), IsOkAndHolds(true));
-  EXPECT_TRUE(
-      IsTritonTopKCandidate(*topk, device_info_.gpu_compute_capability()));
+  EXPECT_TRUE(IsTritonTopKCandidate(*topk, device_info_));
 
   AlgebraicSimplifierOptions options;
   options.set_is_layout_sensitive(true);
@@ -226,34 +269,85 @@ TEST_F(TopKRewriterTritonTest, Bf16TopKIsRewrittenToTritonFusion) {
   EXPECT_EQ(topk->operand(0)->shape().element_type(), BF16);
 }
 
+TEST_F(TopKRewriterTritonTest, OnlyRocmReservesCandidatesWithTheFlag) {
+  for (const auto& device : {TestGpuDeviceInfo::AMDMI300DeviceInfo(),
+                             TestGpuDeviceInfo::AMDMI350DeviceInfo(),
+                             TestGpuDeviceInfo::RTXA6000DeviceInfo()}) {
+    device_info_ = device;
+    const bool rocm = device_info_.gpu_compute_capability().IsRocm();
+    for (const char* type : {"f32", "bf16"}) {
+      SCOPED_TRACE(type);
+      SCOPED_TRACE(rocm);
+      auto module = ParseCall(type, "7,1025", "7,17", "7,17");
+      const auto* topk = module->entry_computation()->root_instruction();
+      EXPECT_EQ(IsTritonTopKCandidate(*topk, device_info_), rocm);
+      EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(rocm));
+    }
+  }
+}
+
+TEST_F(TopKRewriterTritonTest, CudaKeepsStableRaftWithEitherFlagValue) {
+  const auto device = TestGpuDeviceInfo::H100SXMDeviceInfo();
+  for (bool enable : {false, true}) {
+    SCOPED_TRACE(enable);
+    auto module = ParseTopK(8, 1024, 32, enable, "{1,0}",
+                            R"({is_stable = true, order = \"TOTAL\"})");
+    module->mutable_config()
+        .mutable_debug_options()
+        .set_xla_gpu_experimental_enable_raft_for_stable_topk(true);
+    const auto* topk = module->entry_computation()->root_instruction();
+    EXPECT_FALSE(IsTritonTopKCandidate(*topk, device));
+    ASSERT_THAT(TopkSpecializer(device).Run(module.get()), IsOkAndHolds(true));
+
+    // The stable F32 adapter passes packed U64 keys to RAFT select_k.
+    int raft_calls = 0;
+    for (const auto* instr : module->entry_computation()->instructions()) {
+      if (instr->IsCustomCall("__gpu$TopK")) {
+        EXPECT_EQ(instr->operand(0)->shape().element_type(), U64);
+        ++raft_calls;
+      }
+    }
+    EXPECT_EQ(raft_calls, 1);
+  }
+}
+
 TEST_F(TopKRewriterTritonTest, NotRewrittenWithoutTheFlag) {
   std::unique_ptr<HloModule> module = ParseTopK(512, 1000, 8, /*enable=*/false);
   ASSERT_OK_AND_ASSIGN(bool changed, Rewrite(module.get()));
   EXPECT_FALSE(changed);
 }
 
-// The rewriter has no fallback once a TopK is a candidate, so every shape that
-// CanTritonHandleTopK accepts must tile. The shapes are at the edges of its
-// rules: k <= 128, k / n < 0.85 and rows of at most 16384 elements.
+// Every accepted candidate must tile on the device that accepted it. Exercise
+// the boundaries of k <= 128, k / n < 0.85 and n <= 16384 on both targets.
 TEST_F(TopKRewriterTritonTest, EveryCandidateShapeTiles) {
-  int num_candidates = 0;
-  for (int64_t rows : {1, 7, 4096}) {
-    for (int64_t n : {2, 3, 20, 1000, 1024, 1025, 4096, 16383, 16384, 16385}) {
-      for (int64_t k : {1, 8, 16, 17, 128}) {
-        SCOPED_TRACE(absl::StrCat("f32[", rows, ",", n, "], k = ", k));
-        std::unique_ptr<HloModule> module = ParseTopK(rows, n, k);
-        const HloInstruction* topk =
-            module->entry_computation()->root_instruction();
-        if (!IsTritonTopKCandidate(*topk,
-                                   device_info_.gpu_compute_capability())) {
-          continue;
+  for (const auto& device : {TestGpuDeviceInfo::AMDMI300DeviceInfo(),
+                             TestGpuDeviceInfo::AMDMI350DeviceInfo()}) {
+    device_info_ = device;
+    SCOPED_TRACE(device_info_.gpu_compute_capability().ToString());
+    for (const char* type : {"f32", "bf16"}) {
+      SCOPED_TRACE(type);
+      int num_candidates = 0;
+      for (int64_t rows : {1, 7, 4096}) {
+        for (int64_t n :
+             {2, 3, 20, 1000, 1024, 1025, 4096, 16383, 16384, 16385}) {
+          for (int64_t k : {1, 8, 16, 17, 128}) {
+            SCOPED_TRACE(
+                absl::StrCat("rows = ", rows, ", n = ", n, ", k = ", k));
+            const std::string out = absl::StrCat(rows, ",", k);
+            auto module = ParseCall(type, absl::StrCat(rows, ",", n), out, out);
+            const HloInstruction* topk =
+                module->entry_computation()->root_instruction();
+            if (!IsTritonTopKCandidate(*topk, device_info_)) {
+              continue;
+            }
+            ++num_candidates;
+            EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(true));
+          }
         }
-        ++num_candidates;
-        EXPECT_THAT(Rewrite(module.get()), IsOkAndHolds(true));
       }
+      EXPECT_GT(num_candidates, 0);
     }
   }
-  EXPECT_GT(num_candidates, 0);
 }
 
 TEST_F(TopKRewriterTritonTest, PartialOrderTopKIsNotACandidate) {

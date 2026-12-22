@@ -22,6 +22,7 @@ limitations under the License.
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
+#include "absl/numeric/bits.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
@@ -43,6 +44,7 @@ limitations under the License.
 #include "xla/hlo/utils/sort_utils.h"
 #include "xla/layout_util.h"
 #include "xla/shape.h"
+#include "xla/shape_util.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/util.h"
 #include "xla/xla_data.pb.h"
@@ -125,32 +127,53 @@ absl::Status RewriteTopKToTritonFusion(
   return parent->ReplaceInstruction(topk_call, fusion);
 }
 
-// Everything `IsTritonTopKCandidate` checks except the comparator, with rows
-// of `row_length` elements if it is set.
+// A one-row tile needs one block per row. Both output roots share the
+// grid. Check the product without overflowing, including the chunk dimension.
+bool FitsOneRowTile(const Shape& input,
+                    const se::DeviceDescription& device_info) {
+  const auto dims = input.dimensions();
+  const uint64_t grid_limit = device_info.block_dim_limit().x;
+  uint64_t blocks = 1;
+  for (int64_t dim : dims.first(dims.size() - 1)) {
+    if (dim <= 0 || blocks > grid_limit / dim) {
+      return false;
+    }
+    blocks *= dim;
+  }
+  // F32 and BF16 both cost one register per element in the model. The
+  // full input row is at least as wide as either padded output tile.
+  const int64_t width = absl::bit_ceil(static_cast<uint64_t>(dims.back()));
+  return blocks <= grid_limit &&
+         internal::DoesBoundaryTileFitInRegisters(width, device_info);
+}
+
+// Everything `IsTritonTopKCandidate` checks except the comparator.
 bool IsTritonTopKCall(const HloInstruction& instr,
-                      std::optional<int64_t> row_length,
-                      const se::GpuComputeCapability& gpu_version) {
+                      const se::DeviceDescription& device_info,
+                      const Shape* planned_input = nullptr) {
   const auto* topk = DynCast<HloCustomCallInstruction>(&instr);
   if (topk == nullptr || topk->custom_call_target() != "TopK" ||
+      !device_info.gpu_compute_capability().IsRocm() ||
       topk->GetModule() == nullptr ||
       !topk->GetModule()
            ->config()
            .debug_options()
            .xla_gpu_experimental_enable_triton_topk() ||
-      !EnsureTritonSupportsComputeCapability(gpu_version).ok()) {
+      !EnsureTritonSupportsComputeCapability(
+           device_info.gpu_compute_capability())
+           .ok()) {
     return false;
   }
   if (!topk->has_to_apply() || !HasValidStaticTopKShapes(*topk)) {
     return false;
   }
   const Shape& values_shape = topk->shape().tuple_shapes(0);
-  Shape row_shape = topk->operand(0)->shape();
-  if (row_length.has_value()) {
-    row_shape.set_dimensions(row_shape.dimensions().size() - 1, *row_length);
-  }
+  const Shape& input =
+      planned_input != nullptr ? *planned_input : topk->operand(0)->shape();
   return hlo_instruction_utils::GetTopKOrder(topk) == ComparisonOrder::kTotal &&
-         CanTritonHandleTopK(row_shape, values_shape.dimensions().back(),
-                             /*largest=*/true);
+         CanTritonHandleTopK(input, values_shape.dimensions().back(),
+                             /*largest=*/true) &&
+         FitsOneRowTile(input, device_info);
 }
 
 // The config does not encode the direction, so match the comparator.
@@ -177,7 +200,8 @@ bool HasValidStaticTopKShapes(const HloInstruction& instr) {
   const Shape& values_shape = instr.shape().tuple_shapes(0);
   const Shape& indices_shape = instr.shape().tuple_shapes(1);
   if (!input_shape.IsArray() || input_shape.is_dynamic() ||
-      !values_shape.IsArray() || !indices_shape.IsArray() ||
+      ShapeUtil::IsZeroElementArray(input_shape) || !values_shape.IsArray() ||
+      !indices_shape.IsArray() ||
       values_shape.element_type() != input_shape.element_type() ||
       indices_shape.element_type() != S32 ||
       values_shape.dimensions() != indices_shape.dimensions()) {
@@ -195,15 +219,9 @@ bool HasValidStaticTopKShapes(const HloInstruction& instr) {
 }
 
 bool IsTritonTopKCandidate(const HloInstruction& instr,
-                           const se::GpuComputeCapability& gpu_version) {
-  return IsTritonTopKCall(instr, /*row_length=*/std::nullopt, gpu_version) &&
-         HasDescendingComparator(instr);
-}
-
-bool IsTritonTopKCandidateWithRowLength(
-    const HloInstruction& instr, int64_t row_length,
-    const se::GpuComputeCapability& gpu_version) {
-  return IsTritonTopKCall(instr, row_length, gpu_version) &&
+                           const se::DeviceDescription& device_info,
+                           const Shape* planned_input) {
+  return IsTritonTopKCall(instr, device_info, planned_input) &&
          HasDescendingComparator(instr);
 }
 
@@ -216,8 +234,7 @@ absl::StatusOr<bool> TopKRewriterTriton::RunImpl(
     for (HloInstruction* instr : comp->instructions()) {
       // Not the comparator: layout normalization turns its bitcast-converts
       // into bitcasts, which MatchNanSafeGt does not match.
-      if (IsTritonTopKCall(*instr, /*row_length=*/std::nullopt,
-                           device_info_.gpu_compute_capability())) {
+      if (IsTritonTopKCall(*instr, device_info_)) {
         topks_to_rewrite.push_back(Cast<HloCustomCallInstruction>(instr));
       }
     }

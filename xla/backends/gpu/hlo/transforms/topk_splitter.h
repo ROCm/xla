@@ -34,16 +34,15 @@ namespace gpu {
 // slicing the results of those smaller topks. We consider TopKs to be 'large'
 // the last dimension of the TopK is larger than `split_threshold`.
 //
-// With `gpu_version`, a TopK that `IsTritonTopKCandidate` rejects only because
-// its rows do not fit one tile is split instead into a TopK of each chunk of
-// a row and a TopK of the chunks' results, both Triton TopK candidates.
+// With a ROCm target, also consider splitting into Triton chunk and merge
+// calls. Every stage must admit a one-row tile before changing the graph.
 class TopKSplitter : public HloModulePass {
  public:
   explicit TopKSplitter(size_t split_threshold = 1024 * 1024)
       : split_threshold_(split_threshold) {}
-  explicit TopKSplitter(const se::GpuComputeCapability& gpu_version,
+  explicit TopKSplitter(const se::DeviceDescription& device_info,
                         size_t split_threshold = 1024 * 1024)
-      : split_threshold_(split_threshold), gpu_version_(gpu_version) {}
+      : split_threshold_(split_threshold), device_info_(device_info) {}
   absl::string_view name() const override { return "topk-splitter"; }
 
  protected:
@@ -53,7 +52,7 @@ class TopKSplitter : public HloModulePass {
 
  private:
   const size_t split_threshold_;
-  const std::optional<se::GpuComputeCapability> gpu_version_;
+  const std::optional<se::DeviceDescription> device_info_;
 };
 
 }  // namespace gpu

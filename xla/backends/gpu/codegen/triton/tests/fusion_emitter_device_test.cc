@@ -3160,6 +3160,13 @@ ENTRY entry_computation {
 
 class TopKTritonEmitterTest : public TritonEmitterTest {
  protected:
+  void SetUp() override {
+    TritonEmitterTest::SetUp();
+    if (!GpuComputeCapability().IsRocm()) {
+      GTEST_SKIP() << "Triton TopK is enabled only on ROCm.";
+    }
+  }
+
   // Runs a Triton fusion of `topk(p0)` with `[4, k]` output tiles without HLO
   // passes, and compares values and indices bit for bit with the same TopK
   // compiled by the GPU pipeline (a stable sort). Inputs are small integers,

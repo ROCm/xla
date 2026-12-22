@@ -917,11 +917,22 @@ absl::Status RunOptimizationPasses(
   if (debug_options.xla_gpu_multi_streamed_windowed_einsum()) {
     pipeline.AddPass<WindowedEinsumHandler>();
   }
-  pipeline.AddPass<TopKSplitter>(gpu_version);
-  pipeline.AddPass<TopkSpecializer>(gpu_target_config.device_description);
-  pipeline.AddPass<TopkDecomposer>([gpu_version](const HloInstruction* instr) {
-    return !IsTritonTopKCandidate(*instr, gpu_version);
-  });
+  if (gpu_version.IsRocm() &&
+      debug_options.xla_gpu_experimental_enable_triton_topk()) {
+    const auto& device = gpu_target_config.device_description;
+    // Leave exactly the same calls for the post-layout Triton rewriter in
+    // both pre-layout passes.
+    auto use_default_path = [&device](const HloInstruction* instr) {
+      return !IsTritonTopKCandidate(*instr, device);
+    };
+    pipeline.AddPass<TopKSplitter>(device);
+    pipeline.AddPass<TopkSpecializer>(device, use_default_path);
+    pipeline.AddPass<TopkDecomposer>(use_default_path);
+  } else {
+    pipeline.AddPass<TopKSplitter>();
+    pipeline.AddPass<TopkSpecializer>(gpu_target_config.device_description);
+    pipeline.AddPass<TopkDecomposer>();
+  }
 
   pipeline.AddPass<DotOperandConverter>(gpu_version);
 
@@ -2320,7 +2331,8 @@ absl::Status GpuCompiler::OptimizeHloPostLayoutAssignment(
       pipeline.AddPass<ScanRewriterTriton>(gpu_target_config.device_description,
                                            ShapeSizeBytesFunction(),
                                            mlir_context);
-      if (debug_options.xla_gpu_experimental_enable_triton_topk()) {
+      if (gpu_version.IsRocm() &&
+          debug_options.xla_gpu_experimental_enable_triton_topk()) {
         pipeline.AddPass<TopKRewriterTriton>(
             gpu_target_config.device_description, ShapeSizeBytesFunction(),
             mlir_context);

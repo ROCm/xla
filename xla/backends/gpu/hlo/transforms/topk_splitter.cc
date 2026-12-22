@@ -34,6 +34,7 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "xla/backends/gpu/codegen/triton/triton_topk_config.h"
 #include "xla/backends/gpu/hlo/analysis/cost_model/triton_emitter_constraints.h"
 #include "xla/backends/gpu/hlo/transforms/topk_rewriter_triton.h"
 #include "xla/hlo/ir/dfs_hlo_visitor_with_default.h"
@@ -65,32 +66,40 @@ constexpr size_t kMaximumBatchSize = 1024;
 // S32 iotas and offsets can address indices 0 through 2^31 - 1.
 constexpr int64_t kMaxS32Extent = int64_t{1} << 31;
 
-// Initial upper bound, doubled as needed to limit the merge width. Balancing
-// the chunks can give a smaller length, e.g. 100000 / 25 = 4000.
-constexpr int64_t kInitialTritonChunkBound = 4096;
+// Use the MI350 measurements as the default for supported ROCm devices.
+// Shorter bitonic chunks expose more parallelism, but splitting a small
+// candidate row again costs an extra kernel launch.
+const TritonTopKConfig* GetTritonTopKConfig(
+    const std::optional<se::DeviceDescription>& device_info) {
+  static constexpr TritonTopKConfig kMi350Config{
+      .initial_chunk_bound = 4096,
+      .max_bitonic_row_length = 4096,
+      .max_bitonic_candidate_row_length = 2048,
+      .large_tile_k = 64,
+      .small_k_chunk_bound = 512,
+      .large_k_chunk_bound = 1024,
+  };
+  if (!device_info || !device_info->gpu_compute_capability().IsRocm()) {
+    return nullptr;
+  }
+  return &kMi350Config;
+}
 
-// From this `k` tile on, the lowering selects with a bitonic top-k; must match
-// UseBitonicSelection in xtile_lower_to_triton.cc. Its rows are split into
-// short chunks, also when they fit one tile: on MI350 a row tile of 512 or
-// 1024 keys is faster than one long tile, and more chunks give more programs.
-// The candidates of such a split are split again while there are more than
-// 2048 per row; for fewer, the extra kernel costs more than it gains.
-constexpr uint64_t kMinBitonicTopKTileK = 16;
-constexpr int64_t kMaxBitonicRowLength = 4096;
-constexpr int64_t kMaxBitonicCandidateRowLength = 2048;
-
-// The upper bound of the chunk length for a row of `n` elements, or 0 if the
-// row stays whole. A bitonic row is split if it is longer than
-// `max_bitonic_row_length`.
-int64_t TritonChunkBound(int64_t n, int64_t k, int64_t max_bitonic_row_length) {
+// Return zero to keep the row whole. Balancing the chunks can give a
+// smaller length than the bound, e.g. 100000 / 25 = 4000.
+int64_t TritonChunkBound(int64_t n, int64_t k, int64_t max_bitonic_row_length,
+                         const TritonTopKConfig& config) {
   const uint64_t tile_k = absl::bit_ceil(static_cast<uint64_t>(k));
-  if (tile_k >= kMinBitonicTopKTileK && n > max_bitonic_row_length) {
-    return tile_k >= 64 ? 1024 : 512;
+  if (tile_k >= TritonTopKConfig::kMinBitonicTileK &&
+      n > max_bitonic_row_length) {
+    return tile_k >= config.large_tile_k ? config.large_k_chunk_bound
+                                         : config.small_k_chunk_bound;
   }
   if (n <= kMaxTopKInputTileNumElements) {
     return 0;
   }
-  int64_t bound = kInitialTritonChunkBound;
+  // Increase the bound as needed to limit the merge width.
+  int64_t bound = config.initial_chunk_bound;
   while (bound < kMaxTopKInputTileNumElements &&
          CeilOfRatio(n, bound) * k > kMaxTopKInputTileNumElements) {
     bound *= 2;
@@ -110,10 +119,43 @@ absl::StatusOr<HloInstruction*> MakeLowestTotalOrderConstant(
       HloInstruction::CreateConstant(std::move(lowest)));
 }
 
+using ComparatorCache =
+    absl::flat_hash_map<const HloComputation*, HloComputation*>;
+
+// Expands a 2-parameter value-only comparator into a 4-parameter comparator
+// by appending two unused S32 scalar index parameters so it matches the arity
+// required by two-operand (value, index) sort and TopK instructions.
+absl::StatusOr<HloComputation*> GetOrCreateFourParamComparator(
+    HloCustomCallInstruction* topk, ComparatorCache& expanded_comparators) {
+  HloComputation* comparator = topk->to_apply();
+  if (comparator->num_parameters() == 4) {
+    return comparator;
+  }
+  TF_RET_CHECK(comparator->num_parameters() == 2)
+      << "Expected TopK comparator to have 2 or 4 parameters, got "
+      << comparator->num_parameters();
+  HloComputation*& expanded = expanded_comparators[comparator];
+  if (expanded != nullptr) {
+    return expanded;
+  }
+  Shape scalar_s32 = ShapeUtil::MakeScalarShape(S32);
+  std::unique_ptr<HloInstruction> lhs_idx =
+      HloInstruction::CreateParameter(2, scalar_s32, "p.1.lhs");
+  std::unique_ptr<HloInstruction> rhs_idx =
+      HloInstruction::CreateParameter(3, scalar_s32, "p.1.rhs");
+  std::vector<const HloInstruction*> extra_parameters = {lhs_idx.get(),
+                                                         rhs_idx.get()};
+  expanded = topk->GetModule()->AddEmbeddedComputation(
+      comparator->CloneWithReplacements(
+          /*replacements=*/nullptr, extra_parameters));
+  return expanded;
+}
+
 // A "TopK" custom call of the `k` largest along the last dimension of `input`,
-// with the comparator and backend config of `topk`.
+// with the backend config and metadata of `topk`.
 HloInstruction* AddTopKLike(HloCustomCallInstruction* topk,
-                            HloInstruction* input, int64_t k) {
+                            HloInstruction* input, int64_t k,
+                            HloComputation* comparator) {
   std::vector<int64_t> dims(input->shape().dimensions().begin(),
                             input->shape().dimensions().end());
   dims.back() = k;
@@ -122,55 +164,68 @@ HloInstruction* AddTopKLike(HloCustomCallInstruction* topk,
           ShapeUtil::MakeTupleShape(
               {ShapeUtil::MakeShape(input->shape().element_type(), dims),
                ShapeUtil::MakeShape(S32, dims)}),
-          {input}, topk->to_apply(), "TopK",
-          topk->raw_backend_config_string()));
+          {input}, comparator, "TopK", topk->raw_backend_config_string()));
   call->set_metadata(topk->metadata());
   return call;
 }
 
 // The visitor validates the input and result shapes before splitting. Recursive
 // calls operate on the well-formed merge produced by AddTopKLike.
-// Splits the rows of a TopK for which TritonChunkBound gives a bound: rows that
-// do not fit one tile, and long rows of a bitonic selection. Each row of n
-// elements is padded with the lowest value to c chunks of m <= the bound
-// elements; a TopK of each chunk gives k candidates, and a TopK of the c * k
-// candidates of a row gives the result. Both TopKs are Triton TopK candidates;
-// the second one is split again by the same rule, with a bitonic row split if
-// it is longer than kMaxBitonicCandidateRowLength. Returns the tuple that
-// replaces `topk`, or nullptr if `topk` is not split.
-//
-// Equal values keep the order of their indices, as in a stable TopK: each
-// chunk returns them in index order, and the second TopK, which is stable as
-// well, takes them by their position, i.e. by chunk first. The padding is
-// never taken because it sorts last and follows all real elements of the row.
+struct SplitLevel {
+  int64_t num_chunks;
+  int64_t chunk_length;
+};
+
+// Plan all chunk calls and the final merge before creating any HLO. A later
+// merge can require more registers than the chunks that feed it.
+std::vector<SplitLevel> PlanTritonSplit(
+    const HloCustomCallInstruction& topk, int64_t batch,
+    const se::DeviceDescription& device_info, const TritonTopKConfig& config) {
+  const Shape& input = topk.operand(0)->shape();
+  const int64_t k = topk.shape().tuple_shapes(0).dimensions().back();
+  int64_t n = input.dimensions().back();
+  std::vector<SplitLevel> plan;
+  while (true) {
+    const int64_t bound =
+        TritonChunkBound(n, k,
+                         plan.empty() ? config.max_bitonic_row_length
+                                      : config.max_bitonic_candidate_row_length,
+                         config);
+    if (bound == 0) {
+      break;
+    }
+    const int64_t num_chunks = CeilOfRatio(n, bound);
+    const int64_t chunk_length = CeilOfRatio(n, num_chunks);
+    const Shape chunk = ShapeUtil::MakeShape(input.element_type(),
+                                             {batch, num_chunks, chunk_length});
+    if (!IsTritonTopKCandidate(topk, device_info, &chunk)) {
+      return {};
+    }
+    plan.push_back({num_chunks, chunk_length});
+    n = num_chunks * k;
+  }
+  if (!plan.empty()) {
+    const Shape merge = ShapeUtil::MakeShape(input.element_type(), {batch, n});
+    if (!IsTritonTopKCandidate(topk, device_info, &merge)) {
+      return {};
+    }
+  }
+  return plan;
+}
+
+// Split each row, select from the chunk winners and recover original column
+// indices. Within each chunk, ties retain index order. The stable merge
+// visits chunks in their original order, so the lower index wins across
+// chunks too. Real elements precede equal padding values.
 absl::StatusOr<HloInstruction*> SplitForTriton(
-    HloCustomCallInstruction* topk, const se::GpuComputeCapability& gpu_version,
-    int64_t max_bitonic_row_length = kMaxBitonicRowLength) {
+    HloCustomCallInstruction* topk, int64_t batch,
+    absl::Span<const SplitLevel> plan, HloComputation* comparator) {
+  const auto [num_chunks, chunk_length] = plan.front();
   const Shape& data_shape = topk->operand(0)->shape();
   const int64_t n = data_shape.dimensions().back();
   const int64_t k = topk->shape().tuple_shapes(0).dimensions().back();
-  const int64_t max_chunk_length =
-      TritonChunkBound(n, k, max_bitonic_row_length);
-  if (max_chunk_length == 0) {
-    return nullptr;
-  }
-  const int64_t num_chunks = CeilOfRatio(n, max_chunk_length);
-  const int64_t chunk_length = CeilOfRatio(n, num_chunks);
-  if (!IsTritonTopKCandidateWithRowLength(*topk, chunk_length, gpu_version)) {
-    return nullptr;
-  }
-
   HloComputation* comp = topk->parent();
   const PrimitiveType type = data_shape.element_type();
-  // The gather uses an S32 row iota. Check before flattening the batch.
-  int64_t batch = 1;
-  for (int64_t dim :
-       data_shape.dimensions().first(data_shape.dimensions().size() - 1)) {
-    if (dim == 0 || batch > kMaxS32Extent / dim) {
-      return nullptr;
-    }
-    batch *= dim;
-  }
   HloInstruction* input = topk->mutable_operand(0);
   if (data_shape.dimensions().size() != 2) {
     ABSL_ASSIGN_OR_RETURN(input, MakeReshapeHlo({batch, n}, input));
@@ -189,7 +244,7 @@ absl::StatusOr<HloInstruction*> SplitForTriton(
   // chunk TopK.
   ABSL_ASSIGN_OR_RETURN(
       input, MakeReshapeHlo({batch, num_chunks, chunk_length}, input));
-  HloInstruction* chunk_topk = AddTopKLike(topk, input, k);
+  HloInstruction* chunk_topk = AddTopKLike(topk, input, k, comparator);
 
   ABSL_ASSIGN_OR_RETURN(HloInstruction * candidates,
                         MakeGetTupleElementHlo(chunk_topk, 0));
@@ -213,12 +268,11 @@ absl::StatusOr<HloInstruction*> SplitForTriton(
       candidate_indices,
       MakeReshapeHlo({batch, num_chunks * k}, candidate_indices));
 
-  HloInstruction* merge = AddTopKLike(topk, candidates, k);
-  ABSL_ASSIGN_OR_RETURN(
-      HloInstruction * split_merge,
-      SplitForTriton(Cast<HloCustomCallInstruction>(merge), gpu_version,
-                     kMaxBitonicCandidateRowLength));
-  if (split_merge != nullptr) {
+  HloInstruction* merge = AddTopKLike(topk, candidates, k, comparator);
+  if (plan.size() > 1) {
+    ABSL_ASSIGN_OR_RETURN(HloInstruction * split_merge,
+                          SplitForTriton(Cast<HloCustomCallInstruction>(merge),
+                                         batch, plan.subspan(1), comparator));
     ABSL_RETURN_IF_ERROR(comp->RemoveInstruction(merge));
     merge = split_merge;
   }
@@ -249,39 +303,58 @@ absl::StatusOr<HloInstruction*> SplitForTriton(
 class TopkSplitterVisitor : public DfsHloRewriteVisitor {
  public:
   TopkSplitterVisitor(size_t split_threshold,
-                      std::optional<se::GpuComputeCapability> gpu_version)
-      : split_threshold_(split_threshold),
-        gpu_version_(std::move(gpu_version)) {}
+                      const std::optional<se::DeviceDescription>& device_info)
+      : split_threshold_(split_threshold), device_info_(device_info) {}
 
   absl::Status HandleCustomCall(HloInstruction* inst) override {
     HloCustomCallInstruction* topk = DynCast<HloCustomCallInstruction>(inst);
     if (topk == nullptr || topk->custom_call_target() != "TopK") {
       return absl::OkStatus();
     }
-    // Both splitting paths read the last dimension and produce S32 indices.
-    if (!HasValidStaticTopKShapes(*topk) || !topk->has_to_apply()) {
+    const TritonTopKConfig* config = GetTritonTopKConfig(device_info_);
+    if (config != nullptr &&
+        (!HasValidStaticTopKShapes(*topk) || !topk->has_to_apply())) {
       return absl::OkStatus();
     }
-    const Shape& data_shape = topk->operand(0)->shape();
-    if (data_shape.dimensions().back() > kMaxS32Extent) {
-      return absl::OkStatus();
-    }
-    if (gpu_version_.has_value() &&
-        topk->GetModule()
-            ->config()
-            .debug_options()
-            .xla_gpu_experimental_enable_triton_topk()) {
-      ABSL_ASSIGN_OR_RETURN(HloInstruction * split,
-                            SplitForTriton(topk, *gpu_version_));
-      if (split != nullptr) {
+    if (config != nullptr && topk->GetModule()
+                                 ->config()
+                                 .debug_options()
+                                 .xla_gpu_experimental_enable_triton_topk()) {
+      const Shape& data_shape = topk->operand(0)->shape();
+      if (data_shape.dimensions().back() > kMaxS32Extent) {
+        return absl::OkStatus();
+      }
+      // The gather uses an S32 row iota. Check before flattening the batch.
+      int64_t batch = 1;
+      const auto dims = data_shape.dimensions();
+      for (int64_t dim : dims.first(dims.size() - 1)) {
+        if (dim == 0 || batch > kMaxS32Extent / dim) {
+          return absl::OkStatus();
+        }
+        batch *= dim;
+      }
+      const auto plan = PlanTritonSplit(*topk, batch, *device_info_, *config);
+      if (!plan.empty()) {
+        // Splitting uses both outputs even for a value-only TopK. The fallback
+        // sort therefore needs a four-parameter comparator.
+        ABSL_ASSIGN_OR_RETURN(
+            HloComputation * comparator,
+            GetOrCreateFourParamComparator(topk, expanded_comparators_));
+        ABSL_ASSIGN_OR_RETURN(HloInstruction * split,
+                              SplitForTriton(topk, batch, plan, comparator));
         return ReplaceInstruction(topk, split);
+      }
+      // The legacy splitter only accepts one row. Higher ranks need the
+      // ordinary fallback if the Triton split was declined.
+      if (data_shape.dimensions().size() > 2) {
+        return absl::OkStatus();
       }
     }
     HloComputation* comp = inst->parent();
-    // The original sort-and-slice path only handles a single row.
+    const Shape& data_shape = topk->operand(0)->shape();
+    // TODO(doak): Support multiple batches.
     const bool has_batch = data_shape.dimensions().size() == 2;
-    if (data_shape.dimensions().size() > 2 ||
-        (has_batch && data_shape.dimensions(0) != 1)) {
+    if (has_batch && data_shape.dimensions(0) != 1) {
       return absl::OkStatus();
     }
     size_t n = data_shape.dimensions(has_batch ? 1 : 0);
@@ -297,9 +370,12 @@ class TopkSplitterVisitor : public DfsHloRewriteVisitor {
     if (n <= split_threshold_) {
       return absl::OkStatus();
     }
+    TF_RET_CHECK(topk->called_computations().size() == 1)
+        << "Expected TopK custom call to have 1 called computation, got "
+        << topk->called_computations().size();
     ABSL_ASSIGN_OR_RETURN(
         HloComputation * sort_comparator,
-        GetOrCreateFourParamComparator(topk->to_apply(), comp->parent()));
+        GetOrCreateFourParamComparator(topk, expanded_comparators_));
     int new_batch =
         std::min(absl::bit_floor(n / split_threshold_), kMaximumBatchSize);
     int new_n = n / new_batch;
@@ -362,37 +438,9 @@ class TopkSplitterVisitor : public DfsHloRewriteVisitor {
   }
 
  private:
-  // Expands a 2-parameter value-only comparator into a 4-parameter comparator
-  // by appending two unused S32 scalar index parameters so it matches the arity
-  // required by two-operand (value, index) sort and TopK instructions.
-  absl::StatusOr<HloComputation*> GetOrCreateFourParamComparator(
-      HloComputation* comparator, HloModule* module) {
-    if (comparator->num_parameters() == 4) {
-      return comparator;
-    }
-    TF_RET_CHECK(comparator->num_parameters() == 2)
-        << "Expected TopK comparator to have 2 or 4 parameters, got "
-        << comparator->num_parameters();
-    HloComputation*& expanded = expanded_comparators_[comparator];
-    if (expanded != nullptr) {
-      return expanded;
-    }
-    Shape scalar_s32 = ShapeUtil::MakeScalarShape(S32);
-    std::unique_ptr<HloInstruction> lhs_idx =
-        HloInstruction::CreateParameter(2, scalar_s32, "p.1.lhs");
-    std::unique_ptr<HloInstruction> rhs_idx =
-        HloInstruction::CreateParameter(3, scalar_s32, "p.1.rhs");
-    std::vector<const HloInstruction*> extra_parameters = {lhs_idx.get(),
-                                                           rhs_idx.get()};
-    expanded = module->AddEmbeddedComputation(comparator->CloneWithReplacements(
-        /*replacements=*/nullptr, extra_parameters));
-    return expanded;
-  }
-
   size_t split_threshold_;
-  std::optional<se::GpuComputeCapability> gpu_version_;
-  absl::flat_hash_map<const HloComputation*, HloComputation*>
-      expanded_comparators_;
+  const std::optional<se::DeviceDescription>& device_info_;
+  ComparatorCache expanded_comparators_;
 };
 
 }  // namespace
@@ -400,7 +448,7 @@ class TopkSplitterVisitor : public DfsHloRewriteVisitor {
 absl::StatusOr<bool> TopKSplitter::RunImpl(
     HloModule* module,
     const absl::flat_hash_set<absl::string_view>& execution_threads) {
-  return TopkSplitterVisitor(split_threshold_, gpu_version_)
+  return TopkSplitterVisitor(split_threshold_, device_info_)
       .RunOnModule(module, execution_threads);
 }
 

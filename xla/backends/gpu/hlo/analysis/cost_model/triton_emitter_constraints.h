@@ -32,9 +32,8 @@ namespace gpu {
 // in the Triton codebase.)
 inline constexpr int64_t kMaxTensorNumElements = 1048576;
 
-// The input tile of a TopK holds one 64-bit key per element in registers for
-// the `k` selection rounds. Beyond 16K keys per tile, a tile no longer fits 8
-// warps of 64 threads at 32 keys per thread.
+// Bound the number of selection keys in a TopK tile. On a wave64 ROCm
+// target, 8 waves of 32 keys per thread hold 16K keys.
 inline constexpr int64_t kMaxTopKInputTileNumElements = 16384;
 
 // Evaluates a subset of Triton hardware and emitter constraints on candidate

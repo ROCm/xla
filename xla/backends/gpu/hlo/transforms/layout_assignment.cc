@@ -874,7 +874,11 @@ absl::Status GpuLayoutAssignment::AddBackendConstraints(
         ABSL_RETURN_IF_ERROR(SetBufferLayout(keys_layout, output_buffer));
       }
     } else if (IsCustomCallToTopK(*instruction) ||
-               instruction->IsCustomCall("TopK")) {
+               (instruction->IsCustomCall("TopK") && gpu_version_.IsRocm() &&
+                instruction->GetModule()
+                    ->config()
+                    .debug_options()
+                    .xla_gpu_experimental_enable_triton_topk())) {
       // The operands and outputs of the TopK custom call need to have default
       // layout. "TopK" custom calls reach this point only when
       // TopKRewriterTriton takes them.
