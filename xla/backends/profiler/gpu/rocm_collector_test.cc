@@ -22,6 +22,7 @@ limitations under the License.
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/container/flat_hash_set.h"
 #include "absl/strings/match.h"
@@ -277,7 +278,8 @@ RocmTracerEvent MakeMarkerEvent(absl::string_view label, uint64_t tid,
   return e;
 }
 
-// A HIP API callback with no activity record, so Flush() drops it.
+// A HIP API callback inside the tests' sessions (start_gputime_ns 2000).
+// Flush() drops it unless an activity has its correlation id.
 RocmTracerEvent MakeApiEvent(uint64_t correlation_id) {
   RocmTracerEvent e;
   e.type = RocmTracerEventType::Kernel;
@@ -285,6 +287,8 @@ RocmTracerEvent MakeApiEvent(uint64_t correlation_id) {
   e.domain = RocmTracerEventDomain::HIP_API;
   e.name = "hipLaunchKernel";
   e.correlation_id = correlation_id;
+  e.start_time_ns = 2500;
+  e.end_time_ns = 2600;
   e.thread_id = 7;
   e.kernel_info = KernelDetails{};
   return e;
@@ -302,6 +306,38 @@ class DropCountingCollector : public RocmTraceCollectorImpl {
  private:
   int drops_ = 0;
 };
+
+// A kernel record on HIP device 0, named after its correlation id.
+RocmTracerEvent MakeKernelActivity(uint64_t correlation_id, uint64_t start_ns) {
+  RocmTracerEvent e;
+  e.type = RocmTracerEventType::Kernel;
+  e.source = RocmTracerEventSource::Activity;
+  e.domain = RocmTracerEventDomain::HIP_OPS;
+  e.name = absl::StrCat("kernel_", correlation_id);
+  e.correlation_id = correlation_id;
+  e.start_time_ns = start_ns;
+  e.end_time_ns = start_ns + 100;
+  e.device_id = 0;
+  e.stream_id = 1;
+  e.kernel_info = KernelDetails{};
+  return e;
+}
+
+std::vector<std::string> EventNames(const XSpace& space,
+                                    absl::string_view plane_name) {
+  std::vector<std::string> names;
+  const tensorflow::profiler::XPlane* plane =
+      tsl::profiler::FindPlaneWithName(space, plane_name);
+  if (plane == nullptr) {
+    return names;
+  }
+  for (const auto& line : plane->lines()) {
+    for (const auto& event : line.events()) {
+      names.push_back(plane->event_metadata().at(event.metadata_id()).name());
+    }
+  }
+  return names;
+}
 
 }  // namespace
 
@@ -394,6 +430,112 @@ TEST(RocmCollectorTest, NoDropWarningWhenLimitIsReachedExactly) {
 
   EXPECT_THAT(space.warnings(), IsEmpty());
 }
+
+namespace {
+
+using ::testing::UnorderedElementsAre;
+
+// rocprofiler-sdk gives work queued outside a traced HIP call a fresh
+// correlation id, so a kernel can come without its call.
+TEST(RocmCollectorTest, KernelWithoutItsHipCallIsExported) {
+  RocmTraceCollectorOptions options;
+  options.max_callback_api_events = 100;
+  options.max_activity_api_events = 100;
+  options.max_annotation_strings = 100;
+  options.num_gpus = 1;
+  RocmTraceCollectorImpl collector(options, /*start_walltime_ns=*/1000,
+                                   /*start_gputime_ns=*/2000);
+
+  // Call records arrive when the calls return, so not in id order.
+  collector.AddEvent(MakeApiEvent(4), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(4, 3000), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeApiEvent(2), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(2, 3100), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(3, 3200), /*is_auxiliary=*/false);
+  collector.Flush();
+  XSpace space;
+  collector.Export(&space);
+
+  EXPECT_THAT(EventNames(space, "/device:GPU:0"),
+              UnorderedElementsAre("kernel_2", "kernel_3", "kernel_4"));
+}
+
+// Correlation ids grow with time, so a kernel without its call that is older
+// than the session's first call may be a late row of an earlier session.
+TEST(RocmCollectorTest, KernelOlderThanTheFirstHipCallIsDropped) {
+  RocmTraceCollectorOptions options;
+  options.max_callback_api_events = 100;
+  options.max_activity_api_events = 100;
+  options.max_annotation_strings = 100;
+  options.num_gpus = 1;
+  RocmTraceCollectorImpl collector(options, /*start_walltime_ns=*/1000,
+                                   /*start_gputime_ns=*/2000);
+
+  collector.AddEvent(MakeApiEvent(10), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(10, 3000), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(3, 3200), /*is_auxiliary=*/false);
+  collector.Flush();
+  XSpace space;
+  collector.Export(&space);
+
+  EXPECT_THAT(EventNames(space, "/device:GPU:0"), ElementsAre("kernel_10"));
+}
+
+// A call of an earlier session that returned after that session stopped can
+// reach this one. It does not count as this session's first call, so that
+// session's late kernels stay out.
+TEST(RocmCollectorTest, CallFromAnEarlierSessionLetsNoLateKernelIn) {
+  RocmTraceCollectorOptions options;
+  options.max_callback_api_events = 100;
+  options.max_activity_api_events = 100;
+  options.max_annotation_strings = 100;
+  options.num_gpus = 1;
+  RocmTraceCollectorImpl collector(options, /*start_walltime_ns=*/1000,
+                                   /*start_gputime_ns=*/2000);
+
+  RocmTracerEvent earlier_call = MakeApiEvent(5);
+  earlier_call.start_time_ns = 1500;
+  collector.AddEvent(std::move(earlier_call), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(7, 3000), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeApiEvent(10), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(10, 3200), /*is_auxiliary=*/false);
+  collector.Flush();
+  XSpace space;
+  collector.Export(&space);
+
+  EXPECT_THAT(EventNames(space, "/device:GPU:0"), ElementsAre("kernel_10"));
+}
+
+// From the lowest id max_callback_api_events refused on, a kernel without its
+// call may be a refused call's, which the drop warning says is left out.
+// Older ones stay.
+TEST(RocmCollectorTest, KernelFromTheLowestRefusedIdOnIsDropped) {
+  RocmTraceCollectorOptions options;
+  options.max_callback_api_events = 1;
+  options.max_activity_api_events = 100;
+  options.max_annotation_strings = 100;
+  options.num_gpus = 1;
+  RocmTraceCollectorImpl collector(options, /*start_walltime_ns=*/1000,
+                                   /*start_gputime_ns=*/2000);
+
+  collector.AddEvent(MakeApiEvent(1), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(1, 3000), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(2, 3100), /*is_auxiliary=*/false);
+  // Both refused, not in id order: call records arrive when the calls return.
+  collector.AddEvent(MakeApiEvent(5), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeApiEvent(3), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(3, 3200), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(4, 3300), /*is_auxiliary=*/false);
+  collector.AddEvent(MakeKernelActivity(5, 3400), /*is_auxiliary=*/false);
+  collector.Flush();
+  XSpace space;
+  collector.Export(&space);
+
+  EXPECT_THAT(EventNames(space, "/device:GPU:0"),
+              UnorderedElementsAre("kernel_1", "kernel_2"));
+}
+
+}  // namespace
 
 // Flush() buckets standalone events into per_device_collector_[0], but
 // Export() only iterates [0, num_gpus_). With no GPUs that slot is created and

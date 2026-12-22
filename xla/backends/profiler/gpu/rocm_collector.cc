@@ -590,9 +590,16 @@ void RocmTraceCollectorImpl::AddEvent(RocmTracerEvent&& event,
     if (!is_auxiliary) {
       if (num_callback_events_ >= options_.max_callback_api_events) {
         ++num_dropped_callback_events_;  // Reported once, in Export().
+        min_refused_call_id_ =
+            std::min(min_refused_call_id_, event.correlation_id);
         return;
       }
       num_callback_events_++;
+      // A call that started before the session is a late record of an earlier
+      // one.
+      if (event.start_time_ns >= start_gputime_ns_) {
+        min_call_id_ = std::min(min_call_id_, event.correlation_id);
+      }
     }
     auto& map = is_auxiliary ? auxiliary_api_events_map_ : api_events_map_;
     auto [it, added] = map.emplace(event.correlation_id, std::move(event));
@@ -793,7 +800,7 @@ std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
     }  // switch
   }  // for
 
-  // Make sure for all activity events we have API callback events.
+  // Pair each activity event with its API callback event, when there is one.
   //
   // `activity_iter.second` is a vector keyed by correlation_id; a single
   // hipGraphLaunch can produce many kernel-dispatch records sharing one
@@ -813,7 +820,14 @@ std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
       api_event = &it_aux->second;
     }
 
-    if (api_event == nullptr) {
+    // A GPU row can come without its call: rocprofiler-sdk gives work queued
+    // outside a traced HIP call a fresh correlation id. Ids grow with time, so
+    // such a row is kept only from this session's first recorded call (lower
+    // ids may be late rows of an earlier session) to below the lowest id that
+    // max_callback_api_events refused (from there on it may be a refused call's
+    // row, which the limit leaves out). Both edges err toward dropping.
+    if (api_event == nullptr &&
+        (corr_id < min_call_id_ || corr_id >= min_refused_call_id_)) {
       // Drop the entire vector together; log once per correlation_id
       // instead of per activity event (the activities all share corr_id).
       OnEventsDropped(
@@ -845,12 +859,16 @@ std::vector<RocmTracerEvent> RocmTraceCollectorImpl::ApiActivityInfoExchange() {
 
         case RocmTracerEventType::MemoryAlloc:
         case RocmTracerEventType::MemoryFree:
-          activity_event.device_id = api_event->device_id;
+          if (api_event != nullptr) {
+            activity_event.device_id = api_event->device_id;
+          }
           aggregated_events.push_back(activity_event);
           break;
 
         case RocmTracerEventType::Synchronization:
-          activity_event.device_id = api_event->device_id;
+          if (api_event != nullptr) {
+            activity_event.device_id = api_event->device_id;
+          }
           aggregated_events.push_back(activity_event);
           break;
         default:
