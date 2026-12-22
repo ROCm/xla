@@ -18,7 +18,11 @@
 # monitor itself is unaware of this job. Claude (prioritize-infra-issues)
 # ranks every open issue by recurrence across recent nightlies, age, outcome
 # and duplicates: on the hourly run when some issue has no priority yet, and
-# on every issue once a day.
+# on every issue once a day. Every hourly run also copies the labels onto
+# the infra board's "Priority" field (sync_board_priorities.sh), since a
+# board can only sort by project fields; that needs the repo-management
+# GitHub App to have org Projects read/write, and the
+# ROCM_INFRA_PROJECT_NUMBER variable.
 
 name: ROCm Infra Issue Prioritization
 permissions:
@@ -32,6 +36,8 @@ env:
   LOOKBACK_RUNS: "7"
   # UTC hour of the daily full re-rank, after the nightlies usually finish.
   RERANK_HOUR: "07"
+  PROJECT_OWNER: ${{ vars.ROCM_INFRA_PROJECT_OWNER || 'ROCm' }}
+  PROJECT_NUMBER: ${{ vars.ROCM_INFRA_PROJECT_NUMBER }}
 
 on:
   schedule:
@@ -44,6 +50,7 @@ on:
       - "build_tools/rocm/collect_prioritize_input.sh"
       - "build_tools/rocm/apply_priorities.sh"
       - "build_tools/rocm/set_issue_priority.sh"
+      - "build_tools/rocm/sync_board_priorities.sh"
       - ".claude/skills/prioritize-infra-issues/**"
 
 concurrency:
@@ -124,3 +131,26 @@ jobs:
         run: |
           build_tools/rocm/apply_priorities.sh \
             open_issues.json claude_priorities.json "${GITHUB_REPOSITORY}"
+
+      # The repo-management GitHub App, scoped down to org Projects only
+      # (GITHUB_TOKEN cannot write org projects). If the app lacks that
+      # permission the board is skipped; the labels are already set.
+      - name: Create GitHub App token for the board
+        id: board-token
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.ROCM_REPO_MANAGEMENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ROCM_REPO_MANAGEMENT_APP_PRIVATE_KEY }}
+          owner: ${{ vars.ROCM_INFRA_PROJECT_OWNER || 'ROCm' }}
+          permission-organization-projects: write
+
+      # Every run, not only after a re-rank: picks up new issues and labels
+      # people changed by hand.
+      - name: Mirror priorities to the board
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ steps.board-token.outputs.token }}
+        run: build_tools/rocm/sync_board_priorities.sh "${GITHUB_REPOSITORY}"
