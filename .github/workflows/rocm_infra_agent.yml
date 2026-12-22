@@ -161,6 +161,16 @@ jobs:
             "${{ matrix.issue_number }}" "${{ matrix.commenter_login }}" \
             "${{ matrix.instructions_hash }}" claude_priority_request.json "${GITHUB_REPOSITORY}"
 
+      - name: Mirror the priority to the board
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ secrets.ROCM_INFRA_PROJECT_TOKEN }}
+          PROJECT_OWNER: ${{ vars.ROCM_INFRA_PROJECT_OWNER || 'ROCm' }}
+          PROJECT_NUMBER: ${{ vars.ROCM_INFRA_PROJECT_NUMBER }}
+        run: |
+          build_tools/rocm/sync_board_priorities.sh "${GITHUB_REPOSITORY}" "${{ matrix.issue_number }}"
+
   respond_to_mention:
     # Only the `ci_failure`-typed entries - see collect_mention_targets's
     # own `ci_failure_targets` output above and
