@@ -161,11 +161,25 @@ jobs:
             "${{ matrix.issue_number }}" "${{ matrix.commenter_login }}" \
             "${{ matrix.instructions_hash }}" claude_priority_request.json "${GITHUB_REPOSITORY}"
 
+      # The repo-management GitHub App, scoped down to org Projects only
+      # (GITHUB_TOKEN cannot write org projects). If the app lacks that
+      # permission the board is skipped; the labels are already set.
+      - name: Create GitHub App token for the board
+        id: board-token
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.ROCM_REPO_MANAGEMENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ROCM_REPO_MANAGEMENT_APP_PRIVATE_KEY }}
+          owner: ${{ vars.ROCM_INFRA_PROJECT_OWNER || 'ROCm' }}
+          permission-organization-projects: write
+
       - name: Mirror the priority to the board
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
-          PROJECT_TOKEN: ${{ secrets.ROCM_INFRA_PROJECT_TOKEN }}
+          PROJECT_TOKEN: ${{ steps.board-token.outputs.token }}
           PROJECT_OWNER: ${{ vars.ROCM_INFRA_PROJECT_OWNER || 'ROCm' }}
           PROJECT_NUMBER: ${{ vars.ROCM_INFRA_PROJECT_NUMBER }}
         run: |

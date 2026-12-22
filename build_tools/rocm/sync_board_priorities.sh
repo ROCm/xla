@@ -29,8 +29,9 @@
 #
 # Env:
 #   GH_TOKEN:       repo token, to read the issues.
-#   PROJECT_TOKEN:  token with org Projects read/write (GITHUB_TOKEN cannot
-#                   write org projects). Empty: nothing is synced.
+#   PROJECT_TOKEN:  token with org Projects read/write, e.g. a GitHub App
+#                   installation token (GITHUB_TOKEN cannot write org
+#                   projects). Empty: nothing is synced.
 #   PROJECT_OWNER:  org owning the project. Default: ROCm.
 #   PROJECT_NUMBER: the project's number. Empty: nothing is synced.
 #
