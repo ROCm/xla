@@ -25,6 +25,7 @@ limitations under the License.
 
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"  // IWYU pragma: keep
+#include "rocm/include/hip/hip_runtime.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/gpu_test_kernels.h"
@@ -154,6 +155,18 @@ TEST(RocmExecutorTest, AllocateArrayReturnsRequestedSize) {
   ASSERT_NE(buffer.opaque(), nullptr);
   EXPECT_EQ(buffer.size(), sizeof(uint64_t));
   executor->Deallocate(&buffer);
+}
+
+TEST(RocmExecutorTest, GetPointerMemorySpaceLeavesNoHipLastError) {
+  ASSERT_OK_AND_ASSIGN(Platform * platform,
+                       PlatformManager::PlatformWithName("ROCM"));
+  ASSERT_OK_AND_ASSIGN(StreamExecutor * executor,
+                       platform->ExecutorForDevice(0));
+  std::vector<char> pageable(4096);
+
+  (void)hipGetLastError();
+  (void)executor->GetPointerMemorySpace(pageable.data());
+  EXPECT_EQ(hipPeekAtLastError(), hipSuccess);
 }
 
 TEST(RocmExecutorTest, GetPointerMemorySpaceWorksWithHostMemory) {
