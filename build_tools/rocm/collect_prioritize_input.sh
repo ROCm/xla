@@ -14,14 +14,13 @@
 # limitations under the License.
 # ==============================================================================
 #
-# Reads every open infra-monitor issue (rocm-infra-error, rbe-node-health)
-# and writes two things: the input for the prioritize-infra-issues skill (one
-# block per issue with the facts a priority depends on - category, current
-# priority, age, latest analysis outcome, whether a PR exists, duplicates,
-# recurrence in the last few monitored runs), and each issue's board column,
-# derived from the labels and comments the monitor pipeline leaves behind.
+# Prepares the input for the prioritize-infra-issues skill: one block per
+# open infra-monitor issue (rocm-infra-error, rbe-node-health) with the facts
+# a priority depends on - category, current priority, age, latest analysis
+# outcome, whether a PR exists, duplicates, and how often its failure
+# signature recurred in the last few monitored runs.
 #
-# Usage: collect_board_input.sh <ci_repo> <lookback_runs> \
+# Usage: collect_prioritize_input.sh <ci_repo> <lookback_runs> \
 #          <data_out_file> <issues_out_file>
 #
 # Args:
@@ -29,10 +28,9 @@
 #   lookback_runs:   how many recent completed runs of each workflow in
 #                    MONITORED_WORKFLOWS to scan for recurrences.
 #   data_out_file:   the skill's INPUT_FILE.
-#   issues_out_file: JSON array of {number, priority, status} for every
-#                    open issue: priority is the current priority:Px label
-#                    or "", status the board column. sync_issue_board.sh
-#                    touches only these issues.
+#   issues_out_file: JSON array of {number, priority} for every open issue,
+#                    priority being its current priority:Px label or "".
+#                    apply_priorities.sh touches only these issues.
 #
 # Env:
 #   MONITORED_WORKFLOWS: space-separated workflow file names to scan.
@@ -68,7 +66,7 @@ ISSUES=$(
 ISSUE_COUNT=$(printf '%s' "$ISSUES" | jq 'length')
 echo '[]' > "$ISSUES_OUT"
 if [ "$ISSUE_COUNT" -eq 0 ]; then
-    echo "No open infra issues - nothing to sync." >&2
+    echo "No open infra issues - nothing to prioritize." >&2
     exit 0
 fi
 echo "Collecting ${ISSUE_COUNT} open issue(s)." >&2
@@ -122,25 +120,7 @@ printf '%s' "$ISSUES" | jq -c '.[]' | while IFS= read -r ISSUE; do
         | grep -m1 -oE '\*\*Outcome:\*\* .*' | sed 's/\*\*Outcome:\*\* //' || true)
     HAS_PR=$(printf '%s' "$COMMENTS" | jq -r 'any(.[]; .body | contains("[draft PR]("))')
     HUMAN_COMMENTS=$(printf '%s' "$COMMENTS" | jq -r '[.[] | select(.user.type != "Bot")] | length')
-    has_label() { printf '%s' "$ISSUE" | jq -e --arg l "$1" 'any(.labels[]; .name == $l)' >/dev/null; }
-    if has_label rocm-infra-duplicate-root-cause; then
-        STATUS="Duplicate"
-    elif [ "$HAS_PR" = "true" ]; then
-        STATUS="PR open"
-    else
-        case "$OUTCOME" in
-            "Already fixed upstream") STATUS="Done" ;;
-            "Fix found"|"Possible fix (unverified)") STATUS="Fix proposed" ;;
-            "") if printf '%s' "$LABELS" | grep -q 'nightly-[a-z]*-failure'; then
-                    STATUS="Analyzing"
-                else
-                    STATUS="Triage"
-                fi ;;
-            *) STATUS="Needs human" ;;
-        esac
-    fi
-    jq -cn --argjson n "$NUMBER" --arg p "$PRIORITY" --arg s "$STATUS" \
-        '{number: $n, priority: $p, status: $s}' >> "$ISSUE_LINES"
+    jq -cn --argjson n "$NUMBER" --arg p "$PRIORITY" '{number: $n, priority: $p}' >> "$ISSUE_LINES"
 
     DUPLICATES=$(printf '%s' "$ISSUES" | jq -r --arg p "Likely duplicate of #${NUMBER}:" \
         '[.[] | select(.title | startswith($p)) | "#\(.number)"] | join(", ")')
@@ -158,7 +138,6 @@ printf '%s' "$ISSUES" | jq -c '.[]' | while IFS= read -r ISSUE; do
         echo "--- Issue #${NUMBER} ---"
         echo "Title: ${TITLE}"
         echo "Labels: ${LABELS}"
-        echo "Board column: ${STATUS}"
         echo "Signature: ${SIGNATURE:-n/a}"
         echo "Age: ${AGE_DAYS} days (opened ${CREATED%%T*}, last activity ${UPDATED%%T*})"
         echo "Recurrence: ${RECURRENCE}"

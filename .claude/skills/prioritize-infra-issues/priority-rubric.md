@@ -41,7 +41,7 @@ on the nightly signal and on users, not by how easy the fix looks.
   more than one dramatic crash that never came back.
 - More affected jobs or configs (`therock_release` and `therock_release_bb`,
   `asan` and `tsan`) moves an issue up one level, never more.
-- A fix already proposed or a PR already open does not lower the priority;
-  it only changes the board column.
+- A fix already proposed or a PR already open does not lower the priority:
+  the issue stays open until the fix lands.
 - Say only what the evidence supports. When unsure between two levels, pick
   the higher one for code failures and the lower one for infra failures.

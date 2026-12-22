@@ -13,34 +13,14 @@
 # limitations under the License.
 # ============================================================================
 
-# Kanban board and priorities for the issues rocm_infra_monitor.yml opens
-# (rocm-infra-error, rbe-node-health). Reads the issues only - the monitor
-# itself knows nothing about the board.
-#   - Every hour: each open issue's card goes to the column its labels and
-#     comments imply (collect_board_input.sh), and its priority:Px label is
-#     mirrored onto the card.
-#   - When an issue has no priority yet, and once a day for all of them,
-#     Claude (prioritize-infra-issues) ranks every open issue P0-P3 using
-#     recurrence across recent nightlies, age, outcome and duplicates.
-#
-# Board, one-time setup:
-#   1. Create an org project (Projects v2) under ROCm, Board layout, and link
-#      it to ROCm/xla (repo -> Projects -> Link a project).
-#   2. Status field options, in column order: Triage, Analyzing,
-#      Fix proposed, PR open, Needs human, Duplicate, Done.
-#   3. Single-select field "Priority" with options P0, P1, P2, P3. In the
-#      board view, sort by Priority.
-#   4. Text field "Auto status" (can be hidden): the column this job last
-#      set, so a card moved by hand stays put until the issue moves on.
-#   5. Project workflows: enable "Item closed" -> Done.
-#   6. Repo variable ROCM_INFRA_PROJECT_NUMBER (the number in the project
-#      URL) and, if not ROCm, ROCM_INFRA_PROJECT_OWNER.
-#   7. Repo secret ROCM_INFRA_PROJECT_TOKEN: a GitHub App installation token
-#      or fine-grained PAT with read/write org Projects access (the workflow
-#      GITHUB_TOKEN cannot write org projects).
-# Without 6 and 7 the job still keeps the priority:Px labels up to date.
+# Priorities for the issues rocm_infra_monitor.yml opens (rocm-infra-error,
+# rbe-node-health), as priority:P0..P3 labels. Reads the issues only - the
+# monitor itself is unaware of this job. Claude (prioritize-infra-issues)
+# ranks every open issue by recurrence across recent nightlies, age, outcome
+# and duplicates: on the hourly run when some issue has no priority yet, and
+# on every issue once a day.
 
-name: ROCm Infra Issue Board
+name: ROCm Infra Issue Prioritization
 permissions:
   contents: read
   issues: write
@@ -52,8 +32,6 @@ env:
   LOOKBACK_RUNS: "7"
   # UTC hour of the daily full re-rank, after the nightlies usually finish.
   RERANK_HOUR: "07"
-  PROJECT_OWNER: ${{ vars.ROCM_INFRA_PROJECT_OWNER || 'ROCm' }}
-  PROJECT_NUMBER: ${{ vars.ROCM_INFRA_PROJECT_NUMBER }}
 
 on:
   schedule:
@@ -62,19 +40,18 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - ".github/workflows/rocm_infra_board.yml"
-      - "build_tools/rocm/collect_board_input.sh"
-      - "build_tools/rocm/sync_issue_board.sh"
-      - "build_tools/rocm/update_issue_board.sh"
+      - ".github/workflows/rocm_infra_prioritize.yml"
+      - "build_tools/rocm/collect_prioritize_input.sh"
+      - "build_tools/rocm/apply_priorities.sh"
       - ".claude/skills/prioritize-infra-issues/**"
 
 concurrency:
-  group: rocm-infra-board
+  group: rocm-infra-prioritize
   cancel-in-progress: false
 
 jobs:
-  sync:
-    name: Sync infra issues to the board
+  prioritize:
+    name: Prioritize infra issues
     # The only pool that can reach the LLM gateway.
     runs-on: build-only-xla
     timeout-minutes: 30
@@ -90,7 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          build_tools/rocm/collect_board_input.sh \
+          build_tools/rocm/collect_prioritize_input.sh \
             "${GITHUB_REPOSITORY}" "${LOOKBACK_RUNS}" prioritize_prompt.txt open_issues.json
           cat open_issues.json
           UNRANKED=$(jq '[.[] | select(.priority == "")] | length' open_issues.json)
@@ -139,11 +116,10 @@ jobs:
         run: cat claude_priorities.json 2>/dev/null || echo "(no answer)"
 
       # A PR run only shows what it would do; it never touches issues.
-      - name: Sync board
-        if: github.event_name != 'pull_request'
+      - name: Apply priorities
+        if: steps.collect.outputs.rank == 'true' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          PROJECT_TOKEN: ${{ secrets.ROCM_INFRA_PROJECT_TOKEN }}
         run: |
-          build_tools/rocm/sync_issue_board.sh \
+          build_tools/rocm/apply_priorities.sh \
             open_issues.json claude_priorities.json "${GITHUB_REPOSITORY}"

@@ -1,6 +1,6 @@
 ---
 name: prioritize-infra-issues
-description: Given a pre-gathered file describing every open ROCm infra-monitor issue (category, current priority, age, recurrence in recent nightlies, latest analysis outcome, PR state, duplicates), assigns each a P0-P3 priority by a fixed rubric with a one-line reason. Pure text judgment, no tool use beyond reading its input and the rubric and writing its answer. Use when invoked by rocm_infra_board.yml's sync job.
+description: Given a pre-gathered file describing every open ROCm infra-monitor issue (category, current priority, age, recurrence in recent nightlies, latest analysis outcome, PR state, duplicates), assigns each a P0-P3 priority by a fixed rubric with a one-line reason. Pure text judgment, no tool use beyond reading its input and the rubric and writing its answer. Use when invoked by rocm_infra_prioritize.yml.
 argument-hint: "[input-file] [output-file]"
 allowed-tools: Read, Write
 ---
@@ -12,7 +12,7 @@ allowed-tools: Read, Write
 Two values, space separated: `INPUT_FILE OUTPUT_FILE`. The invoking prompt
 restates both on their own labeled lines - read them from there.
 
-- `INPUT_FILE`: written by `collect_board_input.sh`. A header with the
+- `INPUT_FILE`: written by `collect_prioritize_input.sh`. A header with the
   recurrence window, then one `--- Issue #N ---` block per open issue.
 - `OUTPUT_FILE`: where to write your answer.
 
@@ -22,8 +22,6 @@ restates both on their own labeled lines - read them from there.
    as written, don't invent levels or rules.
 2. For **every** issue in `INPUT_FILE`, pick one priority. Use the evidence
    in its block:
-   - `Board column` is where the work stands; it is set separately and
-     is context only.
    - `Labels` carries the category (`nightly-build-failure`,
      `nightly-test-failure`, `nightly-config-failure`,
      `nightly-infra-failure`, `rbe-node-health`), the current
@@ -32,8 +30,8 @@ restates both on their own labeled lines - read them from there.
      means a persistent problem; `last on` long before the end of the
      window means it may be gone.
    - `Latest analysis outcome`, `Draft PR opened` and `Human comments` say
-     where the work stands. They change the board column, not the priority,
-     except where the rubric says otherwise.
+     where the work stands, not how urgent it is, except where the rubric
+     says otherwise.
    - `Open duplicates pointing here` counts as more affected configs.
 3. Keep the current priority unless the evidence supports a change. Churn
    costs reviewers attention: move an issue only when a rubric rule clearly
@@ -51,5 +49,5 @@ fence, no prose. One element per issue in `INPUT_FILE`:
 ```
 
 This is the only output expected of you - no comments, labels or other
-GitHub writes. `sync_issue_board.sh` validates every entry against the
+GitHub writes. `apply_priorities.sh` validates every entry against the
 issues it offered and does all GitHub writes itself.
