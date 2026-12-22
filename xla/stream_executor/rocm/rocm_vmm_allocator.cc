@@ -101,6 +101,9 @@ absl::StatusOr<hipMemGenericAllocationHandle_t> CreateRocmVmmPhysicalAllocation(
   if (result == hipSuccess) {
     return handle;
   }
+  // Callers retry after an out-of-memory error, so don't leave it in HIP's
+  // per-thread last error for other HIP users on this thread.
+  (void)hipGetLastError();
   if (prop.requestedHandleTypes != hipMemHandleTypePosixFileDescriptor ||
       !IsUnsupportedPropertyError(result)) {
     return ToStatus(result, "hipMemCreate");
@@ -114,8 +117,11 @@ absl::StatusOr<hipMemGenericAllocationHandle_t> CreateRocmVmmPhysicalAllocation(
       << ". Retrying with non-exportable handles; collectives sharing this "
          "memory will not work.";
   prop.requestedHandleTypes = hipMemHandleTypeNone;
-  ABSL_RETURN_IF_ERROR(ToStatus(hipMemCreate(&handle, padded_size, &prop, 0ULL),
-                                "hipMemCreate"));
+  result = hipMemCreate(&handle, padded_size, &prop, 0ULL);
+  if (result != hipSuccess) {
+    (void)hipGetLastError();
+    return ToStatus(result, "hipMemCreate");
+  }
   return handle;
 }
 

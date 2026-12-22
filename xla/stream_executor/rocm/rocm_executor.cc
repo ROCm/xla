@@ -267,6 +267,9 @@ absl::StatusOr<void*> DeviceAllocate(Context* context, uint64_t bytes) {
   hipDeviceptr_t device_mem = nullptr;
   hipError_t res = hipMalloc(&device_mem, bytes);
   if (res != hipSuccess) {
+    // The error goes to the caller. Clear HIP's per-thread last error so other
+    // HIP users on this thread don't see it, e.g. after a retry that succeeds.
+    (void)hipGetLastError();
     return absl::InternalError(absl::StrFormat(
         "failed to allocate %d bytes from device: %s", bytes, ToString(res)));
   }
@@ -296,9 +299,11 @@ absl::StatusOr<void*> HostAllocate(Context* context, uint64_t bytes) {
   ScopedActivateContext activation(context);
   void* host_mem = nullptr;
   // "Portable" memory is visible to all ROCM contexts. Safe for our use model.
-  ABSL_RETURN_IF_ERROR(
-      ToStatus(hipHostMalloc(&host_mem, bytes, hipHostMallocPortable),
-               "failed to allocate host memory"));
+  hipError_t res = hipHostMalloc(&host_mem, bytes, hipHostMallocPortable);
+  if (res != hipSuccess) {
+    (void)hipGetLastError();  // See DeviceAllocate.
+    return ToStatus(res, "failed to allocate host memory");
+  }
   VLOG(2) << "allocated " << host_mem << " for context " << context << " of "
           << bytes << " bytes of host memory";
   return host_mem;
@@ -330,11 +335,15 @@ absl::StatusOr<void*> CollectiveMemoryAllocate(Context* context,
   if (bytes == 0) return nullptr;
   ScopedActivateContext activation(context);
   auto* collectives = xla::gpu::GpuCollectives::Resolve("ROCM");
-  ABSL_ASSIGN_OR_RETURN(void* ptr, collectives->Allocate(bytes));
+  absl::StatusOr<void*> ptr = collectives->Allocate(bytes);
+  if (!ptr.ok()) {
+    (void)hipGetLastError();  // See DeviceAllocate.
+    return ptr.status();
+  }
   XLA_VLOG_DEVICE(2, context->device_ordinal())
-      << "allocated " << ptr << " of " << bytes
+      << "allocated " << *ptr << " of " << bytes
       << " bytes of collective memory";
-  return ptr;
+  return *ptr;
 }
 
 void CollectiveMemoryDeallocate(Context* context, void* location) {
@@ -645,9 +654,12 @@ RocmExecutor::CreateMemoryAllocator(MemorySpace type) {
             std::unique_ptr<ActivateContext> activation = Activate();
             hipDeviceptr_t result = nullptr;
             // "managed" memory is visible to both CPU and GPU.
-            ABSL_RETURN_IF_ERROR(
-                ToStatus(hipMallocManaged(&result, size, hipMemAttachGlobal),
-                         "Failed to allocate managed memory"));
+            hipError_t res =
+                hipMallocManaged(&result, size, hipMemAttachGlobal);
+            if (res != hipSuccess) {
+              (void)hipGetLastError();  // See DeviceAllocate.
+              return ToStatus(res, "Failed to allocate managed memory");
+            }
             void* ptr = reinterpret_cast<void*>(result);
             VLOG(2) << "allocated " << ptr << " for device "
                     << rocm_context_.device_ordinal() << " of " << size

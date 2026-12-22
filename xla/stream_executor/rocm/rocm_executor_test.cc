@@ -25,6 +25,7 @@ limitations under the License.
 
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"  // IWYU pragma: keep
+#include "rocm/include/hip/hip_runtime.h"
 #include "xla/stream_executor/device_address.h"
 #include "xla/stream_executor/device_description.h"
 #include "xla/stream_executor/gpu/gpu_test_kernels.h"
@@ -154,6 +155,35 @@ TEST(RocmExecutorTest, AllocateArrayReturnsRequestedSize) {
   ASSERT_NE(buffer.opaque(), nullptr);
   EXPECT_EQ(buffer.size(), sizeof(uint64_t));
   executor->Deallocate(&buffer);
+}
+
+TEST(RocmExecutorTest, FailedHostAllocatorAllocateLeavesNoHipLastError) {
+  ASSERT_OK_AND_ASSIGN(Platform * platform,
+                       PlatformManager::PlatformWithName("ROCM"));
+  ASSERT_OK_AND_ASSIGN(StreamExecutor * executor,
+                       platform->ExecutorForDevice(0));
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<MemoryAllocator> allocator,
+                       executor->CreateMemoryAllocator(MemorySpace::kHost));
+
+  (void)hipGetLastError();
+  EXPECT_THAT(allocator->Allocate(uint64_t{1} << 50),
+              Not(absl_testing::IsOk()));
+  EXPECT_EQ(hipPeekAtLastError(), hipSuccess);
+}
+
+TEST(RocmExecutorTest, FailedAllocateLeavesNoHipLastError) {
+  ASSERT_OK_AND_ASSIGN(Platform * platform,
+                       PlatformManager::PlatformWithName("ROCM"));
+  ASSERT_OK_AND_ASSIGN(StreamExecutor * executor,
+                       platform->ExecutorForDevice(0));
+  int64_t free_memory = 0;
+  int64_t total_memory = 0;
+  ASSERT_TRUE(executor->DeviceMemoryUsage(&free_memory, &total_memory));
+
+  ASSERT_EQ(hipGetLastError(), hipSuccess);
+  DeviceAddressBase allocation = executor->Allocate(2 * total_memory);
+  EXPECT_EQ(allocation.opaque(), nullptr);
+  EXPECT_EQ(hipPeekAtLastError(), hipSuccess);
 }
 
 TEST(RocmExecutorTest, GetPointerMemorySpaceWorksWithHostMemory) {
