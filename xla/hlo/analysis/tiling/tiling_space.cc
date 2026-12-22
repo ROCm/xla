@@ -58,6 +58,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_opcode.h"
+#include "xla/hlo/utils/hlo_invariants.h"
 #include "xla/hlo/utils/hlo_traversal.h"
 #include "xla/hlo/utils/reduction_kind_utils.h"
 #include "xla/primitive_util.h"
@@ -91,11 +92,23 @@ std::string FormatConstraints(
                        });
 }
 
-bool HasIndexWiseVariadic(const HloFusionAdaptor& fusion) {
+bool HasInstructionWithIndependentOutputs(const HloFusionAdaptor& fusion) {
   return absl::c_any_of(fusion.MakeInstructionPostOrder(),
                         [](const HloInstructionAdaptor& instr) {
-                          return IsIndexWiseVariadic(instr.instruction());
+                          return HasIndependentOutputs(instr.instruction());
                         });
+}
+
+bool IsTiledDimension(TilingSpace::DimensionSemantics type) {
+  switch (type) {
+    case TilingSpace::DimensionSemantics::kParallel:
+    case TilingSpace::DimensionSemantics::kSequential:
+      return true;
+    case TilingSpace::DimensionSemantics::kReplica:
+    case TilingSpace::DimensionSemantics::kWindowIndex:
+      return false;
+  }
+  LOG(FATAL) << "Unexpected DimensionSemantics: " << static_cast<int>(type);
 }
 
 // Returns true if a valid tiling has to cover the full size of `dim` with one
@@ -132,6 +145,23 @@ bool IsTwoShotCollective(const HloInstruction& hlo) {
              gpu::CollectiveBackendConfig::KERNEL_STRATEGY_TRITON_TWO_SHOT;
 }
 
+SymbolicExpr RebindSymbolicExpr(SymbolicExpr expr,
+                                mlir::MLIRContext* target_context) {
+  if (!expr) {
+    return expr;
+  }
+  switch (expr.GetType()) {
+    case SymbolicExprType::kConstant:
+      return CreateSymbolicConstant(expr.GetValue(), target_context);
+    case SymbolicExprType::kVariable:
+      return CreateSymbolicVariable(expr.GetValue(), target_context);
+    default:
+      return CreateSymbolicBinaryOp(
+          expr.GetType(), RebindSymbolicExpr(expr.GetLHS(), target_context),
+          RebindSymbolicExpr(expr.GetRHS(), target_context), target_context);
+  }
+}
+
 }  // namespace
 
 int64_t GetResultDimensionOffset(const HloInstruction& hlo,
@@ -139,7 +169,7 @@ int64_t GetResultDimensionOffset(const HloInstruction& hlo,
   if (!hlo.shape().IsTuple()) {
     return result_index * hlo.shape().dimensions().size();
   }
-  if (!IsIndexWiseVariadic(hlo)) {
+  if (!HasIndependentOutputs(hlo)) {
     return 0;
   }
   int64_t offset = 0;
@@ -149,14 +179,9 @@ int64_t GetResultDimensionOffset(const HloInstruction& hlo,
   return offset;
 }
 
-bool IsIndexWiseVariadic(const HloInstruction& hlo) {
-  return HloPredicateIsOp<HloOpcode::kAllGather, HloOpcode::kReduceScatter>(
-             &hlo) &&
-         hlo.operand_count() > 1;
-}
-
 bool HasUniformOutputTiles(const HloInstruction& hlo) {
-  return hlo.opcode() == HloOpcode::kReduce && hlo.shape().IsTuple();
+  return HloPredicateIsOp<HloOpcode::kReduce, HloOpcode::kScatter>(&hlo) &&
+         hlo.shape().IsTuple();
 }
 
 llvm::DenseMap<SymbolicExpr, SymbolicExpr> GetTileSizeReplacementMap(
@@ -191,6 +216,8 @@ std::string TilingSpace::DimensionInfo::ToString() const {
     type_str = "parallel";
   } else if (type == DimensionSemantics::kReplica) {
     type_str = "replica";
+  } else if (type == DimensionSemantics::kWindowIndex) {
+    type_str = "window";
   }
   ss << id << " type: " << type_str << " size: " << dimension_size;
   if (tile_size.has_value()) {
@@ -230,19 +257,6 @@ void TilingSpace::AppendRTVar(
   hlo_to_rt_var_[std::make_pair(hlo, operand_id)].push_back(&rt_vars_.back());
 }
 
-void TilingSpace::AppendMultiTileVar(const HloInstruction* hlo,
-                                     int64_t var_position,
-                                     int64_t upper_bound) {
-  multi_tile_vars_.push_back(MultiTileVarInfo{
-      static_cast<int64_t>(multi_tile_vars_.size()),
-      Interval{0, upper_bound},
-      hlo,
-      var_position,
-  });
-  hlo_to_multi_tile_var_[std::make_pair(hlo, var_position)] =
-      &multi_tile_vars_.back();
-}
-
 absl::Status TilingSpace::ProcessInstruction(const HloInstruction& hlo) {
   switch (hlo.opcode()) {
     case HloOpcode::kDot:
@@ -277,6 +291,8 @@ absl::Status TilingSpace::ProcessInstruction(const HloInstruction& hlo) {
       break;
     case HloOpcode::kGather:
       return ProcessGather(hlo);
+    case HloOpcode::kScatter:
+      return ProcessScatter(hlo);
     case HloOpcode::kGetTupleElement:
       ProcessGetTupleElement(hlo);
       break;
@@ -306,25 +322,16 @@ absl::Status TilingSpace::ProcessInstruction(const HloInstruction& hlo) {
 
 // Add dot contraction dimensions in the order of contracting dimensions.
 void TilingSpace::ProcessDotLike(const HloInstruction& hlo) {
-  const Shape& lhs_shape = hlo.operand(0)->shape();
-  const DotDimensionNumbers& dim_numbers = hlo.dot_dimension_numbers();
-  int64_t output_rank = hlo.shape().dimensions().size();
-  for (auto [index, contracting_dim_id] :
-       llvm::enumerate(dim_numbers.lhs_contracting_dimensions())) {
-    AppendDimension(&hlo, output_rank + index,
-                    lhs_shape.dimensions(contracting_dim_id),
+  for (const SequentialDimension& dim : GetSequentialDimensions(hlo)) {
+    AppendDimension(&hlo, dim.dim_position, dim.dimension_size,
                     DimensionSemantics::kSequential);
   }
 }
 
 // Add reduction dimensions.
 void TilingSpace::ProcessReduce(const HloInstruction& hlo) {
-  auto reduce = Cast<HloReduceInstruction>(&hlo);
-  const Shape& input_shape = reduce->operand(0)->shape();
-  int64_t output_rank = GetFirstShape(reduce).dimensions().size();
-  for (auto [index, reduction_dim_id] : llvm::enumerate(reduce->dimensions())) {
-    AppendDimension(&hlo, output_rank + index,
-                    input_shape.dimensions(reduction_dim_id),
+  for (const SequentialDimension& dim : GetSequentialDimensions(hlo)) {
+    AppendDimension(&hlo, dim.dim_position, dim.dimension_size,
                     DimensionSemantics::kSequential);
   }
 }
@@ -394,6 +401,11 @@ absl::Status TilingSpace::AddReplicaDimensions(const HloInstruction& hlo,
 //     per-iteration load vs. an explicit prefix-sum loop) is decided by the
 //     emitter based on the ragged-dot variant; see EmitRaggedDot.
 void TilingSpace::ProcessRaggedDot(const HloInstruction& hlo) {
+  for (const SequentialDimension& dim : GetSequentialDimensions(hlo)) {
+    AppendDimension(&hlo, dim.dim_position, dim.dimension_size,
+                    DimensionSemantics::kSequential);
+  }
+
   const auto* ragged_dot = Cast<HloRaggedDotInstruction>(&hlo);
   const RaggedDotDimensionNumbers& ragged_dims =
       ragged_dot->ragged_dot_dimension_numbers();
@@ -410,42 +422,11 @@ void TilingSpace::ProcessRaggedDot(const HloInstruction& hlo) {
   const bool is_contracting =
       absl::c_count(dot_dims.lhs_contracting_dimensions(), lhs_ragged_dim) > 0;
 
-  const int64_t output_rank =
-      static_cast<int64_t>(hlo.shape().dimensions().size());
-
   if (is_batch) {
-    // kRaggedBatch: output [B_total, M, N] — all kParallel (from root).
-    // K contracting → kSequential.  Identical to ProcessDotLike.
-    for (auto [index, lhs_k_dim] :
-         llvm::enumerate(dot_dims.lhs_contracting_dimensions())) {
-      AppendDimension(
-          &hlo,
-          /*dim_position=*/output_rank + static_cast<int64_t>(index),
-          lhs_shape.dimensions(lhs_k_dim), DimensionSemantics::kSequential);
-    }
     return;  // No RTVar needed — computation = regular batched dot.
   }
 
   if (!is_contracting) {
-    // kRaggedNonContracting — G is not in the output; it runs as a sequential
-    // outer loop. Register G as kSequential outer loop (dim_position =
-    // output_rank + 0). G = RHS size along the group dimension (works for both
-    // non-batched [G] and batched [B, G] group_sizes tensors).
-    const int64_t G =
-        hlo.operand(1)->shape().dimensions(ragged_dims.rhs_group_dimensions(0));
-    AppendDimension(&hlo, /*dim_position=*/output_rank, G,
-                    DimensionSemantics::kSequential);
-
-    // Register K contracting dimension(s) as kSequential (dim_position =
-    // output_rank + 1 + i).
-    for (auto [index, lhs_k_dim] :
-         llvm::enumerate(dot_dims.lhs_contracting_dimensions())) {
-      AppendDimension(
-          &hlo,
-          /*dim_position=*/output_rank + 1 + static_cast<int64_t>(index),
-          lhs_shape.dimensions(lhs_k_dim), DimensionSemantics::kSequential);
-    }
-
     // group_size[g]: array RTVar — at emit time load group_sizes[g_loop_iv].
     // The emitter uses this to mask the M dimension: offs_m < group_size_g.
     // last_m is NOT registered here; it is a loop-carried iter_arg maintained
@@ -454,12 +435,6 @@ void TilingSpace::ProcessRaggedDot(const HloInstruction& hlo) {
                 /*upper_bound=*/M_total);
     return;
   }
-
-  // kRaggedContracting: G is kParallel (output dim 0, from grid).
-  // Grid = G × K × N.
-  // M sequential (inner accumulation); start_m computed as prefix sum.
-  AppendDimension(&hlo, /*dim_position=*/output_rank, M_total,
-                  DimensionSemantics::kSequential);
 
   // group_size[g]: RTVar bounding the M sequential loop per group.
   // Keyed at operand_id=2.  Materialized by the emitter as a load of
@@ -522,10 +497,12 @@ void TilingSpace::ProcessDynamicIndex(const HloInstruction& hlo) {
 
 void TilingSpace::ProcessReduceWindow(const HloInstruction& hlo) {
   const auto* reduce_window = Cast<HloReduceWindowInstruction>(&hlo);
+  const int64_t output_rank = GetFirstShape(reduce_window).dimensions().size();
   for (const auto& [dim, window_dim] :
        llvm::enumerate(reduce_window->window().dimensions())) {
     if (window_dim.size() > 1) {
-      AppendMultiTileVar(&hlo, dim, window_dim.size() - 1);
+      AppendDimension(&hlo, output_rank + dim, window_dim.size(),
+                      DimensionSemantics::kWindowIndex);
     }
   }
 }
@@ -547,7 +524,38 @@ absl::Status TilingSpace::ProcessGather(const HloInstruction& hlo) {
   int64_t slice_size = gather->gather_slice_sizes()[indexed_dim];
   const Shape& operand_shape = gather->operand(0)->shape();
   AppendRTVar(&hlo, /*operand_id=*/1, gather->operand(1),
-              operand_shape.dimensions(indexed_dim) - slice_size);
+              operand_shape.dimensions(indexed_dim) - slice_size,
+              RTVarInfo::IndexVectorSlice{/*dim=*/dnums.index_vector_dim(),
+                                          /*index=*/0});
+  return absl::OkStatus();
+}
+
+absl::Status TilingSpace::ProcessScatter(const HloInstruction& hlo) {
+  const auto* scatter = Cast<HloScatterInstruction>(&hlo);
+  const int64_t num_operands = scatter->scatter_operand_count();
+  const ScatterDimensionNumbers& dnums = scatter->scatter_dimension_numbers();
+  if (!IsSimplifiedScatter(scatter) || !dnums.input_batching_dims().empty() ||
+      !dnums.scatter_indices_batching_dims().empty()) {
+    return absl::UnimplementedError(absl::StrCat(
+        "Only simplified scatter without batching dimensions is supported in ",
+        scatter->ToString()));
+  }
+  if (dnums.scatter_dims_to_operand_dims().empty()) {
+    return absl::UnimplementedError(absl::StrCat(
+        "Scatter with empty scatter_dims_to_operand_dims is not supported in ",
+        scatter->ToString()));
+  }
+  const Shape& operand_shape = scatter->scatter_operands()[0]->shape();
+  const Shape& updates_shape = scatter->scatter_updates()[0]->shape();
+  for (auto [idx, scattered_dim] :
+       llvm::enumerate(dnums.scatter_dims_to_operand_dims())) {
+    int64_t slice_size = updates_shape.dimensions(1 + scattered_dim);
+    AppendRTVar(
+        &hlo, /*operand_id=*/num_operands, scatter->scatter_indices(),
+        operand_shape.dimensions(scattered_dim) - slice_size,
+        RTVarInfo::IndexVectorSlice{/*dim=*/1,
+                                    /*index=*/static_cast<int64_t>(idx)});
+  }
   return absl::OkStatus();
 }
 
@@ -602,13 +610,6 @@ std::string TilingSpace::ToString() const {
          << " hlo: " << HloPtrToString(rt_var.hlo) << "\n";
     }
   }
-  if (!multi_tile_vars_.empty()) {
-    ss << "Multi-tile variables:\n";
-    for (const auto& mt_var : multi_tile_vars_) {
-      ss << "mt_" << mt_var.id << " bounds: " << mt_var.bounds
-         << " hlo: " << HloPtrToString(mt_var.hlo) << "\n";
-    }
-  }
   ss << "Root tiles:\n";
   for (const auto& [index, tile] : llvm::enumerate(tiled_roots_)) {
     ss << index << " root tile: " << tile.ToString(/*print_variables=*/false)
@@ -656,23 +657,13 @@ absl::Span<const TilingSpace::RTVarInfo* const> TilingSpace::GetRTVarInfos(
   return it->second;
 }
 
-std::optional<const TilingSpace::MultiTileVarInfo*>
-TilingSpace::GetMultiTileVarInfo(const HloInstruction& hlo,
-                                 int64_t var_position) const {
-  auto it = hlo_to_multi_tile_var_.find(std::make_pair(&hlo, var_position));
-  if (it == hlo_to_multi_tile_var_.end()) {
-    return std::nullopt;
-  }
-  return it->second;
-}
-
 bool TilingSpace::HasPerOutputTiles(const HloInstructionAdaptor& hlo) const {
-  return IsIndexWiseVariadic(hlo.instruction());
+  return HasIndependentOutputs(hlo.instruction());
 }
 
 bool TilingSpace::HasPerOutputTiles() const {
   return absl::c_any_of(hlo_to_dimension_, [](const auto& kv) {
-    return IsIndexWiseVariadic(*kv.first.first);
+    return HasIndependentOutputs(*kv.first.first);
   });
 }
 
@@ -682,13 +673,13 @@ llvm::SmallVector<int64_t, 4> TilingSpace::ExpandTileSizes(
   full_tile_sizes.reserve(dimensions_.size());
   size_t tile_size_index = 0;
   for (const DimensionInfo& dim : dimensions_) {
-    if (dim.type == DimensionSemantics::kReplica) {
+    if (!IsTiledDimension(dim.type)) {
       full_tile_sizes.push_back(1);
     } else {
       CHECK_LT(tile_size_index, tile_sizes.size())
           << "Too few tile sizes provided for TilingSpace: got "
           << tile_sizes.size() << " ([" << absl::StrJoin(tile_sizes, ", ")
-          << "]), expected one per non-replica dimension.\n"
+          << "]), expected one per tiled dimension.\n"
           << ToString();
       full_tile_sizes.push_back(tile_sizes[tile_size_index++]);
     }
@@ -696,7 +687,7 @@ llvm::SmallVector<int64_t, 4> TilingSpace::ExpandTileSizes(
   CHECK_EQ(tile_size_index, tile_sizes.size())
       << "Too many tile sizes provided for TilingSpace: got "
       << tile_sizes.size() << " ([" << absl::StrJoin(tile_sizes, ", ")
-      << "]), expected " << tile_size_index << " non-replica dimensions.\n"
+      << "]), expected " << tile_size_index << " tiled dimensions.\n"
       << ToString();
   return full_tile_sizes;
 }
@@ -745,13 +736,18 @@ absl::Status TilingSpace::InitializeDimensions(
     const HloInstruction& root_hlo = root.instruction();
     if (!root_shape.IsArray() && root.opcode() != HloOpcode::kReduce &&
         root.opcode() != HloOpcode::kReduceWindow &&
-        root.opcode() != HloOpcode::kScan) {
+        root.opcode() != HloOpcode::kScan &&
+        root.opcode() != HloOpcode::kScatter) {
       return absl::InvalidArgumentError(
           absl::StrCat("Unsupported root shape ", root_shape.ToString(),
                        " for root ", root_hlo.ToString()));
     }
 
-    const Shape& shape = GetFirstShape(&root_hlo);
+    const Shape& shape = root.opcode() == HloOpcode::kScatter
+                             ? Cast<HloScatterInstruction>(&root_hlo)
+                                   ->scatter_updates()[0]
+                                   ->shape()
+                             : GetFirstShape(&root_hlo);
     for (auto [index, dim] : llvm::enumerate(shape.dimensions())) {
       DimensionSemantics dim_type = DimensionSemantics::kParallel;
       if (root.opcode() == HloOpcode::kScan) {
@@ -759,6 +755,8 @@ absl::Status TilingSpace::InitializeDimensions(
         if (index == scan->scan_dimension()) {
           dim_type = DimensionSemantics::kSequential;
         }
+      } else if (root.opcode() == HloOpcode::kScatter && index == 0) {
+        dim_type = DimensionSemantics::kSequential;
       }
       AppendDimension(&root_hlo, index, dim, dim_type);
     }
@@ -817,7 +815,17 @@ absl::StatusOr<std::unique_ptr<TilingSpace>> TilingSpace::Create(
   TF_RET_CHECK(module) << "Fusion has no module";
   const DebugOptions& debug_options = module->config().debug_options();
 
-  if (roots.size() == 1 || HasIndexWiseVariadic(fusion)) {
+  if (roots.size() > 1) {
+    for (const HloInstructionAdaptor& root : roots) {
+      if (root.opcode() == HloOpcode::kScatter) {
+        return absl::UnimplementedError(absl::StrCat(
+            "Scatter is only supported as the sole fusion root in ",
+            root.instruction().ToString()));
+      }
+    }
+  }
+
+  if (roots.size() == 1 || HasInstructionWithIndependentOutputs(fusion)) {
     ABSL_RETURN_IF_ERROR(tiling_space->InitializeDimensions(roots));
   } else if (
       AreTopKOutputs(roots) ||
@@ -836,6 +844,12 @@ absl::StatusOr<std::unique_ptr<TilingSpace>> TilingSpace::Create(
   // Iterator in reversed post-order (use-before-def).
   auto post_order = fusion.MakeInstructionPostOrder();
   for (auto it = post_order.rbegin(); it != post_order.rend(); ++it) {
+    if (it->opcode() == HloOpcode::kScatter &&
+        &it->instruction() != &roots[0].instruction()) {
+      return absl::UnimplementedError(
+          absl::StrCat("Scatter is only supported as the sole fusion root in ",
+                       it->instruction().ToString()));
+    }
     ABSL_RETURN_IF_ERROR(tiling_space->ProcessInstruction(it->instruction()));
     if (HloInstruction::IsOpElementwise(it->opcode())) {
       tiling_space->ProcessElementwise(*it);
@@ -845,14 +859,46 @@ absl::StatusOr<std::unique_ptr<TilingSpace>> TilingSpace::Create(
   // Second pass: Create the root tiles now that
   // `tiling_space->num_dimensions()` is known.
   for (const HloInstructionAdaptor& root : roots) {
-    absl::Span<const int64_t> dims =
-        GetFirstShape(&root.instruction()).dimensions();
     llvm::SmallVector<DimTile> dim_tiles;
-    dim_tiles.reserve(dims.size());
-    for (auto [index, dim] : llvm::enumerate(dims)) {
-      const DimensionInfo& dim_info =
-          tiling_space->GetDimensionInfo(root.instruction(), index);
-      dim_tiles.push_back(tiling_space->GetDefaultRootDimTile(dim_info, dim));
+    if (root.opcode() == HloOpcode::kScatter) {
+      const auto* scatter = Cast<HloScatterInstruction>(&root.instruction());
+      const ScatterDimensionNumbers& dnums =
+          scatter->scatter_dimension_numbers();
+      const Shape& operand_shape = scatter->scatter_operands()[0]->shape();
+      const Shape& updates_shape = scatter->scatter_updates()[0]->shape();
+      dim_tiles.reserve(operand_shape.dimensions().size());
+      for (int64_t op_dim = 0; op_dim < operand_shape.dimensions().size();
+           ++op_dim) {
+        const DimensionInfo& dim_info =
+            tiling_space->GetDimensionInfo(root.instruction(), 1 + op_dim);
+        dim_tiles.push_back(tiling_space->GetDefaultRootDimTile(
+            dim_info, updates_shape.dimensions(1 + op_dim)));
+      }
+      absl::Span<const RTVarInfo* const> rt_var_infos =
+          tiling_space->GetRTVarInfos(root.instruction(),
+                                      scatter->scatter_operand_count());
+      TF_RET_CHECK(rt_var_infos.size() ==
+                   dnums.scatter_dims_to_operand_dims_size());
+      for (auto [idx, scattered_dim] :
+           llvm::enumerate(dnums.scatter_dims_to_operand_dims())) {
+        const int64_t rt_sym_idx =
+            tiling_space->num_dimensions() + rt_var_infos[idx]->id;
+        SymbolicExpr rt_offset =
+            CreateSymbolExpr(rt_sym_idx, tiling_space->num_dimensions(), ctx);
+        dim_tiles[scattered_dim].offset =
+            rt_offset + dim_tiles[scattered_dim].offset;
+        dim_tiles[scattered_dim].upper_bound =
+            dim_tiles[scattered_dim].upper_bound + rt_offset;
+      }
+    } else {
+      absl::Span<const int64_t> dims =
+          GetFirstShape(&root.instruction()).dimensions();
+      dim_tiles.reserve(dims.size());
+      for (auto [index, dim] : llvm::enumerate(dims)) {
+        const DimensionInfo& dim_info =
+            tiling_space->GetDimensionInfo(root.instruction(), index);
+        dim_tiles.push_back(tiling_space->GetDefaultRootDimTile(dim_info, dim));
+      }
     }
     OpTile root_tile{*tiling_space, std::move(dim_tiles)};
     const Shape& root_shape = root.shape();
@@ -907,16 +953,6 @@ std::unique_ptr<TilingSpace> TilingSpace::Clone(
     }
   }
 
-  cloned->multi_tile_vars_ = multi_tile_vars_;
-  cloned->hlo_to_multi_tile_var_.reserve(hlo_to_multi_tile_var_.size());
-  // Populating an unordered map from another unordered map is order-independent
-  // since keys are unique and elements are only accessed via direct lookups.
-  // NOLINTNEXTLINE
-  for (const auto& [key, mt_var_ptr] : hlo_to_multi_tile_var_) {
-    cloned->hlo_to_multi_tile_var_[key] =
-        &cloned->multi_tile_vars_[mt_var_ptr->id];
-  }
-
   cloned->tiled_roots_.reserve(tiled_roots_.size());
   for (const auto& root_tile : tiled_roots_) {
     if (!rebind) {
@@ -924,14 +960,17 @@ std::unique_ptr<TilingSpace> TilingSpace::Clone(
           root_tile.CloneWithNewTilingSpace(*cloned));
       continue;
     }
-    // A symbolic root tile is the default one built by Create, whose size is
-    // the symbol of its dimension.
+    // Rebind each symbolic root dim tile's expressions into `target_context`
+    // directly so expressions referencing runtime variables (e.g. scatter root
+    // tiles) preserve their offsets and upper bounds.
     llvm::SmallVector<DimTile> dim_tiles;
     dim_tiles.reserve(root_tile.dim_tiles().size());
     for (const DimTile& dim_tile : root_tile.dim_tiles()) {
-      dim_tiles.push_back(cloned->GetDefaultRootDimTile(
-          cloned->dimensions_[dim_tile.size.GetValue() - num_dimensions()],
-          dim_tile.upper_bound.GetValue()));
+      dim_tiles.push_back(
+          DimTile{RebindSymbolicExpr(dim_tile.offset, target_context),
+                  RebindSymbolicExpr(dim_tile.size, target_context),
+                  RebindSymbolicExpr(dim_tile.stride, target_context),
+                  RebindSymbolicExpr(dim_tile.upper_bound, target_context)});
     }
     cloned->tiled_roots_.push_back(OpTile{*cloned, std::move(dim_tiles)});
   }
@@ -1013,12 +1052,9 @@ void TilingSpace::InitSimplificationIndexing() {
     // initialize their bounds to [tile_size, tile_size] for completeness.
     range_vars_indexing_.push_back(IndexingMap::Variable{tile_size, tile_size});
   }
-  rt_vars_indexing_.reserve(rt_vars_.size() + multi_tile_vars_.size());
+  rt_vars_indexing_.reserve(rt_vars_.size());
   for (const RTVarInfo& rt_var : rt_vars_) {
     rt_vars_indexing_.push_back(IndexingMap::Variable{rt_var.bounds});
-  }
-  for (const MultiTileVarInfo& mt_var : multi_tile_vars_) {
-    rt_vars_indexing_.push_back(IndexingMap::Variable{mt_var.bounds});
   }
 }
 
@@ -1035,13 +1071,12 @@ TilingSpace::SimplificationResult TilingSpace::SimplifyExpressions(
   }
   CHECK_EQ(dimensions_.size(), dim_vars_indexing_.size());
   CHECK_EQ(dimensions_.size(), range_vars_indexing_.size());
-  CHECK_EQ(rt_vars_indexing_.size(), rt_vars_.size() + multi_tile_vars_.size());
+  CHECK_EQ(rt_vars_indexing_.size(), rt_vars_.size());
   // TODO(b/565301234): add constraints from tiling space? They don't seem to
   // be used in the current implementation.
-  SymbolicMap map = SymbolicMap::Get(
-      mlir_context(), dimensions_.size(),
-      dimensions_.size() + rt_vars_.size() + multi_tile_vars_.size(),
-      expressions);
+  SymbolicMap map =
+      SymbolicMap::Get(mlir_context(), dimensions_.size(),
+                       dimensions_.size() + rt_vars_.size(), expressions);
   IndexingMap indexing_map(
       map, dim_vars_indexing_, range_vars_indexing_, rt_vars_indexing_,
       absl::MakeConstSpan(constraints.data(), constraints.size()));
@@ -1151,7 +1186,7 @@ TilingSpace::GetCandidateTilings(
   }
   std::vector<llvm::SmallVector<int64_t, 4>> candidates = {{}};
   for (const DimensionInfo& dim : dimensions_) {
-    if (dim.type == DimensionSemantics::kReplica) {
+    if (!IsTiledDimension(dim.type)) {
       continue;
     }
     ABSL_ASSIGN_OR_RETURN(std::vector<int64_t> possible_tile_sizes,

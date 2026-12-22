@@ -29,6 +29,7 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instructions.h"
 #include "xla/hlo/utils/hlo_traversal.h"
 #include "xla/shape.h"
+#include "xla/xla.pb.h"
 
 namespace xla {
 
@@ -39,6 +40,45 @@ bool IsSameShapeMultiOutputFusion(absl::Span<const HloInstructionAdaptor> roots,
 
 bool IsSameShapeMultiOutputFusion(const HloFusionInstruction& fusion,
                                   Shape::Equal eq);
+
+// Returns true if `roots` has more than one root and every root is a
+// get-tuple-element of the same kTopK. Values and indices have the same shape
+// up to element type, so they can share one tiling.
+bool AreTopKOutputs(absl::Span<const HloInstructionAdaptor> roots);
+
+// Returns true if `hlo` is a tuple-producing instruction whose output `k`
+// depends only on operand `k`, with the same tile mapping for every `k`.
+//
+// Currently multi-operand all-gather and reduce-scatter qualify.
+bool HasIndependentOutputs(const HloInstruction& hlo);
+
+// A sequential loop dimension introduced by an HLO instruction (e.g. a dot
+// contracting dimension, a reduce dimension, or a ragged-dot group/contracting
+// dimension).
+struct SequentialDimension {
+  // Position in the HLO instruction's ordered dimension list:
+  // [parallel output dims..., sequential dims...].
+  int64_t dim_position;
+  // Size of the sequential dimension (non-negative).
+  int64_t dimension_size;
+
+  bool operator==(const SequentialDimension& other) const {
+    return dim_position == other.dim_position &&
+           dimension_size == other.dimension_size;
+  }
+  bool operator!=(const SequentialDimension& other) const {
+    return !(*this == other);
+  }
+};
+
+// Returns the sequential loop dimensions introduced by `hlo` in op order
+// (contracting dimensions for dot/scaled-dot, reduction dimensions for reduce,
+// and group and/or contracting dimensions for ragged-dot).
+//
+// Note: `kScan` is not included because `TilingSpace::ProcessScan` converts an
+// existing output dimension to sequential rather than introducing a new one.
+llvm::SmallVector<SequentialDimension, 4> GetSequentialDimensions(
+    const HloInstruction& hlo);
 
 // Triton requires that all block dimensions are a power of 2.
 // TODO(b/353484968): Delete this function once we have constraints to only
@@ -63,10 +103,10 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetCheckedPaddedTileSizes(
     int64_t max_tile_elements,
     absl::SourceLocation loc = absl::SourceLocation::current());
 
-// Returns true if `roots` has more than one root and every root is a
-// get-tuple-element of the same kTopK. Values and indices have the same shape
-// up to element type, so they can share one tiling.
-bool AreTopKOutputs(absl::Span<const HloInstructionAdaptor> roots);
+// Returns true if `option` (or `EXPERIMENTAL_TILING_OPTION_ALL`) is enabled in
+// `instr`'s module debug options.
+bool IsExperimentalTilingOptionEnabled(
+    const HloInstruction& instr, DebugOptions::ExperimentalTilingOption option);
 
 }  // namespace xla
 

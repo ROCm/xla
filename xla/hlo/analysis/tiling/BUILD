@@ -51,6 +51,8 @@ cc_library(
     hdrs = ["tiling_util.h"],
     deps = [
         "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla:xla_proto_cc",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/utils:hlo_traversal",
         "@com_google_absl//absl/algorithm:container",
@@ -104,6 +106,7 @@ cc_library(
         "//xla/hlo/analysis:interval",
         "//xla/hlo/analysis:symbolic_map",
         "//xla/hlo/ir:hlo",
+        "//xla/hlo/utils:hlo_invariants",
         "//xla/hlo/utils:hlo_traversal",
         "//xla/hlo/utils:reduction_kind_utils",
         "@com_google_absl//absl/algorithm:container",
@@ -201,6 +204,7 @@ cc_library(
         ":constraint_expression",
         ":reshape_analysis",
         ":tile",
+        ":tiling_util",
         "//xla:literal_util",
         "//xla:permutation_util",
         "//xla:shape_util",
@@ -209,6 +213,7 @@ cc_library(
         "//xla/hlo/analysis:interval",
         "//xla/hlo/analysis:symbolic_map",
         "//xla/hlo/ir:hlo",
+        "//xla/hlo/utils:hlo_invariants",
         "//xla/service:matmul_indexing_utils",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/container:flat_hash_set",
@@ -289,6 +294,7 @@ xla_cc_test(
     deps = [
         ":constraint_expression",
         ":tile",
+        ":tiling_util",
         "//xla:xla_proto_cc",
         "//xla/hlo/analysis:indexing_test_utils",
         "//xla/hlo/analysis:interval",
@@ -317,6 +323,7 @@ cc_library(
     deps = [
         ":tile",
         ":tiled_hlo",
+        ":tiling_util",
         "//xla:permutation_util",
         "//xla:shape_util",
         "//xla:status_macros",
