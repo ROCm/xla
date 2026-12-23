@@ -65,7 +65,6 @@ build:rocm_rbe_dynamic --spawn_strategy=dynamic
 build:rocm_rbe_dynamic --dynamic_local_strategy=worker,standalone,local
 build:rocm_rbe_dynamic --dynamic_remote_strategy=remote
 build:rocm_rbe_dynamic --experimental_local_execution_delay=1000
-build:rocm_rbe_dynamic --remote_download_minimal
 build:rocm_rbe_dynamic --local_resources=cpu=HOST_CPUS
 
 build:tsan --strip=never
