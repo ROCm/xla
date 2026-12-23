@@ -18,12 +18,15 @@ limitations under the License.
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/container/inlined_vector.h"
 #include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "xla/stream_executor/device_description.pb.h"
@@ -86,44 +89,48 @@ class RocmComputeCapability {
   // note, while there's no particular reason to make the lists public, it won't
   // hurt since they are immutable, but keeping them close to methods simplifies
   // maintanance.
-  static constexpr absl::string_view kSupportedGfxVersions[]{
-      "gfx908",   // MI100
-      "gfx90a",   // MI200
-      "gfx942",   // MI300
-      "gfx950",   // MI350
-      "gfx1030",  // RX68xx / RX69xx
-      "gfx1100",  // RX7900
-      "gfx1101",  // RX7700 / RX7800
-      "gfx1102",  // RX7600
-      "gfx1103",  // Radeon 780M
-      "gfx1150",  // Radeon 890M
-      "gfx1151",  // Radeon 8060S
-      "gfx1152",  // Radeon 860M
-      "gfx1153",  // Radeon 820M
-      "gfx1200",  // RX9060
-      "gfx1201",  // RX9070
-      "gfx1250",  // MI450
-  };
-  static constexpr absl::string_view kRdnaGfxVersions[]{
-      "gfx1030",  // RX68xx / RX69xx
-      "gfx1100",  // RX7900
-      "gfx1101",  // RX7700 / RX7800
-      "gfx1102",  // RX7600
-      "gfx1103",  // Radeon 780M
-      "gfx1150",  // Radeon 890M
-      "gfx1151",  // Radeon 8060S
-      "gfx1152",  // Radeon 860M
-      "gfx1153",  // Radeon 820M
-      "gfx1200",  // RX9060
-      "gfx1201",  // RX9070
+  using ArchList = absl::InlinedVector<absl::string_view, 16>;
+  using GpuFamilies = absl::InlinedVector<ArchList, 2>;
+
+  // Indices of the GPU families in kSupportedGfxVersions.
+  enum class GpuFamily : size_t { kCdna = 0, kRdna = 1 };
+
+  static inline const GpuFamilies kSupportedGfxVersions = {
+      // GpuFamily::kCdna
+      {
+          "gfx908",   // MI100
+          "gfx90a",   // MI200
+          "gfx942",   // MI300
+          "gfx950",   // MI350
+          "gfx1250",  // MI450
+      },
+      // GpuFamily::kRdna
+      {
+          "gfx1030",  // RX68xx / RX69xx
+          "gfx1100",  // RX7900
+          "gfx1101",  // RX7700 / RX7800
+          "gfx1102",  // RX7600
+          "gfx1103",  // Radeon 780M
+          "gfx1150",  // Radeon 890M
+          "gfx1151",  // Radeon 8060S
+          "gfx1152",  // Radeon 860M
+          "gfx1153",  // Radeon 820M
+          "gfx1200",  // RX9060
+          "gfx1201",  // RX9070
+      },
   };
 
   bool is_supported_gfx_version() const {
-    return IsThisGfxInAnyList(kSupportedGfxVersions);
+    return IsThisGfxInAnyList(
+        kSupportedGfxVersions[static_cast<size_t>(GpuFamily::kCdna)],
+        kSupportedGfxVersions[static_cast<size_t>(GpuFamily::kRdna)]);
   }
 
   std::string supported_gfx_versions_str() const {
-    return absl::StrJoin(kSupportedGfxVersions, ", ");
+    return absl::StrJoin(kSupportedGfxVersions, ", ",
+                         [](std::string* out, const ArchList& archs) {
+                           absl::StrAppend(out, absl::StrJoin(archs, ", "));
+                         });
   }
 
   bool gfx9_mi100() const { return gfx_version() == "gfx908"; }
@@ -179,7 +186,10 @@ class RocmComputeCapability {
 
   bool gfx1250() const { return gfx_version() == "gfx1250"; }
 
-  bool rdna() const { return IsThisGfxInAnyList(kRdnaGfxVersions); }
+  bool cdna() const {
+    return IsThisGfxInAnyList(
+        kSupportedGfxVersions[static_cast<size_t>(GpuFamily::kCdna)]);
+  }
 
   bool has_nhwc_layout_support() const { return gfx9_mi100_or_later(); }
 
