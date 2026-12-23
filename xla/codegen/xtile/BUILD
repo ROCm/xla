@@ -47,12 +47,14 @@ cc_library(
     compatible_with = get_compatible_with_portable(),
     deps = [
         ":block_level_parameters",
+        ":tiling_config",
         ":xtile_config_proto_cc",
         "//xla:status_macros",
         "//xla:util",
         "//xla/hlo/analysis/tiling:tile",
         "//xla/hlo/ir:hlo",
         "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
@@ -80,6 +82,7 @@ xla_cc_test(
         "//xla/hlo/testlib:verified_hlo_module",
         "//xla/hlo/utils:hlo_traversal",
         "//xla/tsl/platform:test",
+        "//xla/tsl/util/proto:parse_text_proto",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:status_matchers",
@@ -114,36 +117,41 @@ xla_cc_test(
 )
 
 cc_library(
-    name = "tiling_config_verifier",
-    srcs = ["tiling_config_verifier.cc"],
-    hdrs = ["tiling_config_verifier.h"],
+    name = "tiling_config",
+    srcs = ["tiling_config.cc"],
+    hdrs = ["tiling_config.h"],
     compatible_with = get_compatible_with_portable(),
     deps = [
-        ":anchor_ref",
         ":xtile_config_proto_cc",
         "//xla:shape_util",
         "//xla/hlo/analysis/tiling:tiling_util",
         "//xla/hlo/ir:hlo",
         "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/types:span",
         "@llvm-project//llvm:Support",
     ],
 )
 
 xla_cc_test(
-    name = "tiling_config_verifier_test",
-    srcs = ["tiling_config_verifier_test.cc"],
+    name = "tiling_config_test",
+    srcs = ["tiling_config_test.cc"],
     deps = [
-        ":tiling_config_verifier",
+        ":tiling_config",
         ":xtile_config_proto_cc",
         "//xla/hlo/ir:hlo",
         "//xla/hlo/testlib:hlo_hardware_independent_test_base",
         "//xla/hlo/testlib:verified_hlo_module",
         "//xla/tsl/platform:test",
         "//xla/tsl/util/proto:parse_text_proto",
+        "//xla/tsl/util/proto:proto_matchers",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/strings:string_view",
@@ -241,38 +249,5 @@ xla_cc_test(
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
         "@llvm-project//mlir:IR",
-    ],
-)
-
-cc_library(
-    name = "anchor_ref",
-    srcs = ["anchor_ref.cc"],
-    hdrs = ["anchor_ref.h"],
-    compatible_with = get_compatible_with_portable(),
-    deps = [
-        "//xla:shape_util",
-        "//xla/hlo/ir:hlo",
-        "@com_google_absl//absl/algorithm:container",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_macros",
-        "@com_google_absl//absl/status:statusor",
-        "@com_google_absl//absl/strings",
-        "@com_google_absl//absl/strings:string_view",
-    ],
-)
-
-xla_cc_test(
-    name = "anchor_ref_test",
-    srcs = ["anchor_ref_test.cc"],
-    deps = [
-        ":anchor_ref",
-        "//xla/hlo/ir:hlo",
-        "//xla/hlo/testlib:hlo_hardware_independent_test_base",
-        "//xla/hlo/testlib:verified_hlo_module",
-        "//xla/tsl/platform:test",
-        "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:status_matchers",
-        "@com_google_absl//absl/strings:string_view",
-        "@com_google_googletest//:gtest_main",
     ],
 )

@@ -13,30 +13,40 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include "xla/codegen/xtile/tiling_config_verifier.h"
+#include "xla/codegen/xtile/tiling_config.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "xla/codegen/xtile/xtile_config.pb.h"
 #include "xla/hlo/ir/hlo_computation.h"
+#include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/testlib/hlo_hardware_independent_test_base.h"
 #include "xla/hlo/testlib/verified_hlo_module.h"
 #include "xla/tsl/platform/test.h"
 #include "xla/tsl/util/proto/parse_text_proto.h"
+#include "xla/tsl/util/proto/proto_matchers.h"
 
 namespace xla::xtile {
 namespace {
 
+using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
+using ::testing::FieldsAre;
 using ::testing::HasSubstr;
+using ::tsl::proto_testing::EqualsProto;
 using ::tsl::proto_testing::ParseTextProtoOrDie;
+
+using AnchorRefTest = HloHardwareIndependentTestBase;
 using TilingConfigVerifierTest = HloHardwareIndependentTestBase;
+using TilingConfigBuilderTest = HloHardwareIndependentTestBase;
 
 constexpr absl::string_view kNegate = R"hlo(
   ENTRY main {
@@ -44,6 +54,271 @@ constexpr absl::string_view kNegate = R"hlo(
     ROOT n = f32[8,16] negate(p)
   }
 )hlo";
+
+TEST_F(AnchorRefTest, ResolvesAndFormatsArrayRoot) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      ROOT p = f32[2] parameter(0)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  const HloInstruction* root = FindInstruction(module.get(), "p");
+
+  EXPECT_THAT(ResolveAnchorRef(body, "root"),
+              IsOkAndHolds(FieldsAre(root, std::nullopt)));
+  EXPECT_THAT(ResolveAnchorRef(body, "root@0"),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(FormatAnchorRef(body, {root, std::nullopt}),
+              IsOkAndHolds("root"));
+}
+
+TEST_F(AnchorRefTest, ResolvesTupleElementAndDefaultsToFirst) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[2] parameter(0)
+      q = f32[2] parameter(1)
+      ROOT pair = (f32[2], f32[2]) tuple(p, q)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  const HloInstruction* root = FindInstruction(module.get(), "pair");
+
+  EXPECT_THAT(ResolveAnchorRef(body, "root"), IsOkAndHolds(FieldsAre(root, 0)));
+  EXPECT_THAT(ResolveAnchorRef(body, "root@1"),
+              IsOkAndHolds(FieldsAre(root, 1)));
+  EXPECT_THAT(ResolveAnchorRef(body, "tuple.0@1"),
+              IsOkAndHolds(FieldsAre(root, 1)));
+}
+
+TEST_F(AnchorRefTest, NumbersOccurrencesInPostorder) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[2] parameter(0)
+      q = f32[2] parameter(1)
+      first = f32[2] negate(q)
+      second = f32[2] negate(p)
+      ROOT z = f32[2] add(second, first)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  const HloInstruction* first = FindInstruction(module.get(), "first");
+  const HloInstruction* second = FindInstruction(module.get(), "second");
+
+  // `second` precedes `first` in MakeInstructionPostOrder() despite appearing
+  // after it in HLO text order because `z` visits its operands left-to-right.
+  EXPECT_THAT(ResolveAnchorRef(body, "negate.0"),
+              IsOkAndHolds(FieldsAre(second, std::nullopt)));
+  EXPECT_THAT(ResolveAnchorRef(body, "negate.1"),
+              IsOkAndHolds(FieldsAre(first, std::nullopt)));
+  EXPECT_THAT(FormatAnchorRef(body, {second, std::nullopt}),
+              IsOkAndHolds("negate.0"));
+  EXPECT_THAT(FormatAnchorRef(body, {first, std::nullopt}),
+              IsOkAndHolds("negate.1"));
+  EXPECT_THAT(
+      ResolveAnchorRef(body, "negate"),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("Ambiguous")));
+}
+
+TEST_F(AnchorRefTest, RoundTripsCanonicalReferences) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[2] parameter(0)
+      q = f32[2] parameter(1)
+      x = f32[2] negate(q)
+      y = f32[2] negate(x)
+      z = f32[2] add(p, y)
+      ROOT pair = (f32[2], f32[2]) tuple(z, x)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+
+  struct Case {
+    absl::string_view ref;
+    const HloInstruction* expected_instr;
+    std::optional<int64_t> expected_index;
+  };
+  const Case cases[] = {
+      {"root@0", FindInstruction(module.get(), "pair"), 0},
+      {"root@1", FindInstruction(module.get(), "pair"), 1},
+      {"param.0", FindInstruction(module.get(), "p"), std::nullopt},
+      {"param.1", FindInstruction(module.get(), "q"), std::nullopt},
+      {"add", FindInstruction(module.get(), "z"), std::nullopt},
+      {"negate.0", FindInstruction(module.get(), "x"), std::nullopt},
+      {"negate.1", FindInstruction(module.get(), "y"), std::nullopt},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.ref);
+    ASSERT_OK_AND_ASSIGN(AnchorRef anchor, ResolveAnchorRef(body, c.ref));
+    EXPECT_THAT(anchor, FieldsAre(c.expected_instr, c.expected_index));
+    EXPECT_THAT(FormatAnchorRef(body, anchor), IsOkAndHolds(c.ref));
+  }
+}
+
+TEST_F(AnchorRefTest, RejectsMalformedAndDanglingReferences) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[2] parameter(0)
+      q = f32[2] parameter(1)
+      x = f32[2] negate(q)
+      y = f32[2] negate(x)
+      z = f32[2] add(p, y)
+      ROOT pair = (f32[2], f32[2]) tuple(z, x)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+
+  for (absl::string_view ref :
+       {"",         "%",      "%missing",    "x",
+        "root.0",   "root@2", "root@-1",     "root@",
+        "root@0@1", "param",  "parameter.0", "param.2",
+        "negate.2", "add@0",  "multiply",    "add.",
+        "add.+0",   "add. 0", "add.0.0",     "add.9223372036854775808"}) {
+    SCOPED_TRACE(ref);
+    EXPECT_THAT(ResolveAnchorRef(body, ref),
+                StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+}
+
+TEST_F(AnchorRefTest, RejectsNonArrayOutputs) {
+  ASSERT_OK_AND_ASSIGN(auto nested_tuple_module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[] parameter(0)
+      inner = (f32[]) tuple(p)
+      ROOT outer = ((f32[])) tuple(inner)
+    }
+  )hlo"));
+  const HloComputation& nested_tuple_body =
+      *nested_tuple_module->entry_computation();
+  const HloInstruction* outer =
+      FindInstruction(nested_tuple_module.get(), "outer");
+  EXPECT_THAT(
+      ResolveAnchorRef(nested_tuple_body, "root@0"),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not an array")));
+  EXPECT_THAT(
+      FormatAnchorRef(nested_tuple_body, {outer, 0}),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not an array")));
+
+  ASSERT_OK_AND_ASSIGN(auto token_module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[] parameter(0)
+      tok = token[] after-all()
+      ROOT out = f32[] add-dependency(p, tok)
+    }
+  )hlo"));
+  const HloComputation& token_body = *token_module->entry_computation();
+  const HloInstruction* tok = FindInstruction(token_module.get(), "tok");
+  EXPECT_THAT(
+      ResolveAnchorRef(token_body, "after-all"),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not an array")));
+  EXPECT_THAT(
+      FormatAnchorRef(token_body, {tok, std::nullopt}),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not an array")));
+}
+
+TEST_F(AnchorRefTest, RejectsInvalidAnchorsWhenFormatting) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[2] parameter(0)
+      q = f32[2] parameter(1)
+      ROOT pair = (f32[2], f32[2]) tuple(p, q)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  const HloInstruction* array_instr = FindInstruction(module.get(), "p");
+  const HloInstruction* tuple_root = FindInstruction(module.get(), "pair");
+
+  ASSERT_OK_AND_ASSIGN(auto other_module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY other {
+      ROOT p = f32[2] parameter(0)
+    }
+  )hlo"));
+  const HloInstruction* foreign_instr =
+      FindInstruction(other_module.get(), "p");
+
+  EXPECT_THAT(FormatAnchorRef(body, {array_instr, 0}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(FormatAnchorRef(body, {tuple_root, std::nullopt}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(FormatAnchorRef(body, {tuple_root, -1}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(FormatAnchorRef(body, {tuple_root, 2}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(FormatAnchorRef(body, {nullptr, std::nullopt}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(FormatAnchorRef(body, {foreign_instr, std::nullopt}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("not in the fusion body")));
+}
+
+TEST_F(AnchorRefTest, ResolvesByInstructionNameAndFormatsCanonically) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[2] parameter(0)
+      q = f32[2] parameter(1)
+      neg.0 = f32[2] negate(q)
+      x = f32[2] negate(neg.0)
+      ROOT pair = (f32[2], f32[2]) tuple(p, x)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  const HloInstruction* p = FindInstruction(module.get(), "p");
+  const HloInstruction* neg_0 = FindInstruction(module.get(), "neg.0");
+  const HloInstruction* x = FindInstruction(module.get(), "x");
+  const HloInstruction* pair = FindInstruction(module.get(), "pair");
+
+  ASSERT_OK_AND_ASSIGN(AnchorRef neg_0_anchor,
+                       ResolveAnchorRef(body, "%neg.0"));
+  EXPECT_THAT(neg_0_anchor, FieldsAre(neg_0, std::nullopt));
+  EXPECT_THAT(FormatAnchorRef(body, neg_0_anchor), IsOkAndHolds("negate.0"));
+
+  ASSERT_OK_AND_ASSIGN(AnchorRef x_anchor, ResolveAnchorRef(body, "%x"));
+  EXPECT_THAT(x_anchor, FieldsAre(x, std::nullopt));
+  EXPECT_THAT(FormatAnchorRef(body, x_anchor), IsOkAndHolds("negate.1"));
+
+  ASSERT_OK_AND_ASSIGN(AnchorRef p_anchor, ResolveAnchorRef(body, "%p"));
+  EXPECT_THAT(p_anchor, FieldsAre(p, std::nullopt));
+  EXPECT_THAT(FormatAnchorRef(body, p_anchor), IsOkAndHolds("param.0"));
+
+  ASSERT_OK_AND_ASSIGN(AnchorRef pair_0_anchor,
+                       ResolveAnchorRef(body, "%pair"));
+  EXPECT_THAT(pair_0_anchor, FieldsAre(pair, 0));
+  EXPECT_THAT(FormatAnchorRef(body, pair_0_anchor), IsOkAndHolds("root@0"));
+
+  ASSERT_OK_AND_ASSIGN(AnchorRef pair_1_anchor,
+                       ResolveAnchorRef(body, "%pair@1"));
+  EXPECT_THAT(pair_1_anchor, FieldsAre(pair, 1));
+  EXPECT_THAT(FormatAnchorRef(body, pair_1_anchor), IsOkAndHolds("root@1"));
+}
+
+TEST_F(AnchorRefTest, RejectsInvalidNamedReferences) {
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[2] parameter(0)
+      x = f32[2] negate(p)
+      tok = token[] after-all()
+      dep = f32[2] add-dependency(x, tok)
+      ROOT pair = (f32[2], f32[2]) tuple(p, dep)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+
+  EXPECT_THAT(ResolveAnchorRef(body, "%"),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(ResolveAnchorRef(body, "%@0"),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(ResolveAnchorRef(body, "%missing"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("instruction not found")));
+  EXPECT_THAT(ResolveAnchorRef(body, "%x@0"),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(
+      ResolveAnchorRef(body, "%pair@2"),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("out of range")));
+  EXPECT_THAT(
+      ResolveAnchorRef(body, "%tok"),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("not an array")));
+}
 
 TEST_F(TilingConfigVerifierTest, AcceptsRootAndParameterTiles) {
   ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
@@ -919,5 +1194,110 @@ TEST_F(TilingConfigVerifierTest,
                        HasSubstr("expected 2 parallel sizes")));
 }
 
+TEST_F(TilingConfigBuilderTest, RoundTripsTupleOutputAndLoopAnchors) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+    add {
+      x = f32[] parameter(0)
+      y = f32[] parameter(1)
+      ROOT sum = f32[] add(x, y)
+    }
+    ENTRY main {
+      p = f32[64,128] parameter(0)
+      zero = f32[] constant(0)
+      rows = f32[64] reduce(p, zero), dimensions={1}, to_apply=add
+      cols = f32[128] reduce(p, zero), dimensions={0}, to_apply=add
+      ROOT outputs = (f32[64], f32[128]) tuple(rows, cols)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  const HloInstruction* root = body.root_instruction();
+  TilingConfigBuilder builder(&body);
+  ASSERT_OK(builder.AddAnchor({root, 1}, {16}));
+  ASSERT_OK(builder.AddAnchor({root->operand(0)}, {}, {32}));
+  ASSERT_OK(builder.AddAnchor({root->operand(1)}, {}, {8}));
+  builder.set_num_tiles_per_pid(2);
+  builder.set_group_size(4);
+
+  ASSERT_OK_AND_ASSIGN(TilingConfig config, builder.Build());
+  ASSERT_THAT(config, EqualsProto(R"pb(
+                anchors { instruction: "root@1" parallel: 16 }
+                anchors { instruction: "reduce.0" sequential: 32 }
+                anchors { instruction: "reduce.1" sequential: 8 }
+                num_tiles_per_pid: 2
+                group_size: 4
+              )pb"));
+  EXPECT_THAT(ResolveAnchorRef(body, config.anchors(0).instruction()),
+              IsOkAndHolds(FieldsAre(root, 1)));
+  EXPECT_THAT(ResolveAnchorRef(body, config.anchors(1).instruction()),
+              IsOkAndHolds(FieldsAre(root->operand(0), std::nullopt)));
+  EXPECT_THAT(ResolveAnchorRef(body, config.anchors(2).instruction()),
+              IsOkAndHolds(FieldsAre(root->operand(1), std::nullopt)));
+}
+
+TEST_F(TilingConfigBuilderTest, InvalidReferenceDoesNotAddAnAnchor) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[64] parameter(0)
+      ROOT n = f32[64] negate(p)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  TilingConfigBuilder builder(&body);
+  EXPECT_THAT(builder.AddAnchor({body.root_instruction(), 1}, {8}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("cannot specify an output_index")));
+  ASSERT_OK(builder.AddAnchor({body.parameter_instruction(0)}, {8}));
+  EXPECT_THAT(builder.Build(), IsOkAndHolds(EqualsProto(R"pb(
+                anchors { instruction: "param.0" parallel: 8 }
+              )pb")));
+}
+
+TEST_F(TilingConfigBuilderTest, RequiresSequentialSizesOnTupleOutputZero) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+    sum {
+      x = f32[] parameter(0)
+      y = f32[] parameter(1)
+      z = f32[] parameter(2)
+      w = f32[] parameter(3)
+      a = f32[] add(x, z)
+      b = f32[] add(y, w)
+      ROOT pair = (f32[], f32[]) tuple(a, b)
+    }
+    ENTRY main {
+      p = f32[8,16] parameter(0)
+      zero = f32[] constant(0)
+      ROOT r = (f32[8], f32[8]) reduce(p, p, zero, zero),
+          dimensions={1}, to_apply=sum
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  const HloInstruction* root = body.root_instruction();
+  TilingConfigBuilder builder(&body);
+  EXPECT_THAT(builder.AddAnchor({root, 1}, {}, {8}),
+              StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("@0")));
+  ASSERT_OK(builder.AddAnchor({root, 0}, {4}, {8}));
+  EXPECT_THAT(builder.Build(), IsOkAndHolds(EqualsProto(R"pb(
+                anchors { instruction: "root@0" parallel: 4 sequential: 8 }
+              )pb")));
+}
+
+TEST_F(TilingConfigBuilderTest, BuildRejectsMultipleSizingAnchors) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+    ENTRY main {
+      p = f32[64] parameter(0)
+      ROOT n = f32[64] negate(p)
+    }
+  )hlo"));
+  const HloComputation& body = *module->entry_computation();
+  TilingConfigBuilder builder(&body);
+  ASSERT_OK(builder.AddAnchor({body.root_instruction()}, {8}));
+  ASSERT_OK(builder.AddAnchor({body.parameter_instruction(0)}, {8}));
+  EXPECT_THAT(builder.Build(), StatusIs(absl::StatusCode::kInvalidArgument,
+                                        HasSubstr("one sizing anchor")));
+}
 }  // namespace
 }  // namespace xla::xtile

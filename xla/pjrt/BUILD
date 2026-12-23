@@ -1581,6 +1581,41 @@ xla_cc_test(
 )
 
 cc_library(
+    name = "slice_lease",
+    srcs = ["slice_lease.cc"],
+    hdrs = ["slice_lease.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//xla/tsl/concurrency:ref_count",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/container:btree",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/container:inlined_vector",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/synchronization",
+    ],
+)
+
+xla_cc_test(
+    name = "slice_lease_test",
+    srcs = ["slice_lease_test.cc"],
+    deps = [
+        ":slice_lease",
+        "//xla/tsl/concurrency:ref_count",
+        "//xla/tsl/platform:env",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "strided_gather",
     srcs = ["strided_gather.cc"],
     hdrs = ["strided_gather.h"],
@@ -1944,7 +1979,9 @@ cc_library(
     visibility = ["//visibility:private"],
     deps = [
         ":maybe_owning_mlir_module",
+        ":pjrt_abi_version",
         ":pjrt_client",
+        ":pjrt_common",
         ":pjrt_compiler",
         ":pjrt_executable",
         ":pjrt_layout",
@@ -1965,6 +2002,7 @@ cc_library(
         "//xla/pjrt/c:pjrt_c_api_wrapper_impl",
         "//xla/pjrt/plugin/xla_cpu:cpu_client_options",
         "//xla/pjrt/plugin/xla_cpu:xla_cpu_pjrt_client",
+        "//xla/pjrt/proto:pjrt_abi_version_proto_cc",
         "//xla/pjrt/proto:pjrt_partial_program_proto_cc",
         "//xla/tsl/framework/mlir:status_scoped_diagnostic_handler",
         "@com_google_absl//absl/log",
@@ -2209,6 +2247,7 @@ cc_library(
     hdrs = ["pjrt_relocatable.h"],
     visibility = internal_visibility([":friends"]),
     deps = [
+        ":pjrt_abi_version",
         ":pjrt_layout",
         "//xla:util",
         "//xla:xla_data_proto_cc",
@@ -2222,6 +2261,7 @@ xla_cc_test(
     srcs = ["pjrt_relocatable_test.cc"],
     deps = [
         ":maybe_owning_mlir_module",
+        ":pjrt_abi_version",
         ":pjrt_compiler",
         ":pjrt_layout",
         ":pjrt_phase_compile_sample_plugin",
@@ -2233,6 +2273,7 @@ xla_cc_test(
         "//xla/backends/cpu:target_machine_options",
         "//xla/pjrt/plugin/xla_cpu:cpu_topology",
         "//xla/pjrt/plugin/xla_cpu:cpu_topology_description",
+        "//xla/pjrt/proto:pjrt_abi_version_proto_cc",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status:status_matchers",
         "@com_google_absl//absl/status:statusor",
