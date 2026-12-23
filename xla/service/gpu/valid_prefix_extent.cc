@@ -15,16 +15,9 @@ limitations under the License.
 
 #include "xla/service/gpu/valid_prefix_extent.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <vector>
 
-#include "absl/container/flat_hash_map.h"
-#include "absl/container/flat_hash_set.h"
-#include "absl/status/status.h"
-#include "absl/status/statusor.h"
-#include "absl/strings/str_cat.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_opcode.h"
@@ -34,121 +27,65 @@ limitations under the License.
 namespace xla::gpu {
 namespace {
 
-bool PreservesValidPrefix(const HloInstruction& user, int64_t operand_index) {
-  const Shape& input = user.operand(operand_index)->shape();
-  const Shape& output = user.shape();
-  if (!input.IsArray() || input.dimensions().empty() || !output.IsArray() ||
-      output.dimensions().empty() ||
-      input.dimensions(0) != output.dimensions(0)) {
-    return false;
+// Returns the parameter number of the count of a root marker, or nullopt if
+// `instruction` is not a marker whose count is a fusion parameter.
+std::optional<int64_t> MarkerCountParameter(const HloInstruction& instruction) {
+  if (!IsValidPrefixMarker(instruction) ||
+      instruction.operand(1)->opcode() != HloOpcode::kParameter) {
+    return std::nullopt;
   }
-  if (user.IsElementwise()) {
-    return input.dimensions() == output.dimensions();
-  }
-  switch (user.opcode()) {
-    case HloOpcode::kCopy:
-    case HloOpcode::kReshape:
-      return operand_index == 0;
-    case HloOpcode::kBroadcast:
-      return operand_index == 0 && !user.dimensions().empty() &&
-             user.dimensions(0) == 0;
-    default:
-      return false;
-  }
-}
-
-absl::Status ValidateMarker(const HloInstruction& marker) {
-  if (!marker.IsCustomCall(kValidPrefixCallTarget)) {
-    return absl::InvalidArgumentError("expected a valid-prefix marker");
-  }
-  if (marker.operand_count() != 2) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("valid-prefix marker requires two operands, got ",
-                     marker.operand_count()));
-  }
-  const Shape& data_shape = marker.operand(0)->shape();
-  if (!data_shape.IsArray() || data_shape.dimensions().empty() ||
-      !marker.shape().IsArray() || marker.shape().dimensions().empty() ||
-      data_shape.dimensions() != marker.shape().dimensions() ||
-      data_shape.element_type() != marker.shape().element_type()) {
-    return absl::InvalidArgumentError(
-        "valid-prefix marker requires matching non-scalar array data");
-  }
-  const Shape& extent_shape = marker.operand(1)->shape();
-  if (extent_shape.element_type() != S32 ||
-      !extent_shape.dimensions().empty()) {
-    return absl::InvalidArgumentError(
-        "valid-prefix extent must be an s32 scalar");
-  }
-  if (marker.operand(1)->opcode() != HloOpcode::kParameter) {
-    return absl::InvalidArgumentError(
-        "valid-prefix extent must be a fusion parameter");
-  }
-  return absl::OkStatus();
+  return instruction.operand(1)->parameter_number();
 }
 
 }  // namespace
 
-absl::StatusOr<std::optional<ValidPrefixExtent>> GetValidPrefixExtent(
-    const HloInstruction& instruction) {
-  if (instruction.opcode() != HloOpcode::kFusion) {
-    return absl::InvalidArgumentError(
-        "valid-prefix extent requires a fusion instruction");
+bool IsValidPrefixMarker(const HloInstruction& instruction) {
+  if (!instruction.IsCustomCall(kValidPrefixCallTarget) ||
+      instruction.operand_count() != 2) {
+    return false;
   }
-  if (!instruction.shape().IsArray() ||
-      instruction.shape().dimensions().empty()) {
+  const Shape& data_shape = instruction.operand(0)->shape();
+  const Shape& count_shape = instruction.operand(1)->shape();
+  return data_shape.IsArray() && !data_shape.dimensions().empty() &&
+         instruction.shape().IsArray() &&
+         instruction.shape().dimensions() == data_shape.dimensions() &&
+         instruction.shape().element_type() == data_shape.element_type() &&
+         count_shape.IsArray() && count_shape.dimensions().empty() &&
+         count_shape.element_type() == S32;
+}
+
+std::optional<ValidPrefixExtent> GetValidPrefixExtent(
+    const HloInstruction& fusion) {
+  if (fusion.opcode() != HloOpcode::kFusion) {
     return std::nullopt;
   }
-
-  using ExtentParameters = absl::flat_hash_set<int64_t>;
-  absl::flat_hash_map<const HloInstruction*, ExtentParameters> extents;
-  std::vector<const HloInstruction*> worklist;
-  for (const HloInstruction* fused :
-       instruction.fused_instructions_computation()->instructions()) {
-    if (!fused->IsCustomCall(kValidPrefixCallTarget)) {
-      continue;
+  const HloInstruction* root = fusion.fused_expression_root();
+  if (root->opcode() != HloOpcode::kTuple) {
+    std::optional<int64_t> parameter = MarkerCountParameter(*root);
+    if (!parameter.has_value()) {
+      return std::nullopt;
     }
-    absl::Status status = ValidateMarker(*fused);
-    if (!status.ok()) {
-      return status;
-    }
-    extents[fused].insert(fused->operand(1)->parameter_number());
-    worklist.push_back(fused);
+    return ValidPrefixExtent{*parameter, root->shape().dimensions(0)};
   }
 
-  while (!worklist.empty()) {
-    const HloInstruction* current = worklist.back();
-    worklist.pop_back();
-    for (const HloInstruction* user : current->users()) {
-      bool preserves = false;
-      for (int64_t i = 0; i < user->operand_count(); ++i) {
-        preserves |=
-            user->operand(i) == current && PreservesValidPrefix(*user, i);
-      }
-      if (!preserves) {
-        continue;
-      }
-      ExtentParameters& user_extents = extents[user];
-      size_t old_size = user_extents.size();
-      user_extents.insert(extents[current].begin(), extents[current].end());
-      if (user_extents.size() != old_size) {
-        worklist.push_back(user);
-      }
+  // The loop emitter derives the position of every result element from the
+  // first result, so one guard on rows bounds all results only if they have
+  // the same dimensions and the same count.
+  std::optional<int64_t> parameter;
+  for (const HloInstruction* element : root->operands()) {
+    std::optional<int64_t> element_parameter = MarkerCountParameter(*element);
+    if (!element_parameter.has_value() ||
+        (parameter.has_value() && *parameter != *element_parameter) ||
+        element->shape().dimensions() !=
+            root->operand(0)->shape().dimensions()) {
+      return std::nullopt;
     }
+    parameter = element_parameter;
   }
-
-  const ExtentParameters& root_extents =
-      extents[instruction.fused_expression_root()];
-  if (root_extents.size() != 1) {
+  if (!parameter.has_value()) {
     return std::nullopt;
   }
-  int64_t operand_index = *root_extents.begin();
-  if (operand_index < 0 || operand_index >= instruction.operand_count()) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("valid-prefix extent parameter is not a fusion operand: ",
-                     operand_index));
-  }
-  return ValidPrefixExtent{operand_index, instruction.shape().dimensions(0)};
+  return ValidPrefixExtent{*parameter, root->operand(0)->shape().dimensions(0)};
 }
 
 }  // namespace xla::gpu

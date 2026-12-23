@@ -18,10 +18,7 @@ limitations under the License.
 #include <memory>
 #include <optional>
 
-#include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include "absl/status/status.h"
-#include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "xla/hlo/ir/hlo_casting_utils.h"
 #include "xla/hlo/ir/hlo_instruction.h"
@@ -33,12 +30,238 @@ limitations under the License.
 namespace xla::gpu {
 namespace {
 
-using ValidPrefixExtentTest = HloHardwareIndependentTestBase;
-using ::absl_testing::StatusIs;
-using ::testing::HasSubstr;
+class ValidPrefixExtentTest : public HloHardwareIndependentTestBase {
+ protected:
+  // Returns the valid prefix of the fusion at the root of the entry
+  // computation of `hlo`.
+  std::optional<ValidPrefixExtent> ExtentOfRootFusion(absl::string_view hlo) {
+    module_ = ParseAndReturnVerifiedModule(hlo).value();
+    return GetValidPrefixExtent(
+        *module_->entry_computation()->root_instruction());
+  }
 
-constexpr absl::string_view kValidFusionHlo = R"hlo(
-HloModule ValidPrefixExtentContract
+  std::unique_ptr<HloModule> module_;
+};
+
+constexpr absl::string_view kRootMarkerHlo = R"hlo(
+HloModule RootMarker
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  exp = f32[8,4] exponential(x)
+  ROOT bounded = f32[8,4] custom-call(exp, n),
+    custom_call_target="xla.valid_prefix"
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  ROOT fusion = f32[8,4] fusion(x, n), kind=kLoop,
+    calls=fused_computation
+}
+)hlo";
+
+TEST_F(ValidPrefixExtentTest, RootMarkerSurvivesCloneAndSerialization) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kRootMarkerHlo));
+
+  auto verify = [](const HloModule& candidate) {
+    std::optional<ValidPrefixExtent> extent = GetValidPrefixExtent(
+        *candidate.entry_computation()->root_instruction());
+    ASSERT_TRUE(extent.has_value());
+    EXPECT_EQ(extent->operand_index, 1);
+    EXPECT_EQ(extent->capacity, 8);
+  };
+
+  verify(*module);
+  verify(*module->Clone("clone"));
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<HloModule> roundtrip,
+      HloModule::CreateFromProto(module->ToProto(), module->config()));
+  verify(*roundtrip);
+}
+
+TEST_F(ValidPrefixExtentTest, FollowsOperandDeduplication) {
+  constexpr absl::string_view kHlo = R"hlo(
+HloModule Deduplicated
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  duplicate_x = f32[8,4] parameter(1)
+  n = s32[] parameter(2)
+  sum = f32[8,4] add(x, duplicate_x)
+  ROOT bounded = f32[8,4] custom-call(sum, n),
+    custom_call_target="xla.valid_prefix"
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  ROOT fusion = f32[8,4] fusion(x, x, n), kind=kLoop,
+    calls=fused_computation
+}
+)hlo";
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
+                       ParseAndReturnVerifiedModule(kHlo));
+  auto* fusion = Cast<HloFusionInstruction>(
+      module->entry_computation()->root_instruction());
+
+  std::optional<ValidPrefixExtent> before = GetValidPrefixExtent(*fusion);
+  ASSERT_TRUE(before.has_value());
+  EXPECT_EQ(before->operand_index, 2);
+
+  ASSERT_OK(fusion->DeduplicateFusionOperands());
+  ASSERT_EQ(fusion->operand_count(), 2);
+  std::optional<ValidPrefixExtent> after = GetValidPrefixExtent(*fusion);
+  ASSERT_TRUE(after.has_value());
+  EXPECT_EQ(after->operand_index, 1);
+  EXPECT_EQ(fusion->operand(after->operand_index),
+            module->entry_computation()->parameter_instruction(1));
+}
+
+TEST_F(ValidPrefixExtentTest, TupleRootOfMarkersWithOneCount) {
+  std::optional<ValidPrefixExtent> extent = ExtentOfRootFusion(R"hlo(
+HloModule TupleRoot
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  exp = f32[8,4] exponential(x)
+  neg = f32[8,4] negate(exp)
+  bounded_exp = f32[8,4] custom-call(exp, n),
+    custom_call_target="xla.valid_prefix"
+  bounded_neg = f32[8,4] custom-call(neg, n),
+    custom_call_target="xla.valid_prefix"
+  ROOT result = (f32[8,4], f32[8,4]) tuple(bounded_exp, bounded_neg)
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  ROOT fusion = (f32[8,4], f32[8,4]) fusion(x, n), kind=kLoop,
+    calls=fused_computation
+}
+)hlo");
+  ASSERT_TRUE(extent.has_value());
+  EXPECT_EQ(extent->operand_index, 1);
+  EXPECT_EQ(extent->capacity, 8);
+}
+
+TEST_F(ValidPrefixExtentTest, TupleRootWithAnUnmarkedElementHasNoExtent) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule TupleRootUnmarked
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  exp = f32[8,4] exponential(x)
+  neg = f32[8,4] negate(exp)
+  bounded_exp = f32[8,4] custom-call(exp, n),
+    custom_call_target="xla.valid_prefix"
+  ROOT result = (f32[8,4], f32[8,4]) tuple(bounded_exp, neg)
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  ROOT fusion = (f32[8,4], f32[8,4]) fusion(x, n), kind=kLoop,
+    calls=fused_computation
+}
+)hlo")
+                   .has_value());
+}
+
+TEST_F(ValidPrefixExtentTest, TupleRootWithTwoCountsHasNoExtent) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule TupleRootTwoCounts
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  m = s32[] parameter(2)
+  exp = f32[8,4] exponential(x)
+  neg = f32[8,4] negate(exp)
+  bounded_exp = f32[8,4] custom-call(exp, n),
+    custom_call_target="xla.valid_prefix"
+  bounded_neg = f32[8,4] custom-call(neg, m),
+    custom_call_target="xla.valid_prefix"
+  ROOT result = (f32[8,4], f32[8,4]) tuple(bounded_exp, bounded_neg)
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  m = s32[] parameter(2)
+  ROOT fusion = (f32[8,4], f32[8,4]) fusion(x, n, m), kind=kLoop,
+    calls=fused_computation
+}
+)hlo")
+                   .has_value());
+}
+
+TEST_F(ValidPrefixExtentTest, TupleRootWithDifferentDimensionsHasNoExtent) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule TupleRootDifferentDimensions
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  y = f32[8] parameter(1)
+  n = s32[] parameter(2)
+  bounded_x = f32[8,4] custom-call(x, n),
+    custom_call_target="xla.valid_prefix"
+  bounded_y = f32[8] custom-call(y, n),
+    custom_call_target="xla.valid_prefix"
+  ROOT result = (f32[8,4], f32[8]) tuple(bounded_x, bounded_y)
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  y = f32[8] parameter(1)
+  n = s32[] parameter(2)
+  ROOT fusion = (f32[8,4], f32[8]) fusion(x, y, n), kind=kLoop,
+    calls=fused_computation
+}
+)hlo")
+                   .has_value());
+}
+
+// A marker below the root says nothing about the fusion result. In
+// particular, the rows of a `select` that takes its on-false operand are
+// defined by that operand, whatever a marker says about the on-true operand.
+TEST_F(ValidPrefixExtentTest, MarkerBelowSelectDoesNotBoundTheFusion) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule MarkerBelowSelect
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  init = f32[] parameter(2)
+  bounded = f32[8,4] custom-call(x, n),
+    custom_call_target="xla.valid_prefix"
+  act = f32[8,4] logistic(bounded)
+  rows = s32[8,4] iota(), iota_dimension=0
+  broadcast_n = s32[8,4] broadcast(n), dimensions={}
+  is_live = pred[8,4] compare(rows, broadcast_n), direction=LT
+  fill = f32[8,4] broadcast(init), dimensions={}
+  ROOT result = f32[8,4] select(is_live, act, fill)
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  n = s32[] parameter(1)
+  init = f32[] parameter(2)
+  ROOT fusion = f32[8,4] fusion(x, n, init), kind=kLoop,
+    calls=fused_computation
+}
+)hlo")
+                   .has_value());
+}
+
+TEST_F(ValidPrefixExtentTest, MarkerBelowElementwiseRootDoesNotBound) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule MarkerBelowRoot
 
 fused_computation {
   x = f32[8,4] parameter(0)
@@ -54,103 +277,19 @@ ENTRY main {
   ROOT fusion = f32[8,4] fusion(x, n), kind=kLoop,
     calls=fused_computation
 }
-)hlo";
-
-TEST_F(ValidPrefixExtentTest, DataflowContractSurvivesCloneAndSerialization) {
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       ParseAndReturnVerifiedModule(kValidFusionHlo));
-
-  auto verify_contract = [](const HloModule& candidate) {
-    const HloInstruction* fusion =
-        candidate.entry_computation()->root_instruction();
-    ASSERT_OK_AND_ASSIGN(std::optional<ValidPrefixExtent> extent,
-                         GetValidPrefixExtent(*fusion));
-    ASSERT_TRUE(extent.has_value());
-    EXPECT_EQ(extent->operand_index, 1);
-    EXPECT_EQ(extent->capacity, 8);
-  };
-
-  verify_contract(*module);
-  verify_contract(*module->Clone("clone"));
-
-  ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<HloModule> roundtrip,
-      HloModule::CreateFromProto(module->ToProto(), module->config()));
-  verify_contract(*roundtrip);
+)hlo")
+                   .has_value());
 }
 
-TEST_F(ValidPrefixExtentTest, ScalarFusionHasNoContract) {
-  constexpr absl::string_view kScalarFusionHlo = R"hlo(
-HloModule ScalarFusion
-
-fused_computation {
-  x = s32[] parameter(0)
-  ROOT result = s32[] negate(x)
-}
-
-ENTRY main {
-  x = s32[] parameter(0)
-  ROOT fusion = s32[] fusion(x), kind=kLoop, calls=fused_computation
-}
-)hlo";
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       ParseAndReturnVerifiedModule(kScalarFusionHlo));
-
-  ASSERT_OK_AND_ASSIGN(
-      std::optional<ValidPrefixExtent> extent,
-      GetValidPrefixExtent(*module->entry_computation()->root_instruction()));
-  EXPECT_FALSE(extent.has_value());
-}
-
-TEST_F(ValidPrefixExtentTest, FollowsOperandDeduplication) {
-  constexpr absl::string_view kDuplicateOperandHlo = R"hlo(
-HloModule DeduplicatedValidPrefixExtent
-
-fused_computation {
-  x = f32[8,4] parameter(0)
-  duplicate_x = f32[8,4] parameter(1)
-  n = s32[] parameter(2)
-  bounded = f32[8,4] custom-call(duplicate_x, n),
-    custom_call_target="xla.valid_prefix"
-  ROOT result = f32[8,4] add(x, bounded)
-}
-
-ENTRY main {
-  x = f32[8,4] parameter(0)
-  n = s32[] parameter(1)
-  ROOT fusion = f32[8,4] fusion(x, x, n), kind=kLoop,
-    calls=fused_computation
-}
-)hlo";
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       ParseAndReturnVerifiedModule(kDuplicateOperandHlo));
-  auto* fusion = Cast<HloFusionInstruction>(
-      module->entry_computation()->root_instruction());
-
-  ASSERT_OK_AND_ASSIGN(std::optional<ValidPrefixExtent> before,
-                       GetValidPrefixExtent(*fusion));
-  ASSERT_TRUE(before.has_value());
-  EXPECT_EQ(before->operand_index, 2);
-
-  ASSERT_OK(fusion->DeduplicateFusionOperands());
-  ASSERT_EQ(fusion->operand_count(), 2);
-  ASSERT_OK_AND_ASSIGN(std::optional<ValidPrefixExtent> after,
-                       GetValidPrefixExtent(*fusion));
-  ASSERT_TRUE(after.has_value());
-  EXPECT_EQ(after->operand_index, 1);
-  EXPECT_EQ(fusion->operand(after->operand_index),
-            module->entry_computation()->parameter_instruction(1));
-}
-
-TEST_F(ValidPrefixExtentTest, RejectsComputedExtentInsideFusion) {
-  constexpr absl::string_view kComputedExtentHlo = R"hlo(
-HloModule ComputedValidPrefixExtent
+TEST_F(ValidPrefixExtentTest, CountComputedInsideTheFusionDoesNotBound) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule ComputedCount
 
 fused_computation {
   x = f32[8,4] parameter(0)
   n = s32[] parameter(1)
-  zero = s32[] constant(0)
-  computed_n = s32[] add(n, zero)
+  one = s32[] constant(1)
+  computed_n = s32[] add(n, one)
   ROOT result = f32[8,4] custom-call(x, computed_n),
     custom_call_target="xla.valid_prefix"
 }
@@ -161,46 +300,46 @@ ENTRY main {
   ROOT fusion = f32[8,4] fusion(x, n), kind=kLoop,
     calls=fused_computation
 }
-)hlo";
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       ParseAndReturnVerifiedModule(kComputedExtentHlo));
-
-  EXPECT_THAT(
-      GetValidPrefixExtent(*module->entry_computation()->root_instruction()),
-      StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("must be a fusion parameter")));
+)hlo")
+                   .has_value());
 }
 
-TEST_F(ValidPrefixExtentTest, ConflictingExtentsDoNotFormAContract) {
-  constexpr absl::string_view kConflictingExtentsHlo = R"hlo(
-HloModule ConflictingValidPrefixExtents
+TEST_F(ValidPrefixExtentTest, CountThatIsNotS32DoesNotBound) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule S64Count
 
 fused_computation {
   x = f32[8,4] parameter(0)
-  lhs_n = s32[] parameter(1)
-  rhs_n = s32[] parameter(2)
-  lhs = f32[8,4] custom-call(x, lhs_n),
+  n = s64[] parameter(1)
+  ROOT result = f32[8,4] custom-call(x, n),
     custom_call_target="xla.valid_prefix"
-  rhs = f32[8,4] custom-call(x, rhs_n),
-    custom_call_target="xla.valid_prefix"
-  ROOT result = f32[8,4] add(lhs, rhs)
 }
 
 ENTRY main {
   x = f32[8,4] parameter(0)
-  lhs_n = s32[] parameter(1)
-  rhs_n = s32[] parameter(2)
-  ROOT fusion = f32[8,4] fusion(x, lhs_n, rhs_n), kind=kLoop,
+  n = s64[] parameter(1)
+  ROOT fusion = f32[8,4] fusion(x, n), kind=kLoop,
     calls=fused_computation
 }
-)hlo";
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<HloModule> module,
-                       ParseAndReturnVerifiedModule(kConflictingExtentsHlo));
+)hlo")
+                   .has_value());
+}
 
-  ASSERT_OK_AND_ASSIGN(
-      std::optional<ValidPrefixExtent> extent,
-      GetValidPrefixExtent(*module->entry_computation()->root_instruction()));
-  EXPECT_FALSE(extent.has_value());
+TEST_F(ValidPrefixExtentTest, FusionWithoutMarkerHasNoExtent) {
+  EXPECT_FALSE(ExtentOfRootFusion(R"hlo(
+HloModule NoMarker
+
+fused_computation {
+  x = f32[8,4] parameter(0)
+  ROOT result = f32[8,4] negate(x)
+}
+
+ENTRY main {
+  x = f32[8,4] parameter(0)
+  ROOT fusion = f32[8,4] fusion(x), kind=kLoop, calls=fused_computation
+}
+)hlo")
+                   .has_value());
 }
 
 }  // namespace
