@@ -33,6 +33,7 @@ limitations under the License.
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -61,6 +62,7 @@ using ::testing::_;
 using ::testing::AllOf;
 using ::testing::Contains;
 using ::testing::Each;
+using ::testing::ElementsAre;
 using ::testing::Field;
 using ::testing::IsEmpty;
 using ::testing::Not;
@@ -1118,15 +1120,52 @@ TEST(RocmTracerTest, HipApiEventTakesThreadIdFromExternalCorrelationId) {
 TEST(RocmTracerTest, HipApiEventFromARealCallCarriesTheTraceMeId) {
   RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
   ASSERT_TRUE(tracer.IsAvailable());
+  void* buffer = nullptr;
+  ASSERT_EQ(hipMalloc(&buffer, sizeof(int)), hipSuccess);
   HipApiEventCollector collector;
   ASSERT_OK(tracer.Enable(&collector));
+  EXPECT_EQ(hipMemsetAsync(buffer, 0, sizeof(int), /*stream=*/nullptr),
+            hipSuccess);
   EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
   tracer.Disable();
+  ASSERT_EQ(hipFree(buffer), hipSuccess);
 
   EXPECT_THAT(
       collector.events(),
       Contains(Pair(_, Field(&RocmTracerEvent::thread_id,
                              tsl::Env::Default()->GetCurrentThreadId()))));
+}
+
+// Only the HIP calls that queue GPU work are traced, by both the record and
+// the annotation service.
+TEST(RocmTracerTest, TracesOnlyHipCallsThatQueueGpuWork) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  ASSERT_TRUE(tracer.IsAvailable());
+  void* buffer = nullptr;
+  ASSERT_EQ(hipMalloc(&buffer, sizeof(int)), hipSuccess);
+  HipApiEventCollector collector;
+  ASSERT_OK(tracer.Enable(&collector));
+  // Room for one annotation: an annotated call before the fill would take it.
+  tracer.annotation_map()->Reset(/*max_annotation_strings=*/1);
+
+  EXPECT_GE(roctxRangePushA("get"), 0);
+  int device = -1;
+  EXPECT_EQ(hipGetDevice(&device), hipSuccess);
+  roctxRangePop();
+  EXPECT_GE(roctxRangePushA("fill"), 0);
+  EXPECT_EQ(hipMemsetAsync(buffer, 0, sizeof(int), /*stream=*/nullptr),
+            hipSuccess);
+  EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+  roctxRangePop();
+  tracer.Disable();
+  ASSERT_EQ(hipFree(buffer), hipSuccess);
+
+  std::vector<std::string> calls;
+  for (const auto& [id, event] : collector.events()) {
+    calls.push_back(
+        absl::StrCat(event.name, " in range '", event.roctx_range, "'"));
+  }
+  EXPECT_THAT(calls, ElementsAre("hipMemsetAsync in range 'fill'"));
 }
 
 }  // namespace
