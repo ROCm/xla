@@ -176,8 +176,9 @@ bool isCopyApi(uint32_t id) {
 // call only with its GPU row, so tracing only these loses no host row and
 // spares every other call rocprofiler's API tracing (calls that take a stream
 // still pass its HIP_STREAM wrapper). A GPU row whose call is missing here,
-// e.g. a copy API newer than the oldest supported headers, can still be
-// exported without its call.
+// e.g. a copy API newer than the oldest supported headers, is still exported,
+// but without its call, op annotation, ROCTX range or scope range id, so
+// every HIP call XLA uses to queue GPU work must be listed.
 #define HIP_OP(name) ROCPROFILER_HIP_RUNTIME_API_ID_##name
 constexpr rocprofiler_tracing_operation_t kHipOpsWithGpuWork[] = {
     // Kernel and graph launches.
