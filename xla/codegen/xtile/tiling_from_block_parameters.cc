@@ -49,21 +49,6 @@ namespace {
 using ::xla::xtile::BlockLevelParameters;
 using DimensionSemantics = ::xla::TilingSpace::DimensionSemantics;
 
-// Returns true for the rank dimension shared by TopK values and indices.
-bool IsTopKOutputDimension(const ::xla::TilingSpace::DimensionInfo& dim) {
-  return dim.hlo != nullptr &&
-         dim.hlo->opcode() == HloOpcode::kGetTupleElement &&
-         dim.hlo->operand(0)->opcode() == HloOpcode::kTopK &&
-         dim.dim_position ==
-             static_cast<int64_t>(dim.hlo->shape().dimensions().size()) - 1;
-}
-
-// Returns true if the roots of `tiling_space` are the outputs of a TopK.
-bool HasTopKOutputs(const ::xla::TilingSpace& tiling_space) {
-  return tiling_space.RootsShareDimensions() &&
-         absl::c_any_of(tiling_space.dimensions(), IsTopKOutputDimension);
-}
-
 absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
     const ::xla::TilingSpace& tiling_space,
     const BlockLevelParameters& block_level_parameters,
@@ -71,9 +56,9 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetParallelTileSizes(
   TF_RET_CHECK(!block_level_parameters.output_tile_sizes.empty())
       << "output_tile_sizes cannot be empty.";
 
-  // The launch configuration expects one output tile per root. Other fusions
+  // Keep one legacy tile per root for the two TopK outputs. Other fusions
   // whose roots share dimensions may still use a single shared output tile.
-  if (HasTopKOutputs(tiling_space) &&
+  if (tiling_space.RootsAreTopKOutputs() &&
       block_level_parameters.output_tile_sizes.size() !=
           tiling_space.tiled_roots().size()) {
     return InvalidArgument(
@@ -186,11 +171,6 @@ absl::StatusOr<llvm::SmallVector<int64_t>> GetTilingSpaceConcreteSizes(
           return absl::InvalidArgumentError(absl::StrCat(
               "Output tile size for parallel dimension ", parallel_dim_count,
               " must be positive, got ", tile_size, "."));
-        }
-        if (IsTopKOutputDimension(dim) && tile_size < dim.dimension_size) {
-          return InvalidArgument(
-              "The tile size %d of the last dimension of %s must cover k = %d.",
-              tile_size, dim.hlo->name(), dim.dimension_size);
         }
         tile_sizes.push_back(tile_size);
         parallel_dim_count++;

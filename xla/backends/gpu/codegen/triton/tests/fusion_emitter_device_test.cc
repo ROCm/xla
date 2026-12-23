@@ -3167,12 +3167,13 @@ class TopKTritonEmitterTest : public TritonEmitterTest {
     }
   }
 
-  // Runs a Triton fusion of `topk(p0)` with `[4, k]` output tiles without HLO
-  // passes, and compares values and indices bit for bit with the same TopK
+  // Runs a Triton fusion of `topk(p0)` without HLO passes and compares
+  // values and indices bit for bit with the same TopK
   // compiled by the GPU pipeline (a stable sort). Inputs are small integers,
   // so rows have many ties.
-  void RunAndCompareWithSortPath(PrimitiveType type, int64_t rows, int64_t n,
-                                 int64_t k) {
+  void RunAndCompareWithSortPath(
+      PrimitiveType type, int64_t rows, int64_t n, int64_t k,
+      std::optional<int64_t> tile_width = std::nullopt) {
     const std::string t = primitive_util::LowercasePrimitiveTypeName(type);
     const std::string topk = absl::Substitute(
         "topk = ($0[$1,$2], s32[$1,$2]) topk(p0), k=$2, largest=true, "
@@ -3195,10 +3196,10 @@ ENTRY e {
     calls=triton_topk_computation,
     backend_config={"fusion_backend_config":{"kind":"__triton",
       "block_level_fusion_config":{
-        "output_tiles":[{"sizes":["4","$3"]},{"sizes":["4","$3"]}],
+        "output_tiles":[{"sizes":["4","$5"]},{"sizes":["4","$5"]}],
         "num_warps":"4","num_ctas":"1","num_stages":"1"}}}
 })",
-        t, rows, n, k, topk);
+        t, rows, n, k, topk, tile_width.value_or(k));
     const std::string sort_hlo = absl::Substitute(R"(
 ENTRY e {
   p0 = $0[$1,$2] parameter(0)
@@ -3234,6 +3235,12 @@ TEST_F(TopKTritonEmitterTest, F32WithPaddedRow) {
 
 TEST_F(TopKTritonEmitterTest, Bf16WithPaddedK) {
   RunAndCompareWithSortPath(BF16, /*rows=*/8, /*n=*/256, /*k=*/10);
+}
+
+TEST_F(TopKTritonEmitterTest, PaddedTileCoversAllRanks) {
+  // The configured width rounds up to 16, so one tile covers all 10 ranks.
+  RunAndCompareWithSortPath(F32, /*rows=*/8, /*n=*/77, /*k=*/10,
+                            /*tile_width=*/9);
 }
 
 TEST_F(TopKTritonEmitterTest, RejectsIntegerInput) {

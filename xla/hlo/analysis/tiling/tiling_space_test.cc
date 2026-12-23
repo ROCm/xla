@@ -474,6 +474,8 @@ TEST_F(TilingSpaceTest, TopKOutputsShareParallelDims) {
   ASSERT_OK_AND_ASSIGN(auto tiling_space,
                        TilingSpace::Create(*fusion_adaptor, &mlir_context_));
   EXPECT_TRUE(tiling_space->RootsShareDimensions());
+  EXPECT_TRUE(tiling_space->RootsAreTopKOutputs());
+  EXPECT_TRUE(tiling_space->Clone()->RootsAreTopKOutputs());
   EXPECT_THAT(*tiling_space, MatchString(R"(
     Dimensions:
         0 type: parallel size: 16 dim ID:0

@@ -294,7 +294,12 @@ class TilingSpace {
 
   // Returns true if the fusion has several roots that share one set of
   // parallel dimensions, so all roots have the same tile sizes.
-  bool RootsShareDimensions() const { return roots_share_dimensions_; }
+  bool RootsShareDimensions() const {
+    return root_tiling_ != RootTiling::kDefault;
+  }
+
+  // True only when all roots are outputs of the same TopK.
+  bool RootsAreTopKOutputs() const { return root_tiling_ == RootTiling::kTopK; }
 
   // Returns true if `hlo` is a tuple-producing instruction tiled with one
   // distinct tile per output (consumed through `get-tuple-element`), rather
@@ -433,8 +438,8 @@ class TilingSpace {
   // Whether the tiling space is symbolic.
   bool is_symbolic_ = true;
 
-  // See `RootsShareDimensions`.
-  bool roots_share_dimensions_ = false;
+  enum class RootTiling { kDefault, kShared, kTopK };
+  RootTiling root_tiling_ = RootTiling::kDefault;
 
   // Cached variables for building actual indexing maps during simplification.
   // These are populated by AssignTileSizes.

@@ -834,7 +834,6 @@ absl::Status TilingSpace::InitializeDimensionsForSameShapeMultiOutputFusion(
     }
   }
 
-  roots_share_dimensions_ = true;
   return absl::OkStatus();
 }
 
@@ -870,16 +869,19 @@ absl::StatusOr<std::unique_ptr<TilingSpace>> TilingSpace::Create(
   ABSL_RETURN_IF_ERROR(
       ValidateAnchor(fusion, roots, has_independent_outputs, anchor));
 
+  const bool topk_outputs = AreTopKOutputs(roots);
   if (roots.size() == 1 || has_independent_outputs) {
     ABSL_RETURN_IF_ERROR(tiling_space->InitializeDimensions(roots));
   } else if (
-      AreTopKOutputs(roots) ||
+      topk_outputs ||
       (IsSameShapeMultiOutputFusion(roots,
                                     Shape::Equal().IgnoreElementType()) &&
        debug_options
            .xla_gpu_experimental_enable_same_shape_multi_output_fusion())) {
     ABSL_RETURN_IF_ERROR(
         tiling_space->InitializeDimensionsForSameShapeMultiOutputFusion(roots));
+    tiling_space->root_tiling_ =
+        topk_outputs ? RootTiling::kTopK : RootTiling::kShared;
   } else {
     // TODO(b/502910372): Support arbitrary multi-output fusions.
     return absl::UnimplementedError(
@@ -978,8 +980,9 @@ std::unique_ptr<TilingSpace> TilingSpace::Clone(
   auto cloned = std::make_unique<TilingSpace>();
   cloned->mlir_context_ = rebind ? target_context : mlir_context_;
   cloned->is_symbolic_ = is_symbolic_;
-  cloned->roots_share_dimensions_ = roots_share_dimensions_;
+  cloned->root_tiling_ = root_tiling_;
   cloned->constraints_ = constraints_;
+
   cloned->dimensions_ = dimensions_;
   cloned->hlo_to_dimension_.reserve(hlo_to_dimension_.size());
   // NOLINTNEXTLINE
