@@ -31,7 +31,7 @@ At balance, the padding fraction is `(EP − 1)/EP`: half the buffer in the exam
 
 An MoE layer routes tokens at runtime, so the number of valid rows in its receive buffer is a device scalar computed every step. XLA has that number and discards it. XLA does know how many rows of the buffer are live: the count is an operand of the grouped GEMM and the source of the liveness mask. But that knowledge does not reach the layers of the fusion pipeline that decide what a kernel does. Fusion decisions, launch geometry and the generated kernel body are all derived from the static capacity shape, so every fused kernel downstream of the dispatch computes on the padded rows as well as the live ones.
 
-The cost is paid three times over. Each consumer fusion loads, computes and stores the full capacity; the grouped GEMM producer zero-fills the tail because its consumers cannot be told to ignore it; and the mask that is meant to limit the damage is itself a capacity-shaped tensor that every consumer re-reads. At balance the padded fraction is `(EP − 1)/EP`, seven eighths at EP = 8, so most of this work is thrown away by construction, not by bad luck in routing. In the GPT-OSS-120B case study below, 28% of the training step is spent in fusions iterating over token rows that do not contribute to the output.
+The cost is paid three times over. Each consumer fusion loads, computes and stores the full capacity; the grouped GEMM producer zero-fills the tail because its consumers cannot be told to ignore it; and the mask that is meant to limit the damage is itself a capacity-shaped tensor that every consumer re-reads. At balance the padded fraction is `(EP − 1)/EP`, seven eighths at EP = 8, so most of this work is thrown away by construction, not by bad luck in routing. In the GPT-OSS-120B case study below, 28% of the training step is spent in fusions over that buffer.
 
 The fix cannot come from the model code alone. A mask changes values, not launch geometry. Shrinking the buffer drops tokens. Bucketing by `lax.switch` multiplies residual memory under `jax.grad`. Only the compiler can bound the loop by a device-resident count, and the rest of this note argues that it already holds every piece needed to do so.
 
@@ -45,7 +45,7 @@ Three places need n. None can receive it.
 
 **The producer.** The grouped GEMM reads `group_sizes` and computes only slots 0–4. But its output contract is a full `[8, H]` tensor and its consumers cannot be told to ignore slots 5–7, so the kernel library zeroes them. Every step, for each of the layer's three GEMMs, forward and backward.
 
-**The mask.** `jnp.arange(N_recv) < n` describes the prefix exactly. Broadcast to `[N_recv, H]`, it is an elementwise boolean: it can change values, not launch geometry, and it is not a property of the result. It is materialized once per layer, stored, and re-read by every consumer, each of which launches over every slot.
+**The mask.** `jnp.arange(N_recv) < n` describes the prefix exactly. Broadcast to `[N_recv, H]`, it is an elementwise boolean: it can change values, not launch geometry, and it is not a property of the result. Under `jax.grad` of `scan` it is materialized once outside the loop and stored; elsewhere each consumer rebuilds it. Either way every consumer launches over every slot.
 
 **The custom call.** An FFI buffer carries a pointer, a dtype and static dimensions. There is no field for n on the way in and no way to report "I wrote slots 0–4" on the way out.
 
@@ -69,11 +69,11 @@ Launch geometry comes from static shapes: `CalculateLaunchDimensions` takes a st
 
 Three changes, in order of increasing reach.
 
-1. **Bound the fusion loop by the live count.** Let a loop fusion take n as a kernel argument and iterate over the valid prefix `0 … n−1`, while the launch grid stays static and sized from the capacity. Threads past the extent do no work. Nothing on the host depends on a device value, so command buffers and graph capture are unaffected. This is the step with the measured payoff: it removes the loads, compute and stores for the padded rows in every consumer of the buffer.
-2. **Let the count travel with the buffer.** Once a fusion can be bounded, the next consumer should receive the extent instead of a fresh mask. The model attaches n with a marker `xla.valid_prefix(data, n)` in place of the mask. A model that keeps the mask compiles as today and gains nothing. Shapes stay static: `bf16[<=N, H]` would record the bound N, not n.
-3. **Let FFI custom calls opt in.** A handler that opts in receives `{data, N, n}` and reports the n it wrote. Only the grouped GEMM needs to adopt it; its consumers then stop being custom and the producer stops zero-filling a tail its consumers no longer read.
+1. **Bound the fusion loop by the live count.** Let a loop fusion take n as a kernel argument and iterate over the valid prefix `0 … n−1`, while the launch grid stays static and sized from the capacity. Threads past the extent do no work. Nothing on the host depends on a device value, so command buffers and graph capture are unaffected. This is the step with the measured payoff: a bounded kernel does no loads, compute or stores for the padded rows.
+2. **Let the count travel with the buffer.** Once a fusion can be bounded, it needs the extent. XLA attaches n itself with a marker, `xla.valid_prefix(data, n)`, on a fusion whose consumers read no row at or past n. Two consumers show that: a grouped GEMM, which reads rows only below `sum(group_sizes)`, and a liveness mask, `select(row < n, x, fill)`. Neither the model nor JAX changes, and shapes stay static.
+3. **Let FFI custom calls opt in.** A library's Python lowering puts an attribute on its custom call, for example `valid_prefix_reads="0:5"`: operand 0 is read only below the sum of operand 5. The value may list several pairs, and the count may be a scalar. XLA then treats the call like a grouped GEMM. A second attribute, such as `valid_prefix_fill="0:9:skip_tail_fill"`, lets XLA turn on `skip_tail_fill`, a boolean attribute the handler already declares, to skip its tail zero-fill where every consumer of result 0 reads below the sum of operand 9. Both are read at compile time; the handler sees only that boolean.
 
-The case-study model needs all three: it has to emit the marker (step 2), and its grouped GEMM is a Transformer Engine custom call (step 3).
+The case-study model needs all three: its grouped GEMM is a Transformer Engine custom call, so XLA can bound the fusions around it only once that call opts in (step 3). That changes Transformer Engine's lowering and handler, not the model.
 
 ### How n reaches the fusion
 
@@ -97,31 +97,38 @@ fused_epilogue {                               // what XLA emits at 131bf41a
 
 n is consumed inside the kernel body, after the loads. The emitter cannot tell that `mask` describes a prefix, and the result `bf16[8,2880]` says nothing about it, so the next fusion rebuilds the same predicate.
 
-**With the marker.** The frontend states the extent with a marker, a custom call that is the identity on its data operand. The same computation has no iota, compare or select, and every shape stays static:
+**With the marker.** XLA states the extent with a marker, a custom call that is the identity on its data operand. The model's computation is unchanged and every shape stays static:
 
 ```
 ENTRY step {
   recv = bf16[8,2880] parameter(0)
-  n    = s32[]        parameter(1)
+  group_sizes = s32[2] parameter(1)            // rows per local expert
+  n    = s32[]        reduce(group_sizes, s32[] constant(0)), dimensions={0}, to_apply=add
   act  = bf16[8,2880] fusion(recv, n), kind=kLoop, calls=fused_epilogue
-  ROOT down = ... custom-call(act, ...), custom_call_target="__cublas$lt$groupedMatmul"
+  ROOT down = ... custom-call(act, w, group_sizes), custom_call_target="__cublas$lt$groupedMatmul"
 }
 
 fused_epilogue {
   p0   = bf16[8,2880] parameter(0)
   p1   = s32[]        parameter(1)             // n, a fusion operand
-  live = bf16[8,2880] custom-call(p0, p1), custom_call_target="xla.valid_prefix"
-  ROOT act = bf16[8,2880] ...                  // clamp, gate, multiply
+  out  = bf16[8,2880] ...                      // mask, clamp, gate, multiply, select: as today
+  ROOT live = bf16[8,2880] custom-call(out, p1), custom_call_target="xla.valid_prefix"
 }
 // grid: still 8 × 2880 from the capacity; the kernel body runs only for rows below n
 ```
 
-Here n is a kernel argument because the fused marker uses it. Nothing else carries it: no type, metadata or attribute. This is the HLO shape of step 1.
+Here n is a kernel argument because the marker at the fusion root uses it. Nothing else carries it: no type, metadata or attribute. This is the HLO shape of step 1.
 
-**How the marker gets there.** The frontend emits it on ordinary static shapes; no dynamic shapes are involved. In JAX it is an internal primitive, `lax._valid_prefix(data, n)`, lowered to the custom call on GPU and to the identity elsewhere. XLA follows the extent inside a fusion but not across fusion edges, so the model marks each value it wants bounded. Then:
+**How the marker gets there.** XLA places it after fusion, from the consumers of each loop fusion the loop emitter compiles: no reduction, copy or `dynamic-update-slice`. A consumer reads a value only below n when it is:
 
-- *Fusion.* The marker fuses like an elementwise op. The instruction that produces n is never fused in, so n stays a fusion operand. Markers left outside a fusion are removed.
-- *Safety check.* After fusion, `ValidPrefixExtentRewriter` keeps the marker only in a single-result `kLoop` fusion where rows keep their position from the marker to the root, and where every user is another fusion bounded by the same n or a hipBLASLt grouped GEMM that takes it as data. A fusion with no users, such as a function result, does not qualify. When the check fails, it removes the marker and the fusion compiles as today.
+- a grouped GEMM with ragged dimension 0, for its first operand, and for its second when that dimension is contracted or batched with the second's dimension 0; n is `sum(group_sizes)`;
+- an FFI call that declares it (step 3), also inside the dynamic-slice fusion XLA wraps around such a call in a loop body;
+- a fusion that uses the value row by row and only as `x` in `select(row < n, x, fill)`, with the mask computed in that fusion, not read from a buffer; `x * mask` does not count, since `NaN * 0` is `NaN`;
+- a fusion bounded by n that passes the value on row by row.
+
+A fusion is rooted at the marker only when every consumer is in this list with the same n: one HLO value, or sums of the same `group_sizes` (XLA adds the `reduce` where the module has none). Otherwise, as with a function result or a count XLA cannot match, the kernel runs at full capacity: slower, never wrong.
+
+- *Placement.* The marker exists only at the root of a loop fusion that passed this check; a fusion with several results is bounded as a whole or not at all, and only if their shapes match. The check, behind `xla_gpu_enable_valid_prefix_extent` (on by default), runs before copy insertion; later passes may only copy the result to the consumers already checked, or duplicate them.
 - *Codegen.* The loop emitter clamps n to `[0, N]` and bounds the element loop by `row < n`, for row-major layouts only.
 
 ### The extent as a marker
@@ -132,11 +139,11 @@ marked = custom-call(data, n), custom_call_target="xla.valid_prefix"   // shape 
 
 - Rows `0 … n−1` of `marked` equal those of `data`. Rows at or past n are unspecified. n is an `s32` scalar and applies to dimension 0.
 - n is a property of the value, not of its type. Two buffers with different n have the same static shape, and `bf16[<=N, H]` would add only the bound N.
-- Dropping the marker is always correct, because it is the identity on `data`. XLA drops it wherever the safety check fails, so a lost marker costs performance and nothing else.
+- Leaving the marker out is always correct, because it is the identity on `data`; it costs performance and nothing else.
 
-Differentiation is simple: the tangent and cotangent of a marked value get the same n.
+Differentiation needs nothing extra, but is covered less than the forward pass. Fusions that feed the backward pass's own grouped GEMMs and masks are marked the same way. A mask stored by `jax.grad` of `scan` does not count. A buffer `scan` saves for the backward pass and a returned gradient are read in full, so their fusions run at capacity; with the layer body rematerialized, they are recomputed next to their consumers and bounded.
 
-**At the FFI boundary** (step 3) the convention is opt-in: a handler that declares a plain buffer gets today's contract.
+**At the FFI boundary** (step 3) the convention is opt-in: a call without the attribute gets today's contract. The attribute is a promise XLA cannot check: the handler reads no row of that operand at or past the count and does not write into it.
 
 Not requested: reshuffling tokens between ranks to manufacture static shapes, or a capacity factor that drops tokens. Communication is already a large share of the step, and trading more collectives for a simpler shape starts from the wrong cost model.
 
@@ -178,7 +185,7 @@ A fusion "touches the buffer" if an operand or result has the capacity shape, an
 
 Fusions are the largest item in the step, ahead of the grouped GEMMs at 27.5%. Seventy-one percent of the buffer-touching fusion time already receives a liveness predicate; it shortened nothing. Two ragged all-to-all modules at the same EP show the same pattern: 80% and 79% of their fusion time is on the buffer.
 
-**Zero-fill.** Transformer Engine's tail zeroing costs 0.208 s per step: seven eighths of each GEMM output at EP = 8.
+**Zero-fill.** Transformer Engine's tail zeroing costs 0.208 s per step: seven eighths of each GEMM output at EP = 8. Step 3 removes it for a call only when every consumer of its result reads below the call's own count.
 
 **A diagnostic, not a fix.** Setting capacity to `N_balanced` (which drops tokens, and produced NaNs in sibling runs) cuts the step by 0.640 s. Buffer-touching fusions account for 0.448 s; zero-fill for 0.201 s (0.208 → 0.007 s). The rest of the module is unchanged.
 
@@ -186,7 +193,7 @@ Fusions are the largest item in the step, ahead of the grouped GEMMs at 27.5%. S
 
 **`ragged_dot` on this hardware.** At `131bf41a`, `kRaggedDot` lowers to hipBLASLt grouped GEMM for f16 and bf16 on gfx942 but f16 only on gfx950; bf16 on MI355X expands to a dense dot (`RaggedDotRewriter::RaggedToGeneral`). That is why the case study, which is bf16 on MI355X, runs the grouped GEMM as a Transformer Engine custom call today.
 
-**What the first step is worth here.** Up to 3.66× on the epilogue kernel, and 28% of the step is in kernels like it. With the static grid kept, guarded clamp (`f32[262144,256]`) and gated-SiLU (`bf16[32768,7168]`) kernels on MI350X measured 2.65× and 2.54× at a quarter live.
+**What the steps are worth here.** Up to 3.66× on the epilogue kernel. With the static grid kept, guarded clamp (`f32[262144,256]`) and gated-SiLU (`bf16[32768,7168]`) kernels on MI350X measured 2.65× and 2.54× at a quarter live. On an f16 `ragged_dot` expert block on gfx950 at an eighth live, the fusions XLA bounds on its own ran 2.2× to 5.4× faster, bit-identical, and the block 1% faster forward and 2% faster under `jax.grad` of a rematerialized `scan`: grouped GEMMs, which the marker does not touch, are most of its time. In the case study, the 28% in fusions and the zero-fill are the ceiling for the three steps.
 
 ## Appendix: the compiler's view of n, step by step
 
@@ -245,10 +252,10 @@ The loss happens at one point: `DynamicPadder`, before fusion. After it, `n` is 
 ### What a fix has to change
 
 1. **Semantics.** Rows at or past `n` must be unspecified. The masked `select` cannot say that; it promises zeros and so forces the stores. Keeping the promise and skipping only loads caps the gain at 2× on a bandwidth-bound kernel; dropping it makes `capacity/n` reachable (about 4× at a quarter live, in line with the 3.66× in the case study). The marker says exactly this.
-2. **Carry `n` to the kernel with meaning.** The fusion needs `n` as an operand the emitter understands as "the bound of dimension 0 of my output", not as body data: the marker does this by being fused into the kernel body ("How n reaches the fusion").
+2. **Carry `n` to the kernel with meaning.** The fusion needs `n` as an operand the emitter understands as "the bound of dimension 0 of my output", not as body data: the marker does this at the root of the fusion ("How n reaches the fusion").
 3. **Bound the work under a static grid.** Launch dimensions are baked into the kernel thunk at compile time and `n` lives in device memory, so a grid of `n/2` blocks would need a device-to-host sync before every launch. Keep the capacity grid and guard the work inside the kernel: load `n` and skip every row at or past it, with no loads and no stores. Rows below `n` are computed as today; the cost is the scheduling of the empty blocks, which the `n = 0` benchmark measures.
 
-Outside the kernel, the consumer of the epilogue must not read the padding rows, since they now hold garbage rather than zeros. XLA bounds a fusion only when it can see that (the safety check in "How n reaches the fusion"). And JAX needs a way to emit the marker.
+Outside the kernel, the consumer of the epilogue must not read the padding rows, since they now hold garbage rather than zeros. XLA bounds a fusion only when it can see that (the consumers listed in "How n reaches the fusion").
 
 ### A worked example: the gfx1201 prototype
 
@@ -275,4 +282,4 @@ Cost of the empty grid, prototype kernel with `n = 0` so every block exits at th
 
 The guard is free when every row is live. All 110 masked-versus-guarded pairs agree on rows below `n`. The remaining gap to the static ideal is entirely the empty blocks under the static grid. The overhead scales with buffer capacity and is constant with respect to live fraction. As useful work decreases with smaller n, the relative cost of this overhead increases. A grid that follows n would eliminate this overhead. Live-row bandwidth at a quarter live is 479 to 566 GB/s against 607 to 618 GB/s for the full-capacity kernels. Configurations whose live set fits the card's 64 MB Infinity Cache run from cache and show up to 20×; they are reported separately.
 
-**Left out on purpose.** No frontend marker, so step 2 of the suggested approach is not exercised; no change to the grid size; single-output `kLoop` fusions rooted at the `select` only, no reductions or multi-output fusions; no per-element predicate inside the loop, which would break the vectorised 4-element loads; CPU emitter untouched; no MI-series numbers. The bf16-output body was measured as bf16 storage with f32 math, because an f32-carried loop fuses the convert back into the root and breaks the matcher.
+**Left out on purpose.** No marker, so step 2 of the suggested approach is not exercised; no change to the grid size; single-output `kLoop` fusions rooted at the `select` only, no reductions or multi-output fusions; no per-element predicate inside the loop, which would break the vectorised 4-element loads; CPU emitter untouched; no MI-series numbers. The bf16-output body was measured as bf16 storage with f32 math, because an f32-carried loop fuses the convert back into the root and breaks the matcher.
