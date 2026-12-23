@@ -275,6 +275,24 @@ xla_test(
     ],
 )
 
+xla_test(
+    name = "rocm_executor_multigpu_test",
+    srcs = ["rocm_executor_multigpu_test.cc"],
+    backends = AMD_GPU_DEFAULT_BACKENDS,
+    tags = [
+        "multi_gpu",
+        "rocm-only",
+    ],
+    deps = [
+        "//xla/stream_executor:platform",
+        "//xla/stream_executor:platform_manager",
+        "//xla/stream_executor:stream_executor_h",
+        "//xla/tsl/platform:statusor",
+        "@com_google_googletest//:gtest_main",
+        "@local_config_rocm//rocm:rocm_headers",
+    ],
+)
+
 cc_library(
     name = "rocm_kernel",
     srcs = ["rocm_kernel.cc"],
