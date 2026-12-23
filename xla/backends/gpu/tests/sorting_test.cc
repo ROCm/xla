@@ -45,6 +45,7 @@ limitations under the License.
 #include "xla/tests/hlo_interpreter_reference_mixin.h"
 #include "xla/tests/hlo_test_base.h"
 #include "xla/types.h"
+#include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
 
 namespace xla {
@@ -660,6 +661,138 @@ INSTANTIATE_TEST_SUITE_P(
                         "f32[160, 7168]{0, 1}"},
         ClusterSortCase{"SubByteManyBlocks", "s4", "s4[136, 8192]{1,0:E(4)}"}),
     [](const ::testing::TestParamInfo<ClusterSortCase>& info) {
+      return info.param.name;
+    });
+
+// Clusters of more than 2 blocks, which do several cross-tile steps per kernel.
+// The sort uses them up to `max_cluster_size` where blocks exchange elements
+// through global memory (gfx1250, up to 16 blocks) and the sort dimension is
+// the minor one, and clusters of at most 2 blocks otherwise. Every case rounds
+// the sort dimension up to a multiple of `max_cluster_size` tiles (4096
+// elements each) with at most 12.5% more blocks than tiles.
+struct LargeClusterSortCase {
+  std::string name;
+  int max_cluster_size;
+  std::string elem_type;
+  std::string shape;
+  bool sort_with_iota = false;
+};
+
+class LargeClusterSortFusionTest
+    : public HloInterpreterReferenceMixin<HloTestBase>,
+      public WithParamInterface<LargeClusterSortCase> {
+ protected:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options =
+        HloInterpreterReferenceMixin<HloTestBase>::GetDebugOptionsForTest();
+    debug_options.set_xla_gpu_experimental_sort_max_cluster_size(
+        GetParam().max_cluster_size);
+    return debug_options;
+  }
+};
+
+TEST_P(LargeClusterSortFusionTest, SortsCorrectly) {
+  constexpr absl::string_view kHloTemplate = R"(
+    HloModule module
+
+    compare {
+      p.0.lhs = $0[] parameter(0)
+      p.0.rhs = $0[] parameter(1)
+      ROOT lt = pred[] compare(p.0.lhs, p.0.rhs), direction=LT
+    }
+
+    sort_fusion {
+      p0 = $1 parameter(0)
+      ROOT sort = $1 sort(p0), dimensions={1}, to_apply=compare
+    }
+
+    ENTRY main {
+      p0 = $1 parameter(0)
+      ROOT fusion = $1 fusion(p0), kind=kCustom, calls=sort_fusion
+    }
+  )";
+  // A sort of the keys and their indices, whose comparator orders equal keys
+  // by index. The first kernel writes the iota values.
+  constexpr absl::string_view kKeyIotaHloTemplate = R"(
+    HloModule module
+
+    compare {
+      p.0.lhs = $0[] parameter(0)
+      p.0.rhs = $0[] parameter(1)
+      p.1.lhs = $0[] parameter(2)
+      p.1.rhs = $0[] parameter(3)
+      lt_key = pred[] compare(p.0.lhs, p.0.rhs), direction=LT
+      eq_key = pred[] compare(p.0.lhs, p.0.rhs), direction=EQ
+      lt_idx = pred[] compare(p.1.lhs, p.1.rhs), direction=LT
+      ROOT res = pred[] select(eq_key, lt_idx, lt_key)
+    }
+
+    sort_fusion {
+      p0 = $1 parameter(0)
+      iota = $1 iota(), iota_dimension=1
+      ROOT sort = ($1, $1) sort(p0, iota), dimensions={1}, is_stable=false,
+          to_apply=compare
+    }
+
+    ENTRY main {
+      p0 = $1 parameter(0)
+      ROOT fusion = ($1, $1) fusion(p0), kind=kCustom, calls=sort_fusion
+    }
+  )";
+  const LargeClusterSortCase& test_case = GetParam();
+  std::string hlo_text = absl::Substitute(
+      test_case.sort_with_iota ? kKeyIotaHloTemplate : kHloTemplate,
+      test_case.elem_type, test_case.shape);
+  EXPECT_TRUE(RunAndCompareNoHloPasses(hlo_text, ErrorSpec{0, 0}));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    , LargeClusterSortFusionTest,
+    Values(
+        // Full clusters. With 4 and 8 blocks, the merge kernels start with 2
+        // and 3 cross-tile steps. With 16 blocks, the sort kernel does all 16
+        // stages, the last 4 of them with cross-tile steps.
+        LargeClusterSortCase{"FullClusters4", 4, "f32", "f32[24, 65536]{1, 0}"},
+        LargeClusterSortCase{"FullClusters8", 8, "f32", "f32[24, 65536]{1, 0}"},
+        LargeClusterSortCase{"FullClusters16", 16, "f32",
+                             "f32[24, 65536]{1, 0}"},
+        // Merge kernels starting with 4 cross-tile steps.
+        LargeClusterSortCase{"MergeKernels16", 16, "f32",
+                             "f32[6, 262144]{1, 0}"},
+        // Trailing cluster with 1, 5 or 13 full tiles, a partial tile (1000)
+        // and 2 out-of-bounds blocks (32 blocks for 30 tiles).
+        LargeClusterSortCase{"PartialLastCluster4", 4, "f32",
+                             "f32[9, 119784]{1, 0}"},
+        LargeClusterSortCase{"PartialLastCluster8", 8, "f32",
+                             "f32[9, 119784]{1, 0}"},
+        LargeClusterSortCase{"PartialLastCluster16", 16, "f32",
+                             "f32[9, 119784]{1, 0}"},
+        // Trailing cluster with only a partial tile (2048) in bounds, which
+        // skips the cross-tile steps. With 16 blocks, 460800 elements (113
+        // tiles) would launch 15 more blocks than tiles, so the sort would
+        // use clusters of 8; 526336 elements (129 tiles) keep 16.
+        LargeClusterSortCase{"PartialTileWithOobPeers4", 4, "f32",
+                             "f32[3, 460800]{1, 0}"},
+        LargeClusterSortCase{"PartialTileWithOobPeers8", 8, "f32",
+                             "f32[3, 460800]{1, 0}"},
+        LargeClusterSortCase{"PartialTileWithOobPeers16", 16, "f32",
+                             "f32[3, 526336]{1, 0}"},
+        // Single partial cluster per row (full_clusters_bound == 0) with a
+        // partial tile.
+        LargeClusterSortCase{"SinglePartialCluster4", 4, "f32",
+                             "f32[96, 15360]{1, 0}"},
+        LargeClusterSortCase{"SinglePartialCluster8", 8, "f32",
+                             "f32[48, 30720]{1, 0}"},
+        LargeClusterSortCase{"SinglePartialCluster16", 16, "f32",
+                             "f32[24, 60440]{1, 0}"},
+        // A sort along a non-minor dimension stays at clusters of 2.
+        LargeClusterSortCase{"NonMinor16", 16, "f32", "f32[24, 65536]{0, 1}"},
+        LargeClusterSortCase{"SubByte16", 16, "s4", "s4[24, 65536]{1,0:E(4)}"},
+        LargeClusterSortCase{"KeyIota4", 4, "s32", "s32[9, 119784]{1, 0}",
+                             /*sort_with_iota=*/true},
+        LargeClusterSortCase{"KeyIota16", 16, "s32", "s32[9, 119784]{1, 0}",
+                             /*sort_with_iota=*/true}),
+    [](const ::testing::TestParamInfo<LargeClusterSortCase>& info) {
       return info.param.name;
     });
 

@@ -447,6 +447,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_target_config_filename("");
   opts.set_xla_gpu_topology_filename("");
   opts.set_xla_gpu_enable_cub_radix_sort(true);
+  opts.set_xla_gpu_experimental_sort_max_cluster_size(2);
   opts.set_xla_gpu_enable_cudnn_layer_norm(false);
   opts.set_xla_gpu_enable_miopen_fused_convs(true);
   opts.set_xla_gpu_threshold_for_windowed_einsum_mib(100000);
@@ -3155,6 +3156,14 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
         bool_setter_for(&DebugOptions::set_xla_gpu_enable_cub_radix_sort),
         debug_options->xla_gpu_enable_cub_radix_sort(),
         "Enable radix sort using CUB for simple shapes"));
+    flag_list->push_back(tsl::Flag(
+        "xla_gpu_experimental_sort_max_cluster_size",
+        int32_setter_for(
+            &DebugOptions::set_xla_gpu_experimental_sort_max_cluster_size),
+        debug_options->xla_gpu_experimental_sort_max_cluster_size(),
+        "Maximum number of workgroups (CTAs) per cluster in the tiled bitonic "
+        "sort, rounded down to a power of two and limited to what the GPU "
+        "supports (2 on CUDA). 1 or less disables clusters."));
     flag_list->push_back(tsl::Flag(
         "xla_gpu_deviceless_cub_mode", noop_flag_setter<std::string>, "",
         "Deprecated (no-op): CUDA CUB sorts no longer rely on deviceless "

@@ -2209,7 +2209,14 @@ message DebugOptions {
   // updated in place, or an operand of a custom call, dot or convolution).
   optional bool xla_gpu_experimental_while_loop_sink_broadcast_constants = 601;
 
-  // Next id: 604
+  // Maximum number of workgroups (CTAs) per cluster in the tiled bitonic sort,
+  // rounded down to a power of two. Larger clusters do more cross-tile steps in
+  // each kernel and need fewer kernels. The GPU limits it further: with DSMEM
+  // (CUDA), the workgroups exchange elements in pairs only. 1 or less disables
+  // clusters.
+  optional int32 xla_gpu_experimental_sort_max_cluster_size = 604;
+
+  // Next id: 605
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

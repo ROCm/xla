@@ -285,11 +285,11 @@ TEST_F(RocmStreamTest, LaunchKernelWithClusterDims) {
   ASSERT_OK_AND_ASSIGN(auto kernel,
                        LoadClusterIdTestKernel(&executor_.value()));
 
-  constexpr uint32_t kNumBlocks = 8;
+  constexpr uint32_t kNumBlocks = 32;
   constexpr int64_t kLength = 3 * kNumBlocks;
   DeviceAddress<uint32_t> out = executor_->AllocateArray<uint32_t>(kLength, 0);
 
-  for (uint32_t cluster_size : {2, 4}) {
+  for (uint32_t cluster_size : {2, 4, 8, 16}) {
     SCOPED_TRACE(absl::StrCat("cluster_size: ", cluster_size));
     ASSERT_THAT(stream->MemZero(&out, kLength * sizeof(uint32_t)),
                 absl_testing::IsOk());
@@ -330,12 +330,12 @@ TEST_F(RocmStreamTest, ClusterBarrierMakesWritesVisibleToCluster) {
 
   // Two waves per block, so the barrier also has to synchronize within blocks.
   constexpr uint32_t kNumThreads = 64;
-  constexpr uint32_t kNumBlocks = 8;
+  constexpr uint32_t kNumBlocks = 32;
   constexpr int64_t kLength = kNumThreads * kNumBlocks;
   DeviceAddress<uint32_t> data = executor_->AllocateArray<uint32_t>(kLength, 0);
   DeviceAddress<uint32_t> out = executor_->AllocateArray<uint32_t>(kLength, 0);
 
-  for (uint32_t cluster_size : {2, 4}) {
+  for (uint32_t cluster_size : {2, 4, 8, 16}) {
     SCOPED_TRACE(absl::StrCat("cluster_size: ", cluster_size));
     ASSERT_THAT(stream->MemZero(&data, kLength * sizeof(uint32_t)),
                 absl_testing::IsOk());

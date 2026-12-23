@@ -1,0 +1,237 @@
+// RUN: hlo-opt %s --platform=gpu --stage=llvm-before-optimizations --xla_gpu_target_config_filename=%S/../target_config/specs/%{GPU}.txtpb --xla_gpu_experimental_sort_max_cluster_size=16 --split-input-file | FileCheck --check-prefixes=C16-%{PTX},C16-%{GPU} --allow-unused-prefixes %s
+// RUN: hlo-opt %s --platform=gpu --stage=llvm-before-optimizations --xla_gpu_target_config_filename=%S/../target_config/specs/%{GPU}.txtpb --xla_gpu_experimental_sort_max_cluster_size=8 --split-input-file | FileCheck --check-prefixes=C8-%{PTX},C8-%{GPU} --allow-unused-prefixes %s
+// RUN: hlo-opt %s --platform=gpu --stage=llvm-before-optimizations --xla_gpu_target_config_filename=%S/../target_config/specs/%{GPU}.txtpb --xla_gpu_experimental_sort_max_cluster_size=4 --split-input-file | FileCheck --check-prefixes=C4-%{PTX},C4-%{GPU} --allow-unused-prefixes %s
+
+// On gfx1250 (mi450, gfx1250_strict), the tiled bitonic sort uses clusters of
+// up to xla_gpu_experimental_sort_max_cluster_size workgroups, which exchange
+// elements through the output buffer. Every cross-tile step stores the tile
+// (except the first step of a merge kernel, whose tiles are already there) and
+// compares it with the partner tile, each followed by a cluster barrier. With
+// tile_size 4096, a cluster of C workgroups covers log2(C) more stages per
+// kernel. CUDA GPUs stay at clusters of 2, which exchange elements through
+// DSMEM, and the other GPUs don't use clusters. The output of a kernel in
+// clusters isn't noalias, as other workgroups read the tiles stored to it.
+
+HloModule FullClusters, is_scheduled=true
+
+compare {
+  p.0.lhs = f32[] parameter(0)
+  p.0.rhs = f32[] parameter(1)
+  ROOT lt = pred[] compare(p.0.lhs, p.0.rhs), direction=LT
+}
+
+ENTRY main {
+  param0 = f32[32, 65536] parameter(0)
+  ROOT sort = f32[32, 65536] sort(param0), dimensions={1}, to_apply=compare
+}
+
+// 16 stages in full clusters. With 16 workgroups, a single sort kernel does all
+// of them, with 1 to 4 cross-tile steps in the last 4 stages (10 steps). With 8
+// and 4 workgroups, the sort kernel has 6 and 3 cross-tile steps, and the merge
+// kernel (@sort__2) starts with 3 and 2.
+// C16-mi450-NOT:      @sort__1(
+// C16-mi450:          @sort(
+// C16-mi450-SAME:     ptr noalias readonly {{.*}} %0, ptr align 256
+// C16-mi450-COUNT-20: call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450-NOT:      call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450:          "amdgpu-cluster-dims"="16,1,1"
+// C16-gfx1250_strict: "amdgpu-cluster-dims"="16,1,1"
+// C8-mi450-NOT:       @sort__3(
+// C8-mi450:           @sort__2(
+// C8-mi450-SAME:      ptr noalias readonly {{.*}} %0, ptr align 256
+// C8-mi450-COUNT-5:   call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           @sort(
+// C8-mi450-SAME:      ptr noalias readonly {{.*}} %0, ptr align 256
+// C8-mi450-COUNT-12:  call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           "amdgpu-cluster-dims"="8,1,1"
+// C8-gfx1250_strict:  "amdgpu-cluster-dims"="8,1,1"
+// C4-mi450-NOT:       @sort__5(
+// C4-mi450:           @sort__2(
+// C4-mi450-SAME:      ptr noalias readonly {{.*}} %0, ptr align 256
+// C4-mi450-COUNT-3:   call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450:           @sort(
+// C4-mi450-SAME:      ptr noalias readonly {{.*}} %0, ptr align 256
+// C4-mi450-COUNT-6:   call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450:           "amdgpu-cluster-dims"="4,1,1"
+// C4-gfx1250_strict:  "amdgpu-cluster-dims"="4,1,1"
+
+// -----
+
+HloModule PartialLastCluster, is_scheduled=true
+
+compare {
+  p.0.lhs = f32[] parameter(0)
+  p.0.rhs = f32[] parameter(1)
+  ROOT lt = pred[] compare(p.0.lhs, p.0.rhs), direction=LT
+}
+
+ENTRY main {
+  param0 = f32[9, 119784] parameter(0)
+  ROOT sort = f32[9, 119784] sort(param0), dimensions={1}, to_apply=compare
+}
+
+// The last cluster has full tiles, a partial tile and 2 out-of-bounds
+// workgroups (6.7% more than the 30 tiles). The last cluster and the full
+// clusters have their own copy of each cluster phase, whose last cluster
+// barriers are shared.
+// C16-mi450-NOT:      @sort__3(
+// C16-mi450:          @sort__2(
+// C16-mi450-COUNT-13: call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450-NOT:      call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450:          @sort(
+// C16-mi450-COUNT-36: call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450-NOT:      call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450:          "amdgpu-cluster-dims"="16,1,1"
+// C16-gfx1250_strict: "amdgpu-cluster-dims"="16,1,1"
+// C8-mi450-NOT:       @sort__5(
+// C8-mi450:           @sort__2(
+// C8-mi450-COUNT-9:   call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           @sort(
+// C8-mi450-COUNT-21:  call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           "amdgpu-cluster-dims"="8,1,1"
+// C8-gfx1250_strict:  "amdgpu-cluster-dims"="8,1,1"
+// C4-mi450-NOT:       @sort__7(
+// C4-mi450:           @sort__2(
+// C4-mi450-COUNT-5:   call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450:           @sort(
+// C4-mi450-COUNT-10:  call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450:           "amdgpu-cluster-dims"="4,1,1"
+// C4-gfx1250_strict:  "amdgpu-cluster-dims"="4,1,1"
+
+// -----
+
+HloModule SinglePartialCluster, is_scheduled=true
+
+compare {
+  p.0.lhs = f32[] parameter(0)
+  p.0.rhs = f32[] parameter(1)
+  ROOT lt = pred[] compare(p.0.lhs, p.0.rhs), direction=LT
+}
+
+ENTRY main {
+  param0 = f32[24, 60440] parameter(0)
+  ROOT sort = f32[24, 60440] sort(param0), dimensions={1}, to_apply=compare
+}
+
+// With 16 workgroups, each row is a single partial cluster (one workgroup more
+// than the 15 tiles), so all cross-tile steps have bounds checks and there is
+// no second copy. With 8 and 4 workgroups, the last cluster is partial.
+// C16-mi450-NOT:      @sort__1(
+// C16-mi450:          @sort(
+// C16-mi450-COUNT-20: call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450-NOT:      call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450:          "amdgpu-cluster-dims"="16,1,1"
+// C16-gfx1250_strict: "amdgpu-cluster-dims"="16,1,1"
+// C8-mi450-NOT:       @sort__3(
+// C8-mi450:           @sort__2(
+// C8-mi450-COUNT-9:   call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           @sort(
+// C8-mi450-COUNT-21:  call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           "amdgpu-cluster-dims"="8,1,1"
+// C8-gfx1250_strict:  "amdgpu-cluster-dims"="8,1,1"
+// C4-mi450-NOT:       @sort__5(
+// C4-mi450:           @sort__2(
+// C4-mi450-COUNT-5:   call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450:           @sort(
+// C4-mi450-COUNT-10:  call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450:           "amdgpu-cluster-dims"="4,1,1"
+// C4-gfx1250_strict:  "amdgpu-cluster-dims"="4,1,1"
+
+// -----
+
+HloModule PartialTileWithOobPeers, is_scheduled=true
+
+compare {
+  p.0.lhs = f32[] parameter(0)
+  p.0.rhs = f32[] parameter(1)
+  ROOT lt = pred[] compare(p.0.lhs, p.0.rhs), direction=LT
+}
+
+ENTRY main {
+  param0 = f32[3, 460800] parameter(0)
+  ROOT sort = f32[3, 460800] sort(param0), dimensions={1}, to_apply=compare
+}
+
+// Only a partial tile of the last cluster is in bounds, so the last cluster
+// skips the cross-tile steps and has no cluster barriers. With 16 workgroups,
+// the last cluster would add 15 workgroups to the 113 of the tiles (13.3%), so
+// the sort uses clusters of 8, which add 7 (6.2%).
+// C16-mi450-NOT:      @sort__9(
+// C16-mi450:          @sort__2(
+// C16-mi450-COUNT-5:  call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450-NOT:      call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450:          @sort(
+// C16-mi450-COUNT-12: call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450-NOT:      call void @llvm.amdgcn.s.cluster.barrier()
+// C16-mi450:          "amdgpu-cluster-dims"="8,1,1"
+// C16-gfx1250_strict: "amdgpu-cluster-dims"="8,1,1"
+// C8-mi450-NOT:       @sort__9(
+// C8-mi450:           @sort__2(
+// C8-mi450-COUNT-5:   call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           @sort(
+// C8-mi450-COUNT-12:  call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C8-mi450:           "amdgpu-cluster-dims"="8,1,1"
+// C8-gfx1250_strict:  "amdgpu-cluster-dims"="8,1,1"
+// C4-mi450:           @sort__2(
+// C4-mi450-COUNT-3:   call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       @sort__11(
+// C4-mi450:           @sort(
+// C4-mi450-COUNT-6:   call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450-NOT:       call void @llvm.amdgcn.s.cluster.barrier()
+// C4-mi450:           "amdgpu-cluster-dims"="4,1,1"
+// C4-gfx1250_strict:  "amdgpu-cluster-dims"="4,1,1"
+
+// -----
+
+HloModule NonMinor, is_scheduled=true
+
+compare {
+  p.0.lhs = f32[] parameter(0)
+  p.0.rhs = f32[] parameter(1)
+  ROOT lt = pred[] compare(p.0.lhs, p.0.rhs), direction=LT
+}
+
+ENTRY main {
+  param0 = f32[65536, 32] parameter(0)
+  ROOT sort = f32[65536, 32] sort(param0), dimensions={0}, to_apply=compare
+}
+
+// A sort along a non-minor dimension, whose workgroups exchange strided
+// elements, stays at clusters of 2.
+// C16-mi450:          "amdgpu-cluster-dims"="2,1,1"
+// C16-gfx1250_strict: "amdgpu-cluster-dims"="2,1,1"
+// C16-GCN-NOT:        "amdgpu-cluster-dims"="{{(4|8|16)}},1,1"
+// C8-mi450:           "amdgpu-cluster-dims"="2,1,1"
+// C8-gfx1250_strict:  "amdgpu-cluster-dims"="2,1,1"
+// C4-mi450:           "amdgpu-cluster-dims"="2,1,1"
+// C4-gfx1250_strict:  "amdgpu-cluster-dims"="2,1,1"
+
+// CUDA GPUs and GPUs without clusters ignore the flag.
+// C16-PTX-NOT:         "nvvm.cluster_dim"="{{(4|8|16)}},1,1"
+// C16-h100_sxm:        "nvvm.cluster_dim"="2,1,1"
+// C16-b200:            "nvvm.cluster_dim"="2,1,1"
+// C16-PTX-NOT:         "nvvm.cluster_dim"="{{(4|8|16)}},1,1"
+// C16-a100_pcie_80-NOT: nvvm.cluster_dim
+// C16-a6000-NOT:       nvvm.cluster_dim
+// C16-mi200-NOT:       amdgpu-cluster-dims
+// C16-mi300-NOT:       amdgpu-cluster-dims
+// C16-mi350-NOT:       amdgpu-cluster-dims
+// C8-PTX-NOT:          "nvvm.cluster_dim"="{{(4|8|16)}},1,1"
+// C8-GCN-NOT:          "amdgpu-cluster-dims"="16,1,1"
+// C4-PTX-NOT:          "nvvm.cluster_dim"="{{(4|8|16)}},1,1"
+// C4-GCN-NOT:          "amdgpu-cluster-dims"="{{(8|16)}},1,1"
