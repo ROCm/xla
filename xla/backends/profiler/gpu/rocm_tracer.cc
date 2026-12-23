@@ -340,9 +340,9 @@ uint32_t RocmTracer::HipDeviceOf(rocprofiler_agent_id_t agent) const {
 }
 
 absl::Status RocmTracer::Enable(RocmTraceCollector* collector) {
-  // Before rocprofiler_start_context: the record callbacks read gpu_agents_,
-  // which never changes after this. If it fails, rows get no device number,
-  // which only GpuTracer needs, and it checks before it gets here.
+  // Disable() numbers the rows by gpu_agents_, which never changes after this.
+  // If it fails, rows get no device number, which only GpuTracer needs, and it
+  // checks before it gets here.
   SortAgentsByHipDevice().IgnoreError();
   absl::MutexLock lock(collector_mutex_);
   if (collector_ != nullptr) {
@@ -380,12 +380,9 @@ absl::Status RocmTracer::Enable(RocmTraceCollector* collector) {
   return absl::OkStatus();
 }
 
-void RocmTracer::HipApiEvent(const rocprofiler_record_header_t* hdr,
-                             RocmTracerEvent* trace_event) {
-  const auto& rec =
-      *static_cast<const rocprofiler_buffer_tracing_hip_api_record_t*>(
-          hdr->payload);
-
+void RocmTracer::HipApiEvent(
+    const rocprofiler_buffer_tracing_hip_api_record_t& rec,
+    RocmTracerEvent* trace_event) {
   trace_event->type = RocmTracerEventType::Kernel;
   trace_event->source = RocmTracerEventSource::ApiCallback;
   trace_event->domain = RocmTracerEventDomain::HIP_API;
@@ -438,12 +435,9 @@ void RocmTracer::HipApiEvent(const rocprofiler_record_header_t* hdr,
   }
 }
 
-void RocmTracer::MemcpyEvent(const rocprofiler_record_header_t* hdr,
-                             RocmTracerEvent* trace_event) {
-  const auto& rec =
-      *static_cast<const rocprofiler_buffer_tracing_memory_copy_record_t*>(
-          hdr->payload);
-
+void RocmTracer::MemcpyEvent(
+    const rocprofiler_buffer_tracing_memory_copy_record_t& rec,
+    RocmTracerEvent* trace_event) {
 #define OO(src, target)                              \
   case ROCPROFILER_MEMORY_COPY_##src:                \
     trace_event->type = RocmTracerEventType::target; \
@@ -517,12 +511,9 @@ void RocmTracer::MemcpyEvent(const rocprofiler_record_header_t* hdr,
           << trace_event->memcpy_info.destination;
 }
 
-void RocmTracer::KernelEvent(const rocprofiler_record_header_t* hdr,
-                             RocmTracerEvent* trace_event) {
-  const auto& rec =
-      *static_cast<const rocprofiler_buffer_tracing_kernel_dispatch_record_t*>(
-          hdr->payload);
-
+void RocmTracer::KernelEvent(
+    const rocprofiler_buffer_tracing_kernel_dispatch_record_t& rec,
+    RocmTracerEvent* trace_event) {
   const auto& kinfo = rec.dispatch_info;
   trace_event->type = RocmTracerEventType::Kernel;
   trace_event->source = RocmTracerEventSource::Activity;
@@ -675,7 +666,10 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
                                  rocprofiler_buffer_id_t buffer_id,
                                  rocprofiler_record_header_t** headers,
                                  size_t num_headers, uint64_t drop_count) {
-  if (collector() == nullptr) {
+  // Held for the whole batch: Disable() takes the queues under it, so a
+  // batch goes to the session that is running or is dropped.
+  absl::MutexLock lock(collector_mutex_);
+  if (collector_ == nullptr) {
     return;
   }
   if (num_headers == 0) {
@@ -690,34 +684,30 @@ void RocmTracer::TracingCallback(rocprofiler_context_id_t context,
     return;
   }
 
+  // Only copies: the SDK holds the buffer until this returns, and a HIP call
+  // that finds no free buffer half waits. Disable() builds the events.
   for (size_t i = 0; i < num_headers; i++) {
-    RocmTracerEvent event;
     auto header = headers[i];
 
     if (header->category != ROCPROFILER_BUFFER_CATEGORY_TRACING) continue;
 
     switch (header->kind) {
       case ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API:
-        HipApiEvent(header, &event);
+        hip_api_records_.Add(header->payload);
         break;
 
       case ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH:
-        KernelEvent(header, &event);
+        kernel_records_.Add(header->payload);
         break;
 
       case ROCPROFILER_BUFFER_TRACING_MEMORY_COPY:
-        MemcpyEvent(header, &event);
+        copy_records_.Add(header->payload);
         break;
 
       default:
         continue;
     }  // switch
-
-    absl::MutexLock lock(collector_mutex_);
-    if (collector()) {
-      collector()->AddEvent(std::move(event), false);
-    }
-  }  // for
+  }    // for
 }
 
 void RocmTracer::CodeObjectCallback(
@@ -741,7 +731,7 @@ void RocmTracer::CodeObjectCallback(
                              *data});
     } else if (record.phase == ROCPROFILER_CALLBACK_PHASE_UNLOAD) {
       // FIXME: clear these?  At minimum need kernel names at shutdown, async
-      // completion We don't erase it just in case a buffer callback still needs
+      // completion We don't erase it just in case Disable() still needs
       // this kernel_info_.erase(data->kernel_id);
     }
   }
@@ -1020,6 +1010,20 @@ void RocmTracer::Disable() {
     LOG(WARNING) << "rocprofiler_flush_buffer failed with error " << status;
   }
   absl::MutexLock lock(collector_mutex_);
+  // The flush ran the buffer callback, so the queues hold every record it
+  // delivered. Each record is freed once its event is built.
+  auto add_events = [this](auto records, auto make_event) {
+    for (; !records.empty(); records.pop_front()) {
+      RocmTracerEvent event;
+      (this->*make_event)(records.front(), &event);
+      collector_->AddEvent(std::move(event), /*is_auxiliary=*/false);
+    }
+  };
+  add_events(hip_api_records_.Take(), &RocmTracer::HipApiEvent);
+  // Kernels before copies: the collector gives a HIP call the device of the
+  // first row with its correlation id, and a host-to-host copy row has none.
+  add_events(kernel_records_.Take(), &RocmTracer::KernelEvent);
+  add_events(copy_records_.Take(), &RocmTracer::MemcpyEvent);
   collector_->Flush();
   collector_ = nullptr;
   api_tracing_enabled_ = false;

@@ -18,7 +18,9 @@ limitations under the License.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -33,10 +35,62 @@ namespace {
 
 using ::absl_testing::IsOkAndHolds;
 using ::absl_testing::StatusIs;
+using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 
 // rocm_tracer_utils has no ROCm dependency, so these tests run without a GPU.
+
+// Laid out like a rocprofiler buffer record: its size in bytes comes first.
+struct TestRecord {
+  uint64_t size;
+  uint64_t value;
+  uint64_t newer_field;
+};
+
+TEST(RecordQueueTest, TakeHandsOverTheRecordsInArrivalOrder) {
+  RecordQueue<TestRecord> queue;
+  for (const uint64_t value : std::vector<uint64_t>{3, 1, 2}) {
+    const TestRecord record{sizeof(TestRecord), value, 0};
+    queue.Add(&record);
+  }
+
+  std::vector<uint64_t> values;
+  for (const TestRecord& record : queue.Take()) {
+    values.push_back(record.value);
+  }
+  EXPECT_THAT(values, ElementsAre(3, 1, 2));
+  EXPECT_THAT(queue.Take(), IsEmpty());
+}
+
+// An SDK older than the headers writes records without the newer fields.
+TEST(RecordQueueTest, CopiesOnlyTheRecordsOwnBytes) {
+  const TestRecord older{offsetof(TestRecord, newer_field), 7, 0xdeadbeef};
+  RecordQueue<TestRecord> queue;
+  queue.Add(&older);
+
+  const std::deque<TestRecord> records = queue.Take();
+  ASSERT_EQ(records.size(), 1u);
+  EXPECT_EQ(records[0].value, 7);
+  EXPECT_EQ(records[0].newer_field, 0);
+}
+
+// An SDK newer than the headers writes longer records.
+TEST(CopyRecordTest, CopiesAtMostTheStruct) {
+  struct {
+    TestRecord record;
+    uint64_t newest_field;
+  } newer{{sizeof(newer), 7, 8}, 9};
+  struct {
+    TestRecord record{};
+    uint64_t next = 0;
+  } out;
+  CopyRecord(&newer, &out.record);
+
+  EXPECT_EQ(out.record.value, 7);
+  EXPECT_EQ(out.record.newer_field, 8);
+  EXPECT_EQ(out.next, 0);
+}
 
 TEST(AnnotationMapTest, HonoursConfiguredSize) {
   AnnotationMap map;
