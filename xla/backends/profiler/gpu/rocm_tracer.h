@@ -106,9 +106,13 @@ class RocmTracer {
   // protected constructor for injecting mock cupti interface for testing.
   RocmTracer() = default;
 
-  void HipApiEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
-  void KernelEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
-  void MemcpyEvent(const rocprofiler_record_header_t* hdr, RocmTracerEvent* ev);
+  void HipApiEvent(const rocprofiler_buffer_tracing_hip_api_record_t& rec,
+                   RocmTracerEvent* ev);
+  void KernelEvent(
+      const rocprofiler_buffer_tracing_kernel_dispatch_record_t& rec,
+      RocmTracerEvent* ev);
+  void MemcpyEvent(const rocprofiler_buffer_tracing_memory_copy_record_t& rec,
+                   RocmTracerEvent* ev);
 
  private:
   absl::Status InitProfiling(void* tool_data);
@@ -121,8 +125,8 @@ class RocmTracer {
   std::vector<rocprofiler_agent_v0_t> all_gpu_agents_;
   absl::once_flag hip_order_once_;
   absl::Status hip_order_status_;
-  // Written once, by SortAgentsByHipDevice(); record callbacks read it without
-  // a lock.
+  // Written once, by SortAgentsByHipDevice(); Disable() reads it without a
+  // lock.
   std::vector<rocprofiler_agent_v0_t> gpu_agents_;
   RocmTraceCollector* collector_{nullptr};
   absl::Mutex collector_mutex_;
@@ -168,6 +172,12 @@ class RocmTracer {
   // for buffered callback services
   rocprofiler_context_id_t context_{};
   rocprofiler_buffer_id_t buffer_{};
+  // The records the buffer callback copied, by kind, until Disable() builds
+  // their events.
+  RecordQueue<rocprofiler_buffer_tracing_hip_api_record_t> hip_api_records_;
+  RecordQueue<rocprofiler_buffer_tracing_kernel_dispatch_record_t>
+      kernel_records_;
+  RecordQueue<rocprofiler_buffer_tracing_memory_copy_record_t> copy_records_;
   // for HIP stream tracking (ROCPROFILER_CALLBACK_TRACING_HIP_STREAM)
   rocprofiler_context_id_t hip_stream_ctx_{};
 

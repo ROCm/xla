@@ -65,6 +65,7 @@ using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::Field;
 using ::testing::IsEmpty;
+using ::testing::Key;
 using ::testing::Not;
 using ::testing::Pair;
 using tsl::profiler::XSpace;
@@ -986,6 +987,16 @@ class ActivityCapturingCollector : public RocmTraceCollector {
     return ids;
   }
 
+  // The row types, in the order the rows arrived.
+  std::vector<RocmTracerEventType> Types() {
+    absl::MutexLock lock(mu_);
+    std::vector<RocmTracerEventType> types;
+    for (const RocmTracerEvent& event : events_) {
+      types.push_back(event.type);
+    }
+    return types;
+  }
+
  private:
   static RocmTraceCollectorOptions MakeCollectorOptions() {
     RocmTraceCollectorOptions o;
@@ -1000,14 +1011,25 @@ class ActivityCapturingCollector : public RocmTraceCollector {
   std::vector<RocmTracerEvent> events_ ABSL_GUARDED_BY(mu_);
 };
 
-// Flushes the SDK buffer until `collector` holds a row of `type`, for up to
-// 10 s. A record that reaches the buffer after Disable() is lost.
-void FlushUntilRow(RocmTracer& tracer, ActivityCapturingCollector& collector,
-                   RocmTracerEventType type) {
+// Flushes `buffer` until `records` holds one that started at or after
+// `since_ns`, for up to 10 s. Records of earlier sessions can still arrive,
+// and a record that reaches the buffer after Disable() is lost.
+template <typename Record>
+absl::Status FlushUntilRecord(rocprofiler_buffer_id_t buffer,
+                              RecordQueue<Record>& records, uint64_t since_ns) {
+  auto started = [since_ns](const Record& record) {
+    return record.start_timestamp >= since_ns;
+  };
   const absl::Time deadline = absl::Now() + absl::Seconds(10);
-  while (collector.DeviceIds(type).empty() && absl::Now() < deadline) {
-    rocprofiler_flush_buffer(tracer.buffer_);
+  while (!records.AnyOf(started)) {
+    if (absl::Now() > deadline) {
+      return absl::DeadlineExceededError("no record from this buffer");
+    }
+    if (rocprofiler_flush_buffer(buffer) != ROCPROFILER_STATUS_SUCCESS) {
+      return absl::InternalError("rocprofiler_flush_buffer failed");
+    }
   }
+  return absl::OkStatus();
 }
 
 // Rows carry the HIP device number. A mask like HIP_VISIBLE_DEVICES=2,0 also
@@ -1026,7 +1048,8 @@ TEST(RocmTracerTest, RowsAreNumberedByHipDevice) {
     ASSERT_EQ(hipSetDevice(k), hipSuccess);
     void* buffer = nullptr;
     ASSERT_EQ(hipMalloc(&buffer, kBytes), hipSuccess);
-    ActivityCapturingCollector collector(RocmTracer::GetTimestamp());
+    const uint64_t since_ns = RocmTracer::GetTimestamp();
+    ActivityCapturingCollector collector(since_ns);
     ASSERT_OK(tracer.Enable(&collector));
 
     // EXPECT, not ASSERT, until Disable(): returning early would leave the
@@ -1038,8 +1061,9 @@ TEST(RocmTracerTest, RowsAreNumberedByHipDevice) {
                              /*stream=*/nullptr),
               hipSuccess);
     EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
-    FlushUntilRow(tracer, collector, RocmTracerEventType::Kernel);
-    FlushUntilRow(tracer, collector, RocmTracerEventType::MemcpyD2H);
+    EXPECT_OK(
+        FlushUntilRecord(tracer.buffer_, tracer.kernel_records_, since_ns));
+    EXPECT_OK(FlushUntilRecord(tracer.buffer_, tracer.copy_records_, since_ns));
     tracer.Disable();
     ASSERT_EQ(hipFree(buffer), hipSuccess);
 
@@ -1166,6 +1190,98 @@ TEST(RocmTracerTest, TracesOnlyHipCallsThatQueueGpuWork) {
         absl::StrCat(event.name, " in range '", event.roctx_range, "'"));
   }
   EXPECT_THAT(calls, ElementsAre("hipMemsetAsync in range 'fill'"));
+}
+
+// The buffer callback only copies records, and Disable() builds the events.
+TEST(RocmTracerTest, EventsReachTheCollectorAtDisable) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  ASSERT_TRUE(tracer.IsAvailable());
+  void* buffer = nullptr;
+  ASSERT_EQ(hipMalloc(&buffer, sizeof(int)), hipSuccess);
+  HipApiEventCollector collector;
+  ASSERT_OK(tracer.Enable(&collector));
+  // The call's record is in the buffer when the call returns, and the flush
+  // runs the buffer callback on it.
+  EXPECT_EQ(hipMemsetAsync(buffer, 0, sizeof(int), /*stream=*/nullptr),
+            hipSuccess);
+  EXPECT_EQ(rocprofiler_flush_buffer(tracer.buffer_),
+            ROCPROFILER_STATUS_SUCCESS);
+  const size_t events_before_disable = collector.events().size();
+  EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+  tracer.Disable();
+  ASSERT_EQ(hipFree(buffer), hipSuccess);
+
+  EXPECT_EQ(events_before_disable, 0u);
+  EXPECT_THAT(
+      collector.events(),
+      Contains(Pair(_, Field(&RocmTracerEvent::name, "hipMemsetAsync"))));
+}
+
+// A batch the SDK delivers while no session runs is dropped, so the next
+// session does not get the ended one's records.
+TEST(RocmTracerTest, RecordsDeliveredBetweenSessionsAreDropped) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  ASSERT_TRUE(tracer.IsAvailable());
+  constexpr uint64_t kCallId = uint64_t{1} << 62;
+  rocprofiler_buffer_tracing_hip_api_record_t record{};
+  record.size = sizeof(record);
+  record.kind = ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API;
+  record.operation = ROCPROFILER_HIP_RUNTIME_API_ID_hipLaunchKernel;
+  record.correlation_id.internal = kCallId;
+  rocprofiler_record_header_t header{};
+  header.category = ROCPROFILER_BUFFER_CATEGORY_TRACING;
+  header.kind = ROCPROFILER_BUFFER_TRACING_HIP_RUNTIME_API;
+  header.payload = &record;
+  rocprofiler_record_header_t* headers[] = {&header};
+
+  HipApiEventCollector ended;
+  ASSERT_OK(tracer.Enable(&ended));
+  tracer.Disable();
+  tracer.TracingCallback(tracer.context_, tracer.buffer_, headers, 1,
+                         /*drop_count=*/0);
+  HipApiEventCollector next;
+  ASSERT_OK(tracer.Enable(&next));
+  tracer.Disable();
+
+  EXPECT_THAT(next.events(), Not(Contains(Key(kCallId))));
+}
+
+// The collector gives a HIP call the device of the first row with its
+// correlation id and drops the call if that row has none, as a host-to-host
+// copy row has none.
+TEST(RocmTracerTest, KernelRowsReachTheCollectorBeforeCopyRows) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  ASSERT_TRUE(tracer.IsAvailable());
+  constexpr uint64_t kCallId = uint64_t{1} << 62;
+  const uint64_t now_ns = RocmTracer::GetTimestamp();
+  rocprofiler_buffer_tracing_kernel_dispatch_record_t kernel{};
+  kernel.size = sizeof(kernel);
+  kernel.correlation_id.internal = kCallId;
+  kernel.start_timestamp = now_ns;
+  rocprofiler_buffer_tracing_memory_copy_record_t copy{};
+  copy.size = sizeof(copy);
+  copy.operation = ROCPROFILER_MEMORY_COPY_DEVICE_TO_HOST;
+  copy.correlation_id.internal = kCallId;
+  copy.start_timestamp = now_ns;
+  // The copy's record arrives first.
+  rocprofiler_record_header_t kernel_header{};
+  kernel_header.category = ROCPROFILER_BUFFER_CATEGORY_TRACING;
+  kernel_header.kind = ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH;
+  kernel_header.payload = &kernel;
+  rocprofiler_record_header_t copy_header{};
+  copy_header.category = ROCPROFILER_BUFFER_CATEGORY_TRACING;
+  copy_header.kind = ROCPROFILER_BUFFER_TRACING_MEMORY_COPY;
+  copy_header.payload = &copy;
+  rocprofiler_record_header_t* headers[] = {&copy_header, &kernel_header};
+
+  ActivityCapturingCollector collector(now_ns);
+  ASSERT_OK(tracer.Enable(&collector));
+  tracer.TracingCallback(tracer.context_, tracer.buffer_, headers, 2,
+                         /*drop_count=*/0);
+  tracer.Disable();
+
+  EXPECT_THAT(collector.Types(), ElementsAre(RocmTracerEventType::Kernel,
+                                             RocmTracerEventType::MemcpyD2H));
 }
 
 }  // namespace

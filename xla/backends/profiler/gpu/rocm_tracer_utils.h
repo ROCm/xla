@@ -16,12 +16,17 @@ limitations under the License.
 #ifndef XLA_BACKENDS_PROFILER_GPU_ROCM_TRACER_UTILS_H_
 #define XLA_BACKENDS_PROFILER_GPU_ROCM_TRACER_UTILS_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "absl/algorithm/container.h"
@@ -214,6 +219,45 @@ struct RocmTraceCollectorOptions {
   // Number of GPUs involved. 0 silently produces an empty profile
   // (RocmTraceCollectorImpl drops every event when num_gpus_==0).
   uint32_t num_gpus = 0;
+};
+
+// Copies a rocprofiler buffer record, which starts with its own size in bytes,
+// into `out`: at most that size, so a record from an SDK older than these
+// headers is not read past its end, and at most sizeof(Record), so a longer
+// one from a newer SDK does not overrun `out`.
+template <typename Record>
+void CopyRecord(const void* record, Record* out) {
+  static_assert(std::is_trivially_copyable_v<Record>);
+  static_assert(offsetof(Record, size) == 0);
+  const uint64_t size = static_cast<const Record*>(record)->size;
+  std::memcpy(out, record, std::min<uint64_t>(size, sizeof(Record)));
+}
+
+// Copies of one kind of rocprofiler buffer record, oldest first.
+template <typename Record>
+class RecordQueue {
+ public:
+  // The fields a record from an older SDK lacks stay 0.
+  void Add(const void* record) {
+    absl::MutexLock lock(mu_);
+    CopyRecord(record, &records_.emplace_back());
+  }
+
+  // Hands over every record and leaves the queue empty.
+  std::deque<Record> Take() {
+    absl::MutexLock lock(mu_);
+    return std::exchange(records_, {});
+  }
+
+  template <typename Pred>
+  bool AnyOf(Pred pred) const {
+    absl::MutexLock lock(mu_);
+    return absl::c_any_of(records_, pred);
+  }
+
+ private:
+  mutable absl::Mutex mu_;
+  std::deque<Record> records_ ABSL_GUARDED_BY(mu_);
 };
 
 class AnnotationMap {
