@@ -161,6 +161,7 @@ cc_library(
         "//xla/backends/gpu/hlo/transforms:splitk_rewriter",
         "//xla/backends/gpu/hlo/transforms:stream_attribute_annotator",
         "//xla/backends/gpu/hlo/transforms:stream_attribute_async_wrapper",
+        "//xla/backends/gpu/hlo/transforms:topk_rewriter_triton",
         "//xla/backends/gpu/hlo/transforms:topk_specializer",
         "//xla/backends/gpu/hlo/transforms:topk_splitter",
         "//xla/backends/gpu/hlo/transforms:tree_reduction_rewriter",

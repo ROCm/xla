@@ -191,6 +191,27 @@ Decision VerifyTritonConstraints(const TiledHloComputation& tiled_computation,
     }
   }
 
+  // 4. TopK input tile limit (see kMaxTopKInputTileNumElements).
+  for (const TiledHloInstruction* inst : all_instructions) {
+    if (inst->hlo()->opcode() != HloOpcode::kTopK) {
+      continue;
+    }
+    auto input_tile_sizes_or = inst->operand(0)->tile().GetStaticTileSizes();
+    if (!input_tile_sizes_or.ok()) {
+      return Decision(input_tile_sizes_or.status());
+    }
+    int64_t num_elements = 1;
+    for (int64_t size : *input_tile_sizes_or) {
+      num_elements *= llvm::PowerOf2Ceil(size);
+    }
+    if (num_elements > kMaxTopKInputTileNumElements) {
+      return Decision::Forbid(absl::StrCat(
+          "TopK instruction ", inst->hlo()->name(), " has an input tile of ",
+          num_elements, " elements, which exceeds the maximum of ",
+          kMaxTopKInputTileNumElements, "."));
+    }
+  }
+
   VLOG(2) << "VerifyTritonConstraints: checking roots. Count: "
           << tiled_computation.roots().size();
   for (const TiledHloInstruction* root : tiled_computation.roots()) {

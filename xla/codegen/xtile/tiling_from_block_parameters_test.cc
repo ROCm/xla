@@ -21,18 +21,25 @@ limitations under the License.
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_join.h"
+#include "absl/strings/substitute.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/IR/MLIRContext.h"
 #include "xla/backends/gpu/core/backend_configs.pb.h"
 #include "xla/codegen/xtile/block_level_parameters.h"
 #include "xla/codegen/xtile/xtile_config.pb.h"
 #include "xla/hlo/analysis/symbolic_expr.h"
+#include "xla/hlo/analysis/tiling/scheduling.h"
+#include "xla/hlo/analysis/tiling/tiled_hlo.h"
 #include "xla/hlo/analysis/tiling/tiling_space.h"
+#include "xla/hlo/analysis/tiling/tiling_util.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_opcode.h"
@@ -381,6 +388,128 @@ ENTRY entry {
               "TilingSpace does not support fusions with multiple roots.")));
 }
 
+TEST_F(GetTileTilingSpaceConcreteSizesTest, SucceedsOnTopKOutputsByDefault) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+f {
+  p0 = f32[64,1024] parameter(0)
+  topk = (f32[64,8], s32[64,8]) topk(p0), k=8, largest=true
+  values = f32[64,8] get-tuple-element(topk), index=0
+  indices = s32[64,8] get-tuple-element(topk), index=1
+  ROOT t = (f32[64,8], s32[64,8]) tuple(values, indices)
+}
+
+ENTRY entry {
+  param_0 = f32[64,1024] parameter(0)
+  ROOT fusion = (f32[64,8], s32[64,8]) fusion(param_0),
+    kind=kCustom, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{output_tiles:[
+      {sizes:[2, 8]},
+      {sizes:[2, 8]}
+    ]}}}
+}
+)hlo"));
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
+                       ComputeConcreteTileSizesOfFusion(root));
+  EXPECT_THAT(tile_sizes, ElementsAre(2, 8));
+}
+
+// A values/indices fusion of a TopK with k = 10 on rows of 77 elements, with
+// `num_output_tiles` output tiles of sizes [2, `k_tile_size`].
+std::string TopKFusionWithOutputTiles(int num_output_tiles, int64_t k_tile_size,
+                                      bool indices_first = false) {
+  std::vector<std::string> output_tiles(
+      num_output_tiles, absl::Substitute("{sizes:[2, $0]}", k_tile_size));
+  return absl::Substitute(
+      R"hlo(
+f {
+  p0 = f32[4,77] parameter(0)
+  topk = (f32[4,10], s32[4,10]) topk(p0), k=10, largest=true
+  values = f32[4,10] get-tuple-element(topk), index=0
+  indices = s32[4,10] get-tuple-element(topk), index=1
+  ROOT t = ($1) tuple($2)
+}
+
+ENTRY entry {
+  param_0 = f32[4,77] parameter(0)
+  ROOT fusion = ($1) fusion(param_0),
+    kind=kCustom, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{
+      output_tiles:[$0]}}}
+}
+)hlo",
+      absl::StrJoin(output_tiles, ", "),
+      indices_first ? "s32[4,10], f32[4,10]" : "f32[4,10], s32[4,10]",
+      indices_first ? "indices, values" : "values, indices");
+}
+
+// Follow the launch path from the raw configuration through padding and
+// tile propagation. One program processes two of the four rows.
+absl::StatusOr<int64_t> NumProgramsForTopK(
+    const HloInstruction* fusion, const llvm::SmallVector<int64_t>& sizes,
+    mlir::MLIRContext* context) {
+  auto adaptor = HloFusionAdaptor::ForInstruction(fusion);
+  ABSL_ASSIGN_OR_RETURN(auto space, TilingSpace::Create(*adaptor, context));
+  ABSL_RETURN_IF_ERROR(space->AssignTileSizes(GetPaddedTileSizes(sizes)));
+  ABSL_ASSIGN_OR_RETURN(auto tiled,
+                        TiledHloComputation::Tile(*adaptor, std::move(space)));
+  tiled.Simplify();
+  ABSL_ASSIGN_OR_RETURN(auto schedule, GetSchedule(tiled));
+  return schedule.num_pids;
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesTest, TopKRequiresFullWidthAfterPadding) {
+  for (bool indices_first : {false, true}) {
+    SCOPED_TRACE(indices_first);
+    for (int64_t width : {8, 9, 10, 16}) {
+      SCOPED_TRACE(width);
+      ASSERT_OK_AND_ASSIGN(
+          auto module, ParseAndReturnVerifiedModule(TopKFusionWithOutputTiles(
+                           /*num_output_tiles=*/2, width, indices_first)));
+      const HloInstruction* root =
+          module->entry_computation()->root_instruction();
+      ASSERT_OK_AND_ASSIGN(auto legacy, ComputeConcreteTileSizesOfFusion(root));
+      EXPECT_THAT(legacy, ElementsAre(2, width));
+      for (const char* anchor : {"root@0", "root@1"}) {
+        SCOPED_TRACE(anchor);
+        TilingConfig config;
+        auto* sizing = config.add_anchors();
+        sizing->set_instruction(anchor);
+        sizing->add_parallel(2);
+        sizing->add_parallel(width);
+        ASSERT_OK_AND_ASSIGN(auto anchored,
+                             ComputeConcreteTileSizesFromConfig(root, config));
+        EXPECT_EQ(legacy, anchored);
+      }
+      // Both readers return the same raw shape. Width 8 splits the ranks,
+      // while width 9 rounds to 16 and covers k = 10.
+      auto programs = NumProgramsForTopK(root, legacy, &mlir_context_);
+      if (width == 8) {
+        EXPECT_THAT(programs, StatusIs(absl::StatusCode::kFailedPrecondition,
+                                       HasSubstr("TopK requires zero offset")));
+      } else {
+        EXPECT_THAT(programs, IsOkAndHolds(2));
+      }
+    }
+  }
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesTest,
+       TopKOutputsNeedOneOutputTilePerRoot) {
+  for (int num_output_tiles : {1, 3}) {
+    SCOPED_TRACE(num_output_tiles);
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                         ParseAndReturnVerifiedModule(TopKFusionWithOutputTiles(
+                             num_output_tiles, /*k_tile_size=*/16)));
+    const HloInstruction* root =
+        module->entry_computation()->root_instruction();
+    EXPECT_THAT(ComputeConcreteTileSizesOfFusion(root),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("Expected one output tile per root")));
+  }
+}
+
 class GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest
     : public GetTileTilingSpaceConcreteSizesTest {
  protected:
@@ -392,6 +521,56 @@ class GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest
     return debug_options;
   }
 };
+
+TEST_F(GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest,
+       MixedTopKRootsDoNotDependOnOutputOrder) {
+  for (const char* outputs : {"values, neg", "neg, values"}) {
+    SCOPED_TRACE(outputs);
+    for (int64_t width : {2, 3, 4}) {
+      SCOPED_TRACE(width);
+      ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(
+                                            absl::Substitute(R"hlo(
+f {
+  data = f32[4,1000] parameter(0)
+  other = f32[4,4] parameter(1)
+  topk = (f32[4,4], s32[4,4]) topk(data), k=4, largest=true
+  values = f32[4,4] get-tuple-element(topk), index=0
+  neg = f32[4,4] negate(other)
+  ROOT outputs = (f32[4,4], f32[4,4]) tuple($0)
+}
+ENTRY main {
+  p0 = f32[4,1000] parameter(0)
+  p1 = f32[4,4] parameter(1)
+  ROOT fusion = (f32[4,4], f32[4,4]) fusion(p0,p1), kind=kCustom, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{
+      output_tiles:[{sizes:[2,$1]}]}}}
+}
+)hlo",
+                                                             outputs, width)));
+      const HloInstruction* root =
+          module->entry_computation()->root_instruction();
+      TilingConfig config = ParseTextProtoOrDie(R"pb(
+        anchors {
+          instruction: "root@0"
+          parallel: [ 2, 4 ]
+        }
+      )pb");
+      config.mutable_anchors(0)->set_parallel(1, width);
+      ASSERT_OK_AND_ASSIGN(auto legacy, ComputeConcreteTileSizesOfFusion(root));
+      ASSERT_OK_AND_ASSIGN(auto anchored,
+                           ComputeConcreteTileSizesFromConfig(root, config));
+      EXPECT_THAT(legacy, ElementsAre(2, width));
+      EXPECT_EQ(legacy, anchored);
+      auto programs = NumProgramsForTopK(root, legacy, &mlir_context_);
+      if (width == 2) {
+        EXPECT_THAT(programs, StatusIs(absl::StatusCode::kFailedPrecondition,
+                                       HasSubstr("TopK requires zero offset")));
+      } else {
+        EXPECT_THAT(programs, IsOkAndHolds(2));
+      }
+    }
+  }
+}
 
 TEST_F(GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest,
        SucceedsOnSameShapeMultiOutputFusions) {
@@ -412,6 +591,37 @@ ENTRY entry {
     kind=kLoop, calls=f,
     backend_config={fusion_backend_config:{block_level_fusion_config:{output_tiles:[
       {sizes:[8, 16]},
+      {sizes:[8, 16]}
+    ]}}}
+}
+)hlo"));
+  module->mutable_config()
+      .mutable_debug_options()
+      .set_xla_gpu_experimental_enable_same_shape_multi_output_fusion(true);
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  ASSERT_OK_AND_ASSIGN(llvm::SmallVector<int64_t> tile_sizes,
+                       ComputeConcreteTileSizesOfFusion(root));
+  EXPECT_THAT(tile_sizes, ElementsAre(8, 16));
+}
+
+TEST_F(GetTileTilingSpaceConcreteSizesWithSameShapeMultiOutputTest,
+       SucceedsOnSameShapeMultiOutputFusionsWithOneSharedOutputTile) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<VerifiedHloModule> module,
+                       ParseAndReturnVerifiedModule(R"hlo(
+f {
+  p0 = f32[64,128] parameter(0)
+  p1 = f32[64,128] parameter(1)
+  add = f32[64,128] add(p0, p1)
+  mul = f32[64,128] multiply(p0, p1)
+  ROOT t = (f32[64,128], f32[64,128]) tuple(add, mul)
+}
+
+ENTRY entry {
+  param_0 = f32[64,128] parameter(0)
+  param_1 = f32[64,128] parameter(1)
+  ROOT fusion = (f32[64,128], f32[64,128]) fusion(param_0, param_1),
+    kind=kLoop, calls=f,
+    backend_config={fusion_backend_config:{block_level_fusion_config:{output_tiles:[
       {sizes:[8, 16]}
     ]}}}
 }
