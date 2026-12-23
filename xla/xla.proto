@@ -1997,7 +1997,12 @@ message DebugOptions {
   // independent small-grid GPU kernels.
   optional bool xla_gpu_experimental_enable_horizontal_fusion = 565;
 
-  // Next id: 566
+  // If true, the GPU compiler bounds loop fusions whose results are read only
+  // in a prefix of rows (a grouped GEMM operand, a value under a liveness mask)
+  // to that prefix, so the kernels skip the padded rows.
+  optional bool xla_gpu_enable_valid_prefix_extent = 566;
+
+  // Next id: 567
 
   // Extra options to pass to the compilation backend (e.g. LLVM); specific
   // interpretation of these values is left to the backend.

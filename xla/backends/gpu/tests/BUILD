@@ -877,6 +877,37 @@ xla_test(
 )
 
 xla_test(
+    name = "valid_prefix_extent_test",
+    srcs = ["valid_prefix_extent_test.cc"],
+    backends = ["gpu"],
+    deps = [
+        ":hlo_pjrt_gpu_test_base",
+        "//xla:literal",
+        "//xla:literal_util",
+        "//xla:shape_util",
+        "//xla:xla_data_proto_cc",
+        "//xla/backends/gpu:ffi",
+        "//xla/ffi",
+        "//xla/hlo/ir:hlo",
+        "//xla/hlo/testlib:test",
+        "//xla/hlo/testlib:verified_hlo_module",
+        "//xla/service:hlo_module_config",
+        "//xla/service/gpu:valid_prefix_extent",
+        "//xla/stream_executor:device_address",
+        "//xla/stream_executor:stream",
+        "//xla/tests:literal_test_util",
+        "//xla/tests:test_utils",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+xla_test(
     name = "mock_custom_call_test",
     srcs = ["mock_custom_call_test.cc"],
     backends = ["gpu"],

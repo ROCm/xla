@@ -2070,11 +2070,19 @@ absl::Status GpuCompiler::OptimizeHloModule(
     ABSL_RETURN_IF_ERROR(pipeline.Run(hlo_module).status());
   }
 
-  {
-    // Resolve the transient association after every remaining operation has
-    // been wrapped in a fusion.
-    HloPassPipeline pipeline("valid-prefix extent", compilation_stats);
-    pipeline.AddPass<ValidPrefixExtentRewriter>();
+  if (hlo_module->config()
+          .debug_options()
+          .xla_gpu_enable_valid_prefix_extent()) {
+    // Every instruction is in a fusion now, so this is where a loop fusion can
+    // be bounded to the rows its readers read. The passes that follow add no
+    // reader other than copies, whose own readers are the ones checked here.
+    // The rewriter may add the sum of a grouped GEMM's group sizes, which then
+    // needs wrapping.
+    HloPassPipeline pipeline("valid-prefix-extent", compilation_stats);
+    pipeline.AddPass<ValidPrefixExtentRewriter>(
+        gpu_topology.gpu_target_config().device_description);
+    pipeline.AddPass<FusionWrapper>(
+        gpu_topology.gpu_target_config().device_description);
     ABSL_RETURN_IF_ERROR(
         pipeline.Run(hlo_module, {HloInstruction::kMainExecutionThread})
             .status());

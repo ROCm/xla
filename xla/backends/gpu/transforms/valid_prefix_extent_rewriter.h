@@ -21,14 +21,56 @@ limitations under the License.
 #include "absl/strings/string_view.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/pass/hlo_pass_interface.h"
+#include "xla/stream_executor/device_description.h"
 
 namespace xla {
 namespace gpu {
 
-// Retains valid-prefix markers only in GPU loop fusions whose consumers cannot
-// observe the unspecified tail.
+// Bounds loop fusions to the rows that are read.
+//
+// Some values are padded: they have a static number of rows N (the size of
+// dimension 0) of which only the first n, a run-time count, carry data. This
+// pass finds loop fusions whose result is read by nobody at or past row n and
+// roots them at the marker `xla.valid_prefix(result, n)` (see
+// valid_prefix_extent.h), which makes the loop emitter skip those rows.
+//
+// The pass runs after every instruction has been wrapped in a fusion and
+// decides each fusion from its readers. A reader reads a value only in rows
+// below a count when it is
+//
+//  * a hipBLASLt grouped GEMM whose ragged dimension is dimension 0 and that
+//    takes the value as a row operand; the count is the sum of its group
+//    sizes;
+//  * a custom call that declares so with the frontend attribute
+//    `valid_prefix_reads`, bare or wrapped in a dynamic-slice fusion; the
+//    count is the operand that the attribute names;
+//  * a fusion in which every path from the value to the fusion result
+//    preserves rows and either ends at the on-true operand of
+//    `select(iota(dimension 0) < broadcast(n), value, fill)`, with the count
+//    n, or reaches the result of a fusion that this pass has itself bounded,
+//    with that fusion's count.
+//
+// A fusion is bounded only if all of its readers read it below the same
+// count: one s32 scalar instruction, or sums of one group-size vector. Any
+// other reader, or readers that disagree, leave the fusion computing all N
+// rows. The pass adds the count as a fusion operand, and creates the sum of
+// the group sizes when the computation does not have it yet (run
+// FusionWrapper afterwards to wrap it).
+//
+// A custom call may also declare, with the frontend attribute
+// `valid_prefix_fill`, that it fills the rows of a result at or past a count
+// and can be told not to. The pass sets the named boolean attribute of the
+// call when every reader of that result reads it below the same count.
+//
+// Only this pass places markers. One that is already in the module is not
+// trusted: it is replaced by its data operand before anything else, so the
+// pass gives the same result when it runs again on its own output.
 class ValidPrefixExtentRewriter : public HloModulePass {
  public:
+  explicit ValidPrefixExtentRewriter(
+      const se::DeviceDescription& device_description)
+      : device_description_(device_description) {}
+
   absl::string_view name() const override {
     return "valid-prefix-extent-rewriter";
   }
@@ -37,6 +79,9 @@ class ValidPrefixExtentRewriter : public HloModulePass {
   absl::StatusOr<bool> RunImpl(
       HloModule* module,
       const absl::flat_hash_set<absl::string_view>& execution_threads) override;
+
+ private:
+  const se::DeviceDescription& device_description_;
 };
 
 }  // namespace gpu
