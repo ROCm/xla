@@ -13,17 +13,36 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-
-#include <memory>
-#include <utility>
-
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/str_replace.h"
+#include "absl/strings/string_view.h"
 #include "xla/backends/gpu/transforms/gemm_rewriter_test_lib.h"
 #include "xla/error_spec.h"
+#include "xla/hlo/ir/hlo_computation.h"
+#include "xla/hlo/ir/hlo_instruction.h"
+#include "xla/hlo/ir/hlo_module.h"
+#include "xla/hlo/testlib/test.h"
+#include "xla/hlo/testlib/verified_hlo_module.h"
+#include "xla/literal.h"
+#include "xla/literal_util.h"
+#include "xla/service/gpu/valid_prefix_extent.h"
 #include "xla/service/hlo_module_config.h"
+#include "xla/shape.h"
+#include "xla/shape_util.h"
 #include "xla/tests/hlo_pjrt_interpreter_reference_mixin.h"
+#include "xla/tests/literal_test_util.h"
+#include "xla/tests/test_utils.h"
 #include "xla/xla.pb.h"
+#include "xla/xla_data.pb.h"
 
 namespace xla {
 namespace gpu {
@@ -86,6 +105,210 @@ ENTRY AddRaggedDotsFunc {
                     ; CHECK-SAME: "lhs_ragged_dimensions":["0"],
                     ; CHECK-SAME: "rhs_group_dimensions":["0"]}}})");
   EXPECT_TRUE(RunAndCompare(hlo_text, ErrorSpec{1e-4, 1e-5}));
+}
+
+// A masked expert block in the shape a model gives it: the received rows are
+// masked with `row < n`, go through two grouped GEMMs with an activation in
+// between, and the result is masked again. `n` is the sum of the group sizes.
+// The activation is one that the GEMM rewriter does not fold into the GEMM.
+// $FILL is the value that the input mask writes into the rows at or past n.
+constexpr absl::string_view kMaskedExpertBlock = R"(
+HloModule MaskedExpertBlock
+
+add_s32 {
+  lhs = s32[] parameter(0)
+  rhs = s32[] parameter(1)
+  ROOT sum = s32[] add(lhs, rhs)
+}
+
+ENTRY main {
+  received = f16[64,16]{1,0} parameter(0)
+  w_up = f16[4,16,32]{2,1,0} parameter(1)
+  w_down = f16[4,32,16]{2,1,0} parameter(2)
+  sizes = s32[4]{0} parameter(3)
+  zero_s32 = s32[] constant(0)
+  n = s32[] reduce(sizes, zero_s32), dimensions={0}, to_apply=add_s32
+  rows = s32[64,16] iota(), iota_dimension=0
+  broadcast_n = s32[64,16] broadcast(n), dimensions={}
+  is_live = pred[64,16] compare(rows, broadcast_n), direction=LT
+  zero = f16[] constant(0)
+  zeros = f16[64,16] broadcast(zero), dimensions={}
+  fill = f16[] constant($FILL)
+  fills = f16[64,16] broadcast(fill), dimensions={}
+  x = f16[64,16]{1,0} select(is_live, received, fills)
+  up = f16[64,32]{1,0} ragged-dot(x, w_up, sizes),
+      lhs_contracting_dims={1}, rhs_contracting_dims={1},
+      lhs_ragged_dims={0}, rhs_group_dims={0}
+  act = f16[64,32]{1,0} tanh(up)
+  down = f16[64,16]{1,0} ragged-dot(act, w_down, sizes),
+      lhs_contracting_dims={1}, rhs_contracting_dims={1},
+      lhs_ragged_dims={0}, rhs_group_dims={0}
+  ROOT out = f16[64,16]{1,0} select(is_live, down, zeros)
+}
+)";
+
+// The backward pass of one grouped GEMM with its activation: the gradient of
+// the weights contracts the ragged dimension of both of its operands, and the
+// gradient of the input is a grouped GEMM with the transposed weights.
+constexpr absl::string_view kMaskedExpertBlockGradient = R"(
+HloModule MaskedExpertBlockGradient
+
+add_s32 {
+  lhs = s32[] parameter(0)
+  rhs = s32[] parameter(1)
+  ROOT sum = s32[] add(lhs, rhs)
+}
+
+ENTRY main {
+  received = f16[64,16]{1,0} parameter(0)
+  upstream = f16[64,32]{1,0} parameter(1)
+  w_up = f16[4,16,32]{2,1,0} parameter(2)
+  sizes = s32[4]{0} parameter(3)
+  zero_s32 = s32[] constant(0)
+  n = s32[] reduce(sizes, zero_s32), dimensions={0}, to_apply=add_s32
+  zero = f16[] constant(0)
+  one = f16[] constant(1)
+  rows = s32[64,16] iota(), iota_dimension=0
+  broadcast_n = s32[64,16] broadcast(n), dimensions={}
+  is_live = pred[64,16] compare(rows, broadcast_n), direction=LT
+  zeros = f16[64,16] broadcast(zero), dimensions={}
+  wide_rows = s32[64,32] iota(), iota_dimension=0
+  wide_broadcast_n = s32[64,32] broadcast(n), dimensions={}
+  wide_is_live = pred[64,32] compare(wide_rows, wide_broadcast_n), direction=LT
+  wide_ones = f16[64,32] broadcast(one), dimensions={}
+  fill = f16[] constant($FILL)
+  fills = f16[64,16] broadcast(fill), dimensions={}
+  wide_fills = f16[64,32] broadcast(fill), dimensions={}
+  x = f16[64,16]{1,0} select(is_live, received, fills)
+  up = f16[64,32]{1,0} ragged-dot(x, w_up, sizes),
+      lhs_contracting_dims={1}, rhs_contracting_dims={1},
+      lhs_ragged_dims={0}, rhs_group_dims={0}
+  gate = f16[64,32]{1,0} logistic(up)
+  one_minus_gate = f16[64,32]{1,0} subtract(wide_ones, gate)
+  up_times = f16[64,32]{1,0} multiply(up, one_minus_gate)
+  one_plus = f16[64,32]{1,0} add(wide_ones, up_times)
+  act_derivative = f16[64,32]{1,0} multiply(gate, one_plus)
+  g = f16[64,32]{1,0} select(wide_is_live, upstream, wide_fills)
+  g_up = f16[64,32]{1,0} multiply(g, act_derivative)
+  d_w_up = f16[4,16,32]{2,1,0} ragged-dot(x, g_up, sizes),
+      lhs_contracting_dims={0}, rhs_contracting_dims={0},
+      lhs_ragged_dims={0}
+  d_x = f16[64,16]{1,0} ragged-dot(g_up, w_up, sizes),
+      lhs_contracting_dims={1}, rhs_contracting_dims={2},
+      lhs_ragged_dims={0}, rhs_group_dims={0}
+  d_received = f16[64,16]{1,0} select(is_live, d_x, zeros)
+  ROOT result = (f16[4,16,32]{2,1,0}, f16[64,16]{1,0}) tuple(d_w_up, d_received)
+}
+)";
+
+class GroupedGemmValidPrefixTest : public GroupedGemmRewriteTest {
+ public:
+  DebugOptions GetDebugOptionsForTest() const override {
+    DebugOptions debug_options =
+        GroupedGemmRewriteTest::GetDebugOptionsForTest();
+    // Two grouped GEMMs in one command buffer fail at stream capture on
+    // hipBLASLt, with or without valid-prefix extents.
+    debug_options.clear_xla_gpu_enable_command_buffer();
+    return debug_options;
+  }
+
+ protected:
+  HloModuleConfig ConfigWithValidPrefixExtent(bool enabled) {
+    HloModuleConfig config = GetModuleConfigForTest();
+    config.mutable_debug_options().set_xla_gpu_enable_valid_prefix_extent(
+        enabled);
+    return config;
+  }
+
+  // `hlo` with `fill` as the value of the masked-out input rows.
+  static std::string WithFill(absl::string_view hlo, absl::string_view fill) {
+    return absl::StrReplaceAll(hlo, {{"$FILL", fill}});
+  }
+
+  // Returns the number of fusions that the compiler bounded in `hlo`.
+  int CountBoundedFusions(absl::string_view hlo, bool enabled) {
+    absl::StatusOr<std::unique_ptr<HloModule>> module = GetOptimizedModule(
+        WithFill(hlo, "0"), ConfigWithValidPrefixExtent(enabled));
+    EXPECT_TRUE(module.ok()) << module.status();
+    if (!module.ok()) {
+      return -1;
+    }
+    int bounded = 0;
+    for (const HloComputation* computation :
+         (*module)->MakeNonfusionComputations()) {
+      for (const HloInstruction* instruction : computation->instructions()) {
+        bounded += GetValidPrefixExtent(*instruction).has_value();
+      }
+    }
+    return bounded;
+  }
+
+  // Runs `hlo` with `sizes` as its last argument and fake values for the
+  // others. Expects the same bits with and without valid-prefix extents, and
+  // also when the masked-out input rows hold NaN instead of zero: no result
+  // may depend on the rows at or past the sum of the group sizes.
+  void ExpectResultIndependentOfPadding(absl::string_view hlo,
+                                        const std::vector<Shape>& shapes,
+                                        const std::vector<int32_t>& sizes) {
+    std::vector<Literal> literals;
+    for (const Shape& shape : shapes) {
+      ASSERT_OK_AND_ASSIGN(Literal literal, MakeFakeLiteral(shape));
+      literals.push_back(std::move(literal));
+    }
+    literals.push_back(LiteralUtil::CreateR1<int32_t>(sizes));
+    std::vector<const Literal*> arguments;
+    for (const Literal& literal : literals) {
+      arguments.push_back(&literal);
+    }
+
+    auto run = [&](bool enabled,
+                   absl::string_view fill) -> absl::StatusOr<Literal> {
+      ABSL_ASSIGN_OR_RETURN(
+          std::unique_ptr<VerifiedHloModule> module,
+          ParseAndReturnVerifiedModule(WithFill(hlo, fill),
+                                       ConfigWithValidPrefixExtent(enabled)));
+      return Execute(std::move(module), arguments);
+    };
+    ASSERT_OK_AND_ASSIGN(Literal reference, run(false, "0"));
+    ASSERT_OK_AND_ASSIGN(Literal bounded, run(true, "0"));
+    EXPECT_TRUE(LiteralTestUtil::Equal(reference, bounded));
+    ASSERT_OK_AND_ASSIGN(Literal unbounded_nan, run(false, "nan"));
+    EXPECT_TRUE(LiteralTestUtil::Equal(reference, unbounded_nan));
+    ASSERT_OK_AND_ASSIGN(Literal bounded_nan, run(true, "nan"));
+    EXPECT_TRUE(LiteralTestUtil::Equal(reference, bounded_nan));
+  }
+};
+
+TEST_F(GroupedGemmValidPrefixTest, ForwardPassIsBoundedAndBitIdentical) {
+  // The masked input and the activation between the two GEMMs.
+  EXPECT_GE(CountBoundedFusions(kMaskedExpertBlock, /*enabled=*/true), 2);
+  EXPECT_EQ(CountBoundedFusions(kMaskedExpertBlock, /*enabled=*/false), 0);
+
+  const std::vector<Shape> shapes = {ShapeUtil::MakeShape(F16, {64, 16}),
+                                     ShapeUtil::MakeShape(F16, {4, 16, 32}),
+                                     ShapeUtil::MakeShape(F16, {4, 32, 16})};
+  // 20 of 64 rows, 4 rows, and all rows live.
+  ExpectResultIndependentOfPadding(kMaskedExpertBlock, shapes, {3, 1, 10, 6});
+  ExpectResultIndependentOfPadding(kMaskedExpertBlock, shapes, {1, 1, 1, 1});
+  ExpectResultIndependentOfPadding(kMaskedExpertBlock, shapes,
+                                   {16, 16, 16, 16});
+}
+
+TEST_F(GroupedGemmValidPrefixTest, BackwardPassIsBoundedAndBitIdentical) {
+  // The masked input, read by two GEMMs, and the gradient of the activation,
+  // read as the second operand of one GEMM and the first of another.
+  EXPECT_GE(CountBoundedFusions(kMaskedExpertBlockGradient, /*enabled=*/true),
+            2);
+  EXPECT_EQ(CountBoundedFusions(kMaskedExpertBlockGradient, /*enabled=*/false),
+            0);
+
+  const std::vector<Shape> shapes = {ShapeUtil::MakeShape(F16, {64, 16}),
+                                     ShapeUtil::MakeShape(F16, {64, 32}),
+                                     ShapeUtil::MakeShape(F16, {4, 16, 32})};
+  ExpectResultIndependentOfPadding(kMaskedExpertBlockGradient, shapes,
+                                   {3, 1, 10, 6});
+  ExpectResultIndependentOfPadding(kMaskedExpertBlockGradient, shapes,
+                                   {16, 16, 16, 16});
 }
 
 TEST_F(GroupedGemmRewriteTest, CustomCallTargetGroupedGemmLargeGroupCount600) {

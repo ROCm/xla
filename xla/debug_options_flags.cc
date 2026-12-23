@@ -546,6 +546,7 @@ DebugOptions DefaultDebugOptionsIgnoringFlags() {
   opts.set_xla_gpu_experimental_scheduler_memory_fencing_slack_windows(1);
   opts.set_xla_pjrt_allow_auto_layout_in_hlo(false);
   opts.set_xla_gpu_enable_scatter_determinism_expander(false);
+  opts.set_xla_gpu_enable_valid_prefix_extent(true);
   opts.set_xla_gpu_unsupported_enable_all_reduce_decomposer(false);
   opts.set_xla_gpu_all_reduce_splitter_ignore_profitability_check(false);
   opts.set_xla_gpu_unsupported_enable_ragged_all_to_all_decomposer(false);
@@ -3525,6 +3526,13 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
       "be deterministic. This is the case when "
       "'xla_gpu_exclude_nondeterministic_ops' or 'xla_gpu_deterministic_ops' "
       "is enabled."));
+  flag_list->push_back(tsl::Flag(
+      "xla_gpu_enable_valid_prefix_extent",
+      bool_setter_for(&DebugOptions::set_xla_gpu_enable_valid_prefix_extent),
+      debug_options->xla_gpu_enable_valid_prefix_extent(),
+      "Bounds GPU loop fusions whose results are read only in a prefix of "
+      "rows, such as the operands of a grouped GEMM and values under a "
+      "liveness mask, to that prefix."));
   flag_list->push_back(tsl::Flag(
       "xla_gpu_unsupported_enable_all_reduce_decomposer",
       bool_setter_for(

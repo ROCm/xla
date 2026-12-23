@@ -41,7 +41,6 @@ limitations under the License.
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
-#include "google/protobuf/text_format.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/IR/DataLayout.h"
@@ -55,15 +54,9 @@ limitations under the License.
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Support/LLVM.h"
+#include "google/protobuf/text_format.h"
 #include "riegeli/bytes/string_reader.h"
 #include "riegeli/bytes/string_writer.h"
-#include "tsl/platform/cpu_info.h"
-#include "tsl/platform/numbers.h"
-#include "tsl/platform/path.h"
-#include "tsl/platform/platform.h"
-#include "tsl/platform/protobuf.h"  // IWYU pragma: keep
-#include "tsl/profiler/lib/scoped_annotation.h"
-#include "tsl/profiler/lib/traceme.h"
 #include "xla/backends/autotuner/autotuning.pb.h"
 #include "xla/backends/autotuner/backends.pb.h"
 #include "xla/backends/autotuner/codegen_backend.h"
@@ -161,6 +154,7 @@ limitations under the License.
 #include "xla/backends/gpu/transforms/topk_splitter.h"
 #include "xla/backends/gpu/transforms/tree_reduction_rewriter.h"
 #include "xla/backends/gpu/transforms/triton_fusion_numerics_verifier.h"
+#include "xla/backends/gpu/transforms/valid_prefix_extent_rewriter.h"
 #include "xla/backends/gpu/transforms/windowed_einsum_handler.h"
 #include "xla/core/host_offloading/hlo_host_device_type_call_wrapper.h"
 #include "xla/core/host_offloading/host_compute_asyncifier.h"
@@ -366,6 +360,13 @@ limitations under the License.
 #include "xla/util/split_proto/split_proto_reader.h"
 #include "xla/xla.pb.h"
 #include "xla/xla_data.pb.h"
+#include "tsl/platform/cpu_info.h"
+#include "tsl/platform/numbers.h"
+#include "tsl/platform/path.h"
+#include "tsl/platform/platform.h"
+#include "tsl/platform/protobuf.h"  // IWYU pragma: keep
+#include "tsl/profiler/lib/scoped_annotation.h"
+#include "tsl/profiler/lib/traceme.h"
 
 namespace xla {
 namespace gpu {
@@ -2067,6 +2068,24 @@ absl::Status GpuCompiler::OptimizeHloModule(
     pipeline.AddPass<FusionWrapper>(
         gpu_topology.gpu_target_config().device_description);
     ABSL_RETURN_IF_ERROR(pipeline.Run(hlo_module).status());
+  }
+
+  if (hlo_module->config()
+          .debug_options()
+          .xla_gpu_enable_valid_prefix_extent()) {
+    // Every instruction is in a fusion now, so this is where a loop fusion can
+    // be bounded to the rows its readers read. The passes that follow add no
+    // reader other than copies, whose own readers are the ones checked here.
+    // The rewriter may add the sum of a grouped GEMM's group sizes, which then
+    // needs wrapping.
+    HloPassPipeline pipeline("valid-prefix-extent", compilation_stats);
+    pipeline.AddPass<ValidPrefixExtentRewriter>(
+        gpu_topology.gpu_target_config().device_description);
+    pipeline.AddPass<FusionWrapper>(
+        gpu_topology.gpu_target_config().device_description);
+    ABSL_RETURN_IF_ERROR(
+        pipeline.Run(hlo_module, {HloInstruction::kMainExecutionThread})
+            .status());
   }
 
   DumpHloModuleIfEnabled(*hlo_module, "before_config_assignment");
