@@ -1061,9 +1061,10 @@ TEST(RocmTracerTest, RowsAreNumberedByHipDevice) {
                              /*stream=*/nullptr),
               hipSuccess);
     EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_OK(FlushUntilRecord(tracer.kernel_buffer_, tracer.kernel_records_,
+                               since_ns));
     EXPECT_OK(
-        FlushUntilRecord(tracer.buffer_, tracer.kernel_records_, since_ns));
-    EXPECT_OK(FlushUntilRecord(tracer.buffer_, tracer.copy_records_, since_ns));
+        FlushUntilRecord(tracer.copy_buffer_, tracer.copy_records_, since_ns));
     tracer.Disable();
     ASSERT_EQ(hipFree(buffer), hipSuccess);
 
@@ -1282,6 +1283,45 @@ TEST(RocmTracerTest, KernelRowsReachTheCollectorBeforeCopyRows) {
 
   EXPECT_THAT(collector.Types(), ElementsAre(RocmTracerEventType::Kernel,
                                              RocmTracerEventType::MemcpyD2H));
+}
+
+// A kind's record arrives only by flushing its buffer.
+TEST(RocmTracerTest, EachRecordKindHasItsOwnBuffer) {
+  RocmTracer& tracer = RocmTracer::GetRocmTracerSingleton();
+  ASSERT_TRUE(tracer.IsAvailable());
+  EXPECT_NE(tracer.kernel_buffer_.handle, tracer.buffer_.handle);
+  EXPECT_NE(tracer.copy_buffer_.handle, tracer.buffer_.handle);
+  EXPECT_NE(tracer.copy_buffer_.handle, tracer.kernel_buffer_.handle);
+  // Large enough that HIP copies with a DMA engine, which the SDK records.
+  constexpr size_t kBytes = 8 << 20;
+  void* host = nullptr;
+  ASSERT_EQ(hipHostMalloc(&host, kBytes, hipHostMallocDefault), hipSuccess);
+  void* buffer = nullptr;
+  ASSERT_EQ(hipMalloc(&buffer, kBytes), hipSuccess);
+  const uint64_t since_ns = RocmTracer::GetTimestamp();
+  HipApiEventCollector collector;
+  ASSERT_OK(tracer.Enable(&collector));
+  // HIP fills device memory with a kernel. The copy starts only after the
+  // kernel buffer has delivered the kernel, so flushing the kernel buffer
+  // cannot be what delivers the copy.
+  EXPECT_EQ(hipMemsetAsync(buffer, 0, kBytes, /*stream=*/nullptr), hipSuccess);
+  EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+  EXPECT_OK(FlushUntilRecord(tracer.kernel_buffer_, tracer.kernel_records_,
+                             since_ns));
+  EXPECT_EQ(hipMemcpyAsync(host, buffer, kBytes, hipMemcpyDeviceToHost,
+                           /*stream=*/nullptr),
+            hipSuccess);
+  EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+  EXPECT_OK(
+      FlushUntilRecord(tracer.copy_buffer_, tracer.copy_records_, since_ns));
+  EXPECT_FALSE(tracer.hip_api_records_.AnyOf([since_ns](const auto& record) {
+    return record.start_timestamp >= since_ns;
+  })) << "the kernel or copy buffer delivered a HIP call record";
+  EXPECT_OK(
+      FlushUntilRecord(tracer.buffer_, tracer.hip_api_records_, since_ns));
+  tracer.Disable();
+  ASSERT_EQ(hipFree(buffer), hipSuccess);
+  ASSERT_EQ(hipHostFree(host), hipSuccess);
 }
 
 }  // namespace

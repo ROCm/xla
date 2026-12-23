@@ -171,7 +171,11 @@ class RocmTracer {
   rocprofiler_context_id_t utility_context_{};
   // for buffered callback services
   rocprofiler_context_id_t context_{};
+  // One buffer per record kind: HIP API calls (buffer_), kernel dispatches,
+  // memory copies.
   rocprofiler_buffer_id_t buffer_{};
+  rocprofiler_buffer_id_t kernel_buffer_{};
+  rocprofiler_buffer_id_t copy_buffer_{};
   // The records the buffer callback copied, by kind, until Disable() builds
   // their events.
   RecordQueue<rocprofiler_buffer_tracing_hip_api_record_t> hip_api_records_;

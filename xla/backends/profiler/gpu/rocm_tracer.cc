@@ -842,10 +842,23 @@ absl::Status RocmTracer::InitProfiling(void* tool_data) {
   ABSL_RETURN_IF_ERROR(
       RocprofilerStatusToAbslStatus(rocprofiler_create_context(&context_)));
 
-  ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(rocprofiler_create_buffer(
-      context_, buffer_size_bytes, buffer_watermark_bytes,
-      ROCPROFILER_BUFFER_POLICY_LOSSLESS, tool_tracing_callback, tool_data,
-      &buffer_)));
+  // One buffer per record kind, each emptied by its own callback thread. The
+  // launching threads write the HIP call records and the runtime writes the
+  // kernel and copy records when the work ends, so none of them waits for a
+  // buffer half full of another kind's records.
+  for (rocprofiler_buffer_id_t* buffer :
+       {&buffer_, &kernel_buffer_, &copy_buffer_}) {
+    ABSL_RETURN_IF_ERROR(
+        RocprofilerStatusToAbslStatus(rocprofiler_create_buffer(
+            context_, buffer_size_bytes, buffer_watermark_bytes,
+            ROCPROFILER_BUFFER_POLICY_LOSSLESS, tool_tracing_callback,
+            tool_data, buffer)));
+    rocprofiler_callback_thread_t callback_thread{};
+    ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
+        rocprofiler_create_callback_thread(&callback_thread)));
+    ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
+        rocprofiler_assign_callback_thread(*buffer, callback_thread)));
+  }
 
   ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
       rocprofiler_configure_buffer_tracing_service(
@@ -855,12 +868,12 @@ absl::Status RocmTracer::InitProfiling(void* tool_data) {
   ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
       rocprofiler_configure_buffer_tracing_service(
           context_, ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH, nullptr, 0,
-          buffer_)));
+          kernel_buffer_)));
 
   ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
       rocprofiler_configure_buffer_tracing_service(
           context_, ROCPROFILER_BUFFER_TRACING_MEMORY_COPY, nullptr, 0,
-          buffer_)));
+          copy_buffer_)));
 
   // Configure external correlation ID request service on the main context.
   // This attaches the calling thread's TraceMe id to every HIP API record, and
@@ -958,12 +971,6 @@ absl::Status RocmTracer::InitProfiling(void* tool_data) {
                  << marker_status.message();
   }
 
-  auto client_thread = rocprofiler_callback_thread_t{};
-  ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
-      rocprofiler_create_callback_thread(&client_thread)));
-  ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
-      rocprofiler_assign_callback_thread(buffer_, client_thread)));
-
   int isValid = 0;
   ABSL_RETURN_IF_ERROR(RocprofilerStatusToAbslStatus(
       rocprofiler_context_is_valid(context_, &isValid)));
@@ -998,19 +1005,27 @@ void RocmTracer::toolFinalize(void* tool_data) {
 }
 
 void RocmTracer::Disable() {
-  // Stop first so no new records enter the rocprofiler buffer; this pairs
+  // Stop first so no new records enter the rocprofiler buffers; this pairs
   // with the rocprofiler_start_context() in Enable().
   rocprofiler_status_t status = rocprofiler_stop_context(context_);
   if (status != ROCPROFILER_STATUS_SUCCESS) {
     LOG(WARNING) << "rocprofiler_stop_context failed with error " << status;
   }
 
-  status = rocprofiler_flush_buffer(buffer_);
-  if (status != ROCPROFILER_STATUS_SUCCESS) {
-    LOG(WARNING) << "rocprofiler_flush_buffer failed with error " << status;
+  // Before rocprofiler-sdk 1.6 a flush drains only a buffer's current half,
+  // and a writer that waits out a flush writes its record into the other
+  // half, so each buffer is flushed twice.
+  for (rocprofiler_buffer_id_t buffer :
+       {buffer_, kernel_buffer_, copy_buffer_}) {
+    for (int half = 0; half < 2; ++half) {
+      status = rocprofiler_flush_buffer(buffer);
+      if (status != ROCPROFILER_STATUS_SUCCESS) {
+        LOG(WARNING) << "rocprofiler_flush_buffer failed with error " << status;
+      }
+    }
   }
   absl::MutexLock lock(collector_mutex_);
-  // The flush ran the buffer callback, so the queues hold every record it
+  // The flushes ran the buffer callbacks, so the queues hold every record they
   // delivered. Each record is freed once its event is built.
   auto add_events = [this](auto records, auto make_event) {
     for (; !records.empty(); records.pop_front()) {
