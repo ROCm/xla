@@ -1,12 +1,14 @@
-# Bazel package for the ROCm latency check tool. It is not part of this repo's
-# (non-Bazel) tree: stage_bazel_pkg.sh copies it into an XLA checkout as
-# _rocm_latency_rbe/BUILD, where the hermetic ROCm toolchain and the ROCm RBE
-# pool properties below resolve. See README.md, "Running on RBE with Bazel".
+# Bazel package for the ROCm latency check tool. It is built from an XLA
+# checkout, which injects perf_tools/ as a repository
+# (--inject_repository=perf_tools=<path>/perf_tools), so the hermetic ROCm
+# toolchain and the ROCm RBE pool properties below resolve through XLA's own
+# MODULE.bazel; @@ is XLA, the main repository. See README.md, "Running on RBE
+# with Bazel".
 
 load("@config_rocm_hipcc//rocm:build_defs.bzl", "rocm_library")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//xla/tsl/platform:build_config_root.bzl", "tf_exec_properties")
+load("@@//xla/tsl/platform:build_config_root.bzl", "tf_exec_properties")
 
 package(default_visibility = ["//visibility:public"])
 

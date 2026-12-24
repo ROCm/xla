@@ -99,24 +99,24 @@ keys rows by `(mode, num_gpus)` alone, so a peer-copy run would merge into the
 intra-device history and read as a step regression that is really a config
 change.
 
-This repo is not a Bazel workspace, so the package is staged into an XLA
-checkout (as the untracked directory `_rocm_latency_rbe/`, with the sources
-symlinked back here) and run through
+This repo is not a Bazel workspace, so the package is built from an XLA
+checkout, which adds `perf_tools/` to its build as the repository
+`@perf_tools` (`--inject_repository`), and run through
 [`dev_tools/run_test.sh`](../../dev_tools/README.md), which supplies the ROCm
-configs, the hermetic toolchain and CI's remote-cache keys:
+configs, the hermetic toolchain and CI's remote-cache keys. XLA stays the root
+module, so its `MODULE.bazel` and bazelrc configs apply unchanged, and nothing
+is written into the XLA checkout. From the root of this repo:
 
 ```bash
 # <dir|ref>: an XLA checkout, or a git ref to check out into worktrees/<ref>.
-perf_tools/rocm_latency_check_tool/stage_bazel_pkg.sh --xla origin/main
-
 dev_tools/run_test.sh --xla origin/main --config=rocm_rbe_internal \
-  //_rocm_latency_rbe:latency_check_1gpu \
+  --inject_repository=perf_tools="$PWD/perf_tools" \
+  @perf_tools//rocm_latency_check_tool:latency_check_1gpu \
   --test_output=all --nocache_test_results \
-  --remote_download_regex='.*/testlogs/_rocm_latency_rbe/.*'
+  --remote_download_regex='.*/testlogs/external/[^/]*perf_tools/.*'
 ```
 
-Rerun `stage_bazel_pkg.sh` only after adding or removing a file; edits to the
-sources here are picked up through the symlinks.
+Edits to the sources and `BUILD.bazel` here are picked up directly.
 
 Two flags above are not optional for benchmarking:
 
@@ -127,7 +127,7 @@ Two flags above are not optional for benchmarking:
   back for paths matching it.
 
 The console report is in the test log; the CSV lands in
-`bazel-testlogs/_rocm_latency_rbe/<target>/test.outputs/<target>.csv`. The log
+`bazel-testlogs/external/<canonical name of @perf_tools>/rocm_latency_check_tool/<target>/test.outputs/<target>.csv`. The log
 starts with the worker's hostname and GPU partitioning (compute/memory
 partition, CUs, XCCs, VRAM), so every result says which machine produced it.
 
@@ -166,9 +166,10 @@ through — the same split `validate.sh` uses:
 
 ```bash
 dev_tools/run_test.sh --xla origin/main --config=rocm_rbe_internal \
-  //_rocm_latency_rbe:latency_check_1gpu \
+  --inject_repository=perf_tools="$PWD/perf_tools" \
+  @perf_tools//rocm_latency_check_tool:latency_check_1gpu \
   --test_output=all --nocache_test_results \
-  --remote_download_regex='.*/testlogs/_rocm_latency_rbe/.*' \
+  --remote_download_regex='.*/testlogs/external/[^/]*perf_tools/.*' \
   --test_env=LATENCY_FLAGS="--streams-per-gpu 64 --consumer-threads 64 --busy-kernel-ns 0 --skip-h2d --skip-d2d --skip-d2h" \
   --test_env=DEBUG_HIP_DYNAMIC_QUEUES=0
 ```
@@ -185,9 +186,10 @@ each run with a matching label so the CSV rows can be told apart:
 ```bash
 for v in 7.2.2 7.15; do
   dev_tools/run_test.sh --xla origin/main --config=rocm_rbe_internal \
-    //_rocm_latency_rbe:latency_check_1gpu \
+    --inject_repository=perf_tools="$PWD/perf_tools" \
+    @perf_tools//rocm_latency_check_tool:latency_check_1gpu \
     --test_output=all --nocache_test_results \
-    --remote_download_regex='.*/testlogs/_rocm_latency_rbe/.*' \
+    --remote_download_regex='.*/testlogs/external/[^/]*perf_tools/.*' \
     --repo_env=ROCM_DISTRO_URL="<tarball URL for $v>" \
     --test_env=LATENCY_LABEL="$v"
 done
@@ -386,7 +388,7 @@ bash validate.sh ./rocm_latency_check_tool           # the built binary
 DURATION=20 bash validate.sh ./rocm_latency_check_tool
 ```
 
-On RBE it is the `//_rocm_latency_rbe:validate` target; `--test_env=DURATION=20`
+On RBE it is the `@perf_tools//rocm_latency_check_tool:validate` target; `--test_env=DURATION=20`
 sets the per-run duration there.
 
 It ships with one worked usage case — the HIP dynamic hardware-queue regression

@@ -853,13 +853,19 @@ cd ~/xla-dev-infra
 ./perf_tools/hlo_eval_tools/rbe_hlo_eval.sh --xla ~/xla all       # an existing checkout
 ```
 
-The XLA worktrees share this clone's objects. To hide the generated
+The XLA worktrees share this clone's objects. To hide the lock directory
 `_hlo_eval_rbe/` in them, run once:
 `echo _hlo_eval_rbe/ >> "$(git rev-parse --git-common-dir)/info/exclude"`.
 
-It generates a throwaway Bazel package per model in `<xla>/_hlo_eval_rbe/` with
-one `sh_test` per leaf (depending on `hlo_runner_main` and the leaf's modules)
-and runs all of them in one uncached `bazel test`, so they run concurrently as
+It generates a throwaway Bazel package per model, with one `sh_test` per leaf
+(depending on `hlo_runner_main` and the leaf's modules), in a repository of
+its own under `~/.cache/hlo_eval_rbe/<checkout hash>/`, outside the XLA tree.
+`--inject_repository=hlo_eval_rbe=<that dir>` adds it to the build as
+`@hlo_eval_rbe//<model>:<leaf>`; XLA stays the root module, so its own
+`MODULE.bazel`, overrides and bazelrc configs apply unchanged and the runner
+builds at the same paths, with the same action keys, as in CI. The generated
+packages refer back to XLA as `@@//xla/...`. The script runs all of them in
+one uncached `bazel test`, so they run concurrently as
 pool capacity allows. ROCm is set as `dev_tools/run_test.sh` sets it: the
 checkout's `rocm_redist.bzl` default tarball, `gfx950`, and
 `rocm_configure.bzl`'s default RBE image and pools. On older branches whose

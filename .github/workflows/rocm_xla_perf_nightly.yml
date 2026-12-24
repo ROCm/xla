@@ -211,11 +211,11 @@ jobs:
         working-directory: xla-src
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
-          # Not part of this repo's Bazel tree; staged into the XLA checkout so
-          # the hermetic ROCm toolchain and pool properties resolve.
-          PKG=_rocm_latency_rbe
-          "${GITHUB_WORKSPACE}/perf-tools-src/perf_tools/rocm_latency_check_tool/stage_bazel_pkg.sh" \
-            --xla . --pkg "$PKG"
+          # perf_tools/ is injected into the XLA build as @perf_tools, so the
+          # hermetic ROCm toolchain and pool properties resolve through XLA's
+          # own MODULE.bazel and nothing is written into the XLA checkout.
+          PERF_TOOLS="${GITHUB_WORKSPACE}/perf-tools-src/perf_tools"
+          PKG=rocm_latency_check_tool
 
           # LATENCY_FLAGS wins over each target's own args: trends.py keys by
           # (mode, num_gpus), so --d2d-peer would read as a regression.
@@ -232,14 +232,17 @@ jobs:
               --test_output=all \
               --nocache_test_results \
               --zip_undeclared_test_outputs=false \
-              --remote_download_regex=".*/testlogs/$PKG/.*" \
-              "//$PKG:latency_check_${n}gpu" || fail=1
+              --inject_repository=perf_tools="$PERF_TOOLS" \
+              --remote_download_regex=".*/testlogs/external/[^/]*perf_tools/$PKG/.*" \
+              "@perf_tools//$PKG:latency_check_${n}gpu" || fail=1
             echo "::endgroup::"
           done
 
           # Collect the per-target CSVs into one, keeping a single header row.
           # Done even on failure so a partial pass still publishes what ran.
-          find bazel-testlogs/"$PKG" -name 'latency_check_*.csv' -print0 2>/dev/null \
+          # An injected repo's logs are under external/<canonical name>.
+          find bazel-testlogs/external/ -path "*perf_tools/$PKG/*" \
+            -name 'latency_check_*.csv' -print0 2>/dev/null \
             | sort -z \
             | xargs -0 -r awk 'FNR == 1 && NR != 1 { next } { print }' \
             > "$RUNNER_TEMP/raw/latency.csv" || true

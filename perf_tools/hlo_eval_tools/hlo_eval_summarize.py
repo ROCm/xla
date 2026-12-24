@@ -108,7 +108,7 @@ def summarize(run, noisy_pct):
                     os.remove(dst)
                 shutil.copyfile(os.path.join(a, name), dst)
         if worst > noisy_pct:
-            noisy.append(f"//_hlo_eval_rbe/{model}:{leaf}")
+            noisy.append(f"@hlo_eval_rbe//{model}:{leaf}")
         for mod, v in sorted(samples.items()):
             s = iqr_sigma(v)
             rows.append([model, leaf, mod, str(len(v)), f"{st.median(v):.4g}",

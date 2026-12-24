@@ -20,8 +20,9 @@ case "${1:-}" in
   --xla) [ "$#" -ge 2 ] || die "$USAGE"; XLA=$2; shift 2 ;;
   --xla=*) XLA=${1#*=}; shift ;;
 esac
-# One run at a time per XLA checkout (it holds _hlo_eval_rbe/, bazel-testlogs
-# and the output base). The lock is fd 9, closed for bazel so its server, which
+# One run at a time per XLA checkout (it holds bazel-testlogs, the output base
+# and the generated repository below). The lock file is the one run_test.sh and
+# xla_checkout.sh share. It is fd 9, closed for bazel so its server, which
 # outlives the run, does not inherit it.
 lock_checkout() {
   mkdir -p "$1/_hlo_eval_rbe"; exec 9>"$1/_hlo_eval_rbe/.lock"
@@ -89,16 +90,27 @@ else
   done
 fi
 
-# One throwaway package per model, one sh_test per leaf. The modules are staged
-# under hlo_eval_tools/ so run_hlo_eval.sh names the CSVs as it does locally.
-RUNNER=//xla/tools/multihost_hlo_runner:hlo_runner_main
+# One throwaway package per model, one sh_test per leaf, in a repository of
+# their own outside the XLA checkout. --inject_repository adds it to the build
+# as @hlo_eval_rbe, so XLA stays the root module: its MODULE.bazel, overrides
+# and bazelrc configs apply unchanged, and hlo_runner_main keeps the action
+# keys of CI's remote cache. The path is fixed per checkout (and covered by its
+# lock), so consecutive runs pass Bazel the same flag value.
+# The modules are staged under hlo_eval_tools/ so run_hlo_eval.sh names the
+# CSVs as it does locally.
+REPO=hlo_eval_rbe
+REPO_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/hlo_eval_rbe/$(printf '%s' "$XLA_DIR" | md5sum | cut -c1-12)
+rm -rf "${REPO_DIR:?}"; mkdir -p "$REPO_DIR"
+: > "$REPO_DIR/REPO.bazel"
+# @@ is the main repository, the XLA checkout, whatever the repo mapping.
+RUNNER=@@//xla/tools/multihost_hlo_runner:hlo_runner_main
 TARGETS=() skipped=0
 for mdir in "${MODEL_DIRS[@]}"; do
   model=${mdir##*/} rel=${mdir#"$HERE"/}
-  pkg=_hlo_eval_rbe/$model
-  rm -rf "${XLA_DIR:?}/$pkg"; mkdir -p "$XLA_DIR/$pkg"
-  ln -s "$HERE/run_hlo_eval.sh" "$XLA_DIR/$pkg/"
-  cat > "$XLA_DIR/$pkg/test.sh" <<'EOF'
+  pkg=$model
+  mkdir -p "$REPO_DIR/$pkg"
+  ln -s "$HERE/run_hlo_eval.sh" "$REPO_DIR/$pkg/"
+  cat > "$REPO_DIR/$pkg/test.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "worker: $(cat /proc/sys/kernel/hostname)"
 # The worker's GPU partitioning, from amdgpu and KFD sysfs ("?" where absent):
@@ -118,11 +130,13 @@ if [ -n "${REQUIRE_PARTITION:-}" ] && [ "${cp^^}" != "${REQUIRE_PARTITION^^}" ];
   exit 3
 fi
 export TMPDIR=$TEST_TMPDIR
-exec bash "$PWD/$2" "$PWD/$1" "$PWD/$3" "$TEST_UNDECLARED_OUTPUTS_DIR" "$HLO_EVAL_REPEATS"
+# $3 is relative to the package, which sits in the runfiles of another repo;
+# run_hlo_eval.sh's own rootpath says where.
+exec bash "$PWD/$2" "$PWD/$1" "$PWD/${2%/*}/$3" "$TEST_UNDECLARED_OUTPUTS_DIR" "$HLO_EVAL_REPEATS"
 EOF
-  chmod +x "$XLA_DIR/$pkg/test.sh"
+  chmod +x "$REPO_DIR/$pkg/test.sh"
   printf '%s\n' 'load("@rules_shell//shell:sh_test.bzl", "sh_test")' \
-    'load("//xla/tsl/platform:build_config_root.bzl", "tf_exec_properties")' > "$XLA_DIR/$pkg/BUILD"
+    'load("@@//xla/tsl/platform:build_config_root.bzl", "tf_exec_properties")' > "$REPO_DIR/$pkg/BUILD"
   leaves=("${LEAVES[@]}")
   # Every model splits training by device count now; the bare `training` is
   # kept for a model added without that split.
@@ -131,26 +145,26 @@ EOF
     files=("$mdir/$leaf"/*.txt "$mdir/$leaf"/*.hlo)
     n=$( ((${#files[@]})) && grep -om1 'num_partitions=[0-9]*' "${files[0]}" | cut -d= -f2 || true)
     if [ "${#files[@]}" -eq 0 ] || [ "${n:-1}" -gt "$MAX_GPUS" ]; then skipped=$((skipped + 1)); continue; fi
-    mkdir -p "$XLA_DIR/$pkg/hlo_eval_tools/$rel/$leaf"
-    ln -s "${files[@]}" "$XLA_DIR/$pkg/hlo_eval_tools/$rel/$leaf/"
+    mkdir -p "$REPO_DIR/$pkg/hlo_eval_tools/$rel/$leaf"
+    ln -s "${files[@]}" "$REPO_DIR/$pkg/hlo_eval_tools/$rel/$leaf/"
     # The leaf's own knobs travel with its modules; run_hlo_eval.sh reads them.
     [ ! -f "$mdir/$leaf/hlo_eval.knobs" ] ||
-      ln -s "$mdir/$leaf/hlo_eval.knobs" "$XLA_DIR/$pkg/hlo_eval_tools/$rel/$leaf/"
+      ln -s "$mdir/$leaf/hlo_eval.knobs" "$REPO_DIR/$pkg/hlo_eval_tools/$rel/$leaf/"
     tags='"external", "gpu", "requires-gpu-amd", "requires-gpu-rocm", "manual"'
     [ "${n:-1}" -eq 1 ] || tags="$tags, \"multi_gpu\""
-    cat >> "$XLA_DIR/$pkg/BUILD" <<EOF
+    cat >> "$REPO_DIR/$pkg/BUILD" <<EOF
 
 sh_test(
     name = "${leaf//\//_}",
     size = "enormous",
     srcs = ["test.sh"],
-    args = ["\$(rootpath $RUNNER)", "\$(rootpath run_hlo_eval.sh)", "$pkg/hlo_eval_tools/$rel/$leaf"],
+    args = ["\$(rootpath $RUNNER)", "\$(rootpath run_hlo_eval.sh)", "hlo_eval_tools/$rel/$leaf"],
     data = ["run_hlo_eval.sh", "$RUNNER"] + glob(["hlo_eval_tools/$rel/$leaf/*"]),
     exec_properties = tf_exec_properties({"tags": [$tags]}),
     tags = [$tags],
 )
 EOF
-    TARGETS+=("//$pkg:${leaf//\//_}")
+    TARGETS+=("@$REPO//$pkg:${leaf//\//_}")
   done
 done
 [ "${#TARGETS[@]}" -gt 0 ] || die "nothing to run"
@@ -197,8 +211,9 @@ BAZEL_CONFIG=(--config=rocm_ci_hermetic --config="${RBE:-rocm_rbe_dev}"
               --keep_going --color=yes
               --rewind_lost_inputs
               --sandbox_add_mount_pair=/dev/null:/etc/ld.so.cache
+              --inject_repository="$REPO=$REPO_DIR"
               --remote_download_minimal
-              --remote_download_regex='.*/testlogs/_hlo_eval_rbe/.*')
+              --remote_download_regex=".*/testlogs/external/[^/]*$REPO/.*")
 run_bazel() {
   # The same startup options as run_test.sh, so both use one server.
   #
@@ -219,13 +234,16 @@ run_bazel() {
 # Only logs written by this round count: Bazel keeps the previous run's logs of
 # tests it did not run (e.g. after a build failure), and those leaves must show
 # up as NO_DATA, not as stale timings.
+# An injected repository's test logs are under external/<canonical name>, which
+# Bazel derives from $REPO; glob for it rather than hardcode its form.
 collect() {
-  local round=$1 t m l; shift
+  local round=$1 t m l d; shift
   for t; do
-    m=${t#//_hlo_eval_rbe/} l=${t#*:}; m=${m%%:*}
+    m=${t#@"$REPO"//} l=${t#*:}; m=${m%%:*}
     mkdir -p "$RESULTS_DIR/$m/$l/attempts/$round"
-    [ "bazel-testlogs/_hlo_eval_rbe/$m/$l/test.log" -nt "$RESULTS_DIR/.round_start" ] || continue
-    cp -rf "bazel-testlogs/_hlo_eval_rbe/$m/$l/test.log" "bazel-testlogs/_hlo_eval_rbe/$m/$l/test.outputs/." \
+    d=(bazel-testlogs/external/*"$REPO/$m/$l")
+    [ "${#d[@]}" -eq 1 ] && [ "${d[0]}/test.log" -nt "$RESULTS_DIR/.round_start" ] || continue
+    cp -rf "${d[0]}/test.log" "${d[0]}/test.outputs/." \
       "$RESULTS_DIR/$m/$l/attempts/$round/" 2>/dev/null || true
   done
 }
@@ -235,7 +253,7 @@ FIRST_TARGETS=() REST_TARGETS=("${TARGETS[@]}")
 if [ -n "$FIRST" ]; then
   FIRST_TARGETS=() REST_TARGETS=()
   for t in "${TARGETS[@]}"; do
-    m=${t#//_hlo_eval_rbe/}; m=${m%%:*}
+    m=${t#@"$REPO"//}; m=${m%%:*}
     case ",$FIRST," in *",$m,"*) FIRST_TARGETS+=("$t") ;; *) REST_TARGETS+=("$t") ;; esac
   done
   [ "${#FIRST_TARGETS[@]}" -gt 0 ] ||
