@@ -38,10 +38,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Trigger gate for the whole pipeline: scheduled runs, manual dispatch, or a
-  # PR to rocm-dev-infra that touches it. Every other job hangs off this one, so
-  # the condition is spelled out here once and the rest re-state it by reading
-  # the `enabled` output back.
+  # Trigger gate for the whole pipeline. Spelled out once here; every other job
+  # re-states it by reading the `enabled` output back.
   rocm-config:
     if: >-
       github.event_name == 'schedule'
@@ -50,10 +48,10 @@ jobs:
           && github.event.pull_request.base.ref == 'rocm-dev-infra')
     runs-on: ubuntu-latest
     outputs:
-      # Constant: this job only runs when the gate above passed, so downstream
-      # jobs can read it as "the nightly pipeline is enabled for this event".
+      # Constant: the job only runs when the gate above passed.
       enabled: "true"
       docker-image: ${{ steps.out.outputs.docker-image }}
+      # One entry per leg, written by the matrix step's script.
       matrix-modes: ${{ steps.matrix.outputs.modes }}
     steps:
       - id: out
@@ -73,66 +71,66 @@ jobs:
         run: |
           wget -O build_tools/rocm/compute_nightly_matrix.py "https://raw.githubusercontent.com/ROCm/xla/refs/heads/rocm-dev-infra/build_tools/rocm/compute_nightly_matrix.py"
 
-      # The stacks this pipeline tests. They are spelled out here, and only the
-      # version-to-tarball lookup is delegated to the script fetched above, so
-      # that adding a stack or moving one to a new ROCm release is an edit to
-      # this file rather than to a module two pipelines share.
-      #
-      # GitHub Actions doesn't reliably support a static matrix.mode list
-      # combined with a dynamic `exclude:` sibling (it silently produces zero
-      # jobs instead of applying the exclusion), so the whole list - including
-      # the legs that never change - is assembled here and consumed with a
-      # single ${{ fromJSON(...) }} below.
+      # The stacks this pipeline tests; only the version-to-tarball lookup is
+      # delegated to the script above. A static matrix.mode list with a dynamic
+      # `exclude:` silently yields zero jobs, so the whole list is built here.
       - name: Compute execute-xla-ut-nightly matrix
         id: matrix
         shell: bash
         env:
-          # The legs are named outright rather than after the version they
-          # run, because two of them share one: therock_release_bb is the
-          # therock_release distribution exercised on the BuildBarn RBE pool
-          # instead of the default one. "nightly" and "prerelease" are likewise
-          # the two in-development streams of a single ROCm release, tested as
-          # separate legs because they are separate builds.
+          # Legs are named, not versioned, because several share a version.
+          # A leg whose version is not yet published drops out; quote versions
+          # or YAML reads them as numbers; extra keys are copied onto the row.
           #
-          # A leg whose version is not published drops out: the in-development
-          # streams routinely have nothing yet. Versions must be quoted, or YAML
-          # reads them as numbers. Any key besides name, version and channel is
-          # copied onto the row as-is; an optional extra_bazel_args is appended
-          # to every Test XLA step of that leg.
+          #   runner       runner for every step of the leg.
+          #   configs      RBE backend, its four-GPU pool and leg-specific
+          #                workarounds, expanded into every Test XLA step.
           MATRIX: |
             - name: therock_lts_release_7.14.1
               version: "7.14.1"
               channel: released
-              is_single_gpu: true
-              run_on_bb_rbe: false
-              # 7.14 HIP graph segment scheduling can drop the completion
-              # signal of a leaf empty node and hang the stream (fixed later
-              # by ROCm/rocm-systems#10752, not backported; ROCm/xla#1670).
-              extra_bazel_args: --test_env=DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
+                # 7.14 HIP graph segment scheduling can drop the completion
+                # signal of a leaf empty node and hang the stream (fixed later
+                # by ROCm/rocm-systems#10752, not backported; ROCm/xla#1670).
+                - "--test_env=DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0"
+            # The one leg on EngFlow, which has no four-GPU pool, so its
+            # multi-GPU tests run on a four-GPU runner instead.
             - name: therock_release
               version: "10.2"
               channel: released
-              is_single_gpu: false
-              run_on_bb_rbe: false
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              configs:
+                - "--config=rocm_rbe"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu"
             - name: therock_release_bb
               version: "10.2"
               channel: released
-              is_single_gpu: true
-              run_on_bb_rbe: true
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
             - name: therock_next_rc
               version: "10.3"
               channel: prerelease
-              is_single_gpu: true
-              run_on_bb_rbe: false
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
             - name: therock_nightly
               version: "10.4"
               channel: nightly
-              is_single_gpu: true
-              run_on_bb_rbe: false
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-1
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
         run: |
           set -euo pipefail
-          # yq ships on the GitHub-hosted Ubuntu images; the script itself
-          # stays stdlib-only and takes JSON.
+          # yq ships on the GitHub-hosted Ubuntu images; the script stays
+          # stdlib-only, takes JSON and writes `modes=<json>` to $GITHUB_OUTPUT.
           printenv MATRIX | yq -o=json '.' - \
             | python3 -I build_tools/rocm/compute_nightly_matrix.py --matrix -
 
@@ -140,30 +138,25 @@ jobs:
     needs: rocm-config
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
-    # Single-GPU modes run on the -1 pool; the rest need the 4-GPU -4 pool.
-    runs-on: ${{ matrix.mode.is_single_gpu && 'amd-do-linux-xla-gpu-gfx950-dpx-1' || 'amd-do-linux-xla-gpu-gfx950-dpx-4' }}
+    runs-on: ${{ matrix.mode.runner }}
     env:
-      # The three --config flags are listed in the order they must be
-      # applied: later --config entries win on single-valued flags they
-      # share (e.g. --spawn_strategy), so rocm_rbe_dynamic must always be
-      # last for its dynamic local/remote scheduler to actually take effect.
+      # Order matters: a later --config wins on single-valued flags they share
+      # (e.g. --spawn_strategy), so rocm_rbe_dynamic must stay last for its
+      # local/remote scheduler to take effect, after the leg's own configs.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
-        --config=${{ matrix.mode.run_on_bb_rbe && 'rocm_rbe_dev' || 'rocm_rbe' }}
+        ${{ join(matrix.mode.configs, ' ') }}
         --config=rocm_rbe_dynamic
         --local_test_jobs=1
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
-        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=default
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
         --repo_env=TF_ROCM_RBE_DOCKER_IMAGE=${{ needs.rocm-config.outputs.docker-image }}
         --bes_keywords=xla
         --bes_keywords=nightly
         --keep_going
         --nocache_test_results
-        ${{ matrix.mode.extra_bazel_args }}
-      # Selects the ROCm stack each matrix mode is named after. Without these,
-      # rocm_configure.bzl falls back to its default hermetic redistributable
-      # and every mode would silently build the same ROCm. ROCM_PATH is blanked
+      # Selects each mode's ROCm stack; without them rocm_configure.bzl falls
+      # back to one default redistributable for every mode. ROCM_PATH is blanked
       # because a non-empty one takes priority over ROCM_DISTRO_URL.
       ROCM_DISTRO_ARGS: >-
         --repo_env=ROCM_PATH=
@@ -172,9 +165,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Built entirely in rocm-config's "Compute execute-xla-ut-nightly
-        # matrix" step, which is where a stack is added, removed or moved to
-        # another ROCm release.
+        # The legs in rocm-config's "Compute execute-xla-ut-nightly matrix"
+        # step - edit stacks there.
         mode: ${{ fromJSON(needs.rocm-config.outputs.matrix-modes) }}
     container:
       image: ${{ needs.rocm-config.outputs.docker-image }}
@@ -221,19 +213,18 @@ jobs:
             -- \
             //xla/...
 
+      # Runs remotely on the four-GPU pool named by the leg's configs.
       - name: Test XLA [${{ matrix.mode.name }}] [multi_gpu]
-        # Multi-GPU needs a 4-GPU runner; skip it on single-GPU modes.
-        if: always() && !cancelled() && !matrix.mode.is_single_gpu
+        if: always() && !cancelled()
         run: |
           build_tools/rocm/run_xla_ci_build.sh \
             --config=ci_multi_gpu \
             ${COMMON_ARGS} \
             ${ROCM_DISTRO_ARGS} \
             --local_test_jobs=1 \
-            --test_strategy=exclusive \
+            --jobs=30 \
             --bes_keywords=multi_gpu \
             --build_event_json_file=xla_${{ matrix.mode.name }}_multi_gpu_build_events.json \
-            --strategy=TestRunner=local \
             -- \
             //xla/...
 
