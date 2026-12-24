@@ -1,0 +1,15 @@
+# Needs a bigger BFC pool than the runner's 0.75 default gives on a DPX worker
+# (107.99 GiB per device of ~143.99).
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 2 devices), XLA 033c5976d6:
+#   0.75 (107.99 GiB) -> OOM, resident 82.53 + a 53.60 GiB request = 136.13
+#   0.95 (136.79 GiB) -> OK, 6824 ms and 6851 ms on two separate runs
+# No slop setting: --xla_gpu_memory_limit_slop_factor=85 gave byte-identical
+# requests on every leaf measured except gemma3_4b.
+#
+# Caveat: this leaf is reliably *runnable* at 0.95 but not reliably *timeable*
+# at the default 5 repeats -- it came back OK (iqr 0.15%) in one run and NOISY
+# (4.96%) in the other, with medians 0.4% apart. qwen3_14b_fp8/training/2gpu
+# shows the same, inverted, so it is transient worker contention rather than
+# either model. Raise REPEATS when the number matters, not just the pass.
+RUNNER_ARGS = --gpu_client_mem_fraction=0.95

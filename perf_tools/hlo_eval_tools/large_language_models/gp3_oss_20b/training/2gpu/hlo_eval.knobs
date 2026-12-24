@@ -1,0 +1,20 @@
+# Does not fit two DPX devices -- by 0.8 GiB, and nothing closes it. Skipped by
+# default; run it at >2 GPUs, or on SPX workers, with RUN_SKIPPED=1 to re-test.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 2 devices, DPX/NPS2),
+# XLA 033c5976d6 -- resident + request per device. The stock fp32 module at the
+# stock pool is this leaf's *best* configuration:
+#   fp32, 0.75 (107.99 GiB) -> 102.88 +   5.93 = 108.81   (0.8 GiB short)
+#   fp32, 0.95 (136.79 GiB) -> 116.91 + 127.62 = 244.53
+#   bf16, 0.75 (107.99 GiB) ->  58.46 + 119.44 = 177.90
+#
+# Every lever that frees memory makes it worse, because XLA spends the freed
+# space on a far larger allocation: a bigger pool took the request from 5.93 to
+# 127.62 GiB, and bf16 weight/grad took it to 119.44 GiB even though resident
+# nearly halved. Do not "fix" this leaf by raising the fraction or re-dumping in
+# bf16 -- both have been measured and both are worse.
+#
+# Input shape is irrelevant: at batch 2 / seq 512 (a 24x token cut) resident and
+# request are byte-identical to the full shape. slop 80-95 likewise. 0.8 GiB is
+# under 1% of the pool and there is no lever that supplies it.
+SKIP = 0.8 GiB short at its best configuration; every lever that frees memory makes it worse

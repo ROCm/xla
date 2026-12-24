@@ -1,0 +1,12 @@
+# Same as the bf16 mixtral_8x7b leaf: does not fit one DPX device (~143.99 GiB).
+# Skipped by default; run it on an SPX worker or at >1 GPU with RUN_SKIPPED=1.
+#
+# Binding allocation 56.02 GiB, invariant under mem_fraction 0.75-0.97, slop
+# 80-95, per_device_batch_size 12->1 and max_target_length 2048->512. bf16
+# weight/grad moved it to 115.00 resident + 28.00 = 143.00 GiB, still over;
+# optimizer_memory_host_offload left the request at 28.02 GiB.
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6.
+#
+# fp8 quantization does not help: it applies to the matmuls, not to the MoE
+# buffer that is binding here.
+SKIP = needs ~143 GiB of a 143.99 GiB DPX device; MoE buffer is not reducible by any knob tested

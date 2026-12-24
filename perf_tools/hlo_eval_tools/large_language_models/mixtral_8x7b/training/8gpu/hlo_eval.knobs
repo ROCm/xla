@@ -1,0 +1,15 @@
+# SKIPped at 1, 2 and 4 GPUs: there the MoE buffer halved with every doubling of
+# devices but resident absorbed the saving exactly, pinning the total at a flat
+# 114.99 GiB. **At 8 GPUs that pattern breaks.** Measured on Buildbarn
+# linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6, resident + failing
+# request per device:
+#   2 GPUs, 0.75 (107.99 GiB) ->  86.99 + 28.00 = 114.99   OOM
+#   4 GPUs, 0.75 (107.99 GiB) -> 100.99 + 14.00 = 114.99   OOM
+#   8 GPUs, 0.75 (107.99 GiB) ->  65.00 + 66.74 = 131.74   OOM, 23.8 short
+#   8 GPUs, 0.95 (136.79 GiB) ->  PASS, 17110 ms, iqr 1.01%
+#
+# Note the 8-GPU total is *worse* than at 2 or 4, and the request jumped
+# 14.00 -> 66.74: a different allocation binds here, not the expert-sized MoE
+# buffer described in training/2gpu. Resident is what collapsed (100.99 -> 65.00),
+# which is why a bigger pool works at this device count and not at the others.
+RUNNER_ARGS = --gpu_client_mem_fraction=0.95

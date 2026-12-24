@@ -21,7 +21,7 @@
 #                          <category>_<model>_<workload>[_<N>gpu].csv;
 #                        - a path ending in .csv: all results append into that one
 #                          file (only sensible when <hlo_path> is a single leaf/file).
-#   [num_repeats]      Executions per module (default 5; the warmup repeat is
+#   [num_repeats]      Executions per module (default 20; the warmup repeat is
 #                      skipped in the averaged CSV timing).
 #
 # For each leaf the device/partition count N is read from the first module's
@@ -72,7 +72,7 @@ fi
 RUNNER=$1
 HLO=$2
 OUT=$3
-REPEATS=${4:-5}
+REPEATS=${4:-20}
 
 [ -x "$RUNNER" ] || die "runner not found or not executable: $RUNNER"
 [ -e "$HLO" ]    || die "hlo path not found: $HLO"
@@ -100,8 +100,8 @@ ARG_MODE=${ARG_MODE:-uninitialized}
 # STAT is the runner's --profile_csv_statistic ("mean" or "median"). Left empty
 # by default so the flag is not passed at all: the runner then falls back to
 # HLO_RUNNER_PROFILE_CSV_STATISTIC if it is exported, and to the mean otherwise.
-# With the default 5 repeats the median is taken over 4 timed samples, so it is
-# the mean of the middle two - raise the repeat count to make it meaningful.
+# The default 20 repeats leave 19 timed samples, enough for the median to mean
+# something; at 5 it was the mean of the middle two of 4.
 STAT=${STAT:-}
 
 # CMD_BUFFER=off (default) adds XLA_FLAGS=--xla_gpu_enable_command_buffer= to every
@@ -109,6 +109,11 @@ STAT=${STAT:-}
 # ~half the models otherwise SIGSEGV inside libamdhip64's graph launch
 # (RocmCommandBuffer::LaunchGraph) at execution. Set CMD_BUFFER=on to re-enable.
 CMD_BUFFER=${CMD_BUFFER:-off}
+
+# RUNNER_ARGS is word-split and appended to the runner's flags, after the ones
+# built here, so it can override them. For flags with no env of their own, e.g.
+# RUNNER_ARGS=--gpu_client_mem_fraction=0.9 to size the BFC pool.
+RUNNER_ARGS=${RUNNER_ARGS:-}
 
 # CAPTURE_RESOLVED_XLA_FLAGS=true enables gpu_compiler VLOG(1) for only the
 # first runner process, then restores normal logging. The default "false"
@@ -444,9 +449,14 @@ invoke() {
     args+=(--append_profile_to_csv_file="$csv")
     [ -n "$STAT" ] && args+=(--profile_csv_statistic="$STAT")
   fi
+  local all_runner_args="${LEAF_RUNNER_ARGS:+$LEAF_RUNNER_ARGS }$RUNNER_ARGS"
+  if [ -n "${all_runner_args//[[:space:]]/}" ]; then
+    local extra; read -ra extra <<<"$all_runner_args"
+    args+=("${extra[@]}")
+  fi
   args+=("$@")
   echo "  run: N=$n, $# module(s), devices=[$devs] -> ${csv}.csv"
-  local inherited_xf="${XLA_FLAGS:-}"
+  local inherited_xf="${LEAF_XLA_FLAGS:+$LEAF_XLA_FLAGS }${XLA_FLAGS:-}"
   local xf="$inherited_xf"
   [ "$CMD_BUFFER" = off ] && xf="--xla_gpu_enable_command_buffer= $xf"
   local capture_resolved_flags=0
@@ -473,6 +483,11 @@ invoke() {
   printf '\n'
   local -a run_env=(HIP_VISIBLE_DEVICES="$devs" CUDA_VISIBLE_DEVICES="$devs"
                     XLA_FLAGS="$xf")
+  # A leaf's RUNNER_ENV goes last so it can override anything set above.
+  if [ -n "${LEAF_RUNNER_ENV:-}" ]; then
+    local -a leaf_env; read -ra leaf_env <<<"$LEAF_RUNNER_ENV"
+    run_env+=("${leaf_env[@]}")
+  fi
   [ "$capture_resolved_flags" -eq 0 ] ||
     run_env=(TF_CPP_VMODULE="$vmodule" "${run_env[@]}")
   local runner_rc=0 no_timings=0 csv_misaligned=0 csv_write_failed=0
@@ -539,13 +554,61 @@ discover_leaves() {
   fi
 }
 
+# A leaf may carry the knobs it needs in its own hlo_eval.knobs: `KEY=value`
+# lines, `#` comments. XLA_FLAGS, RUNNER_ARGS, RUNNER_ENV and SKIP are
+# honoured, and the file is parsed, never sourced.
+#
+# RUNNER_ENV is word-split NAME=VALUE pairs put into the runner's environment,
+# last, so they override what this script sets. For settings that are neither
+# an XLA debug flag nor a runner flag, e.g.
+# RUNNER_ENV=XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=128 to size the pinned host pool. The caller's environment is appended after the
+# file's value, so an explicit setting still wins (both are last-wins).
+#
+# SKIP=<reason> drops the leaf from the run with that reason, for modules that
+# cannot fit the device at all. RUN_SKIPPED=1 overrides it, so the skip is a
+# default rather than a wall: re-testing a skipped leaf on a bigger device, or
+# after a change meant to fix it, needs no edit to the corpus.
+KNOBS_FILE=hlo_eval.knobs
+RUN_SKIPPED=${RUN_SKIPPED:-0}
+read_knobs() {
+  LEAF_XLA_FLAGS= LEAF_RUNNER_ARGS= LEAF_RUNNER_ENV= LEAF_SKIP=
+  local f=$1/$KNOBS_FILE line k v
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in ''|\#*) continue ;; esac
+    # Without '=', `${line#*=}` would yield the key itself as the value.
+    case "$line" in *=*) ;; *) echo "  WARN: $f: no '=' in '$line', ignored" >&2; continue ;; esac
+    k=${line%%=*}; v=${line#*=}
+    k=${k//[[:space:]]/}
+    v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
+    case "$k" in
+      XLA_FLAGS) LEAF_XLA_FLAGS=$v ;;
+      RUNNER_ARGS) LEAF_RUNNER_ARGS=$v ;;
+      RUNNER_ENV) LEAF_RUNNER_ENV=$v ;;
+      SKIP) LEAF_SKIP=${v:-"no reason given"} ;;
+      *) echo "  WARN: $f: ignoring unknown knob '$k'" >&2 ;;
+    esac
+  done < "$f"
+  [ -z "$LEAF_XLA_FLAGS$LEAF_RUNNER_ARGS$LEAF_RUNNER_ENV" ] ||
+    echo "  knobs: $KNOBS_FILE${LEAF_XLA_FLAGS:+  XLA_FLAGS=$LEAF_XLA_FLAGS}${LEAF_RUNNER_ARGS:+  RUNNER_ARGS=$LEAF_RUNNER_ARGS}${LEAF_RUNNER_ENV:+  RUNNER_ENV=$LEAF_RUNNER_ENV}"
+}
+
 # Profile every module in one leaf directory into a single CSV.
 run_leaf() {
   local leaf=$1
+  local LEAF_XLA_FLAGS LEAF_RUNNER_ARGS LEAF_RUNNER_ENV LEAF_SKIP
   local -a files=()
   mapfile -t files < <(leaf_modules "$leaf")
   if [ "${#files[@]}" -eq 0 ]; then
     SKIPPED+=("$leaf"); echo "  skip (empty): $leaf"; return
+  fi
+  read_knobs "$leaf"
+  if [ -n "$LEAF_SKIP" ] && [ "$RUN_SKIPPED" = 0 ]; then
+    SKIPPED+=("$leaf")
+    echo "leaf: $leaf"; echo "  skip ($KNOBS_FILE): $LEAF_SKIP"
+    echo "        set RUN_SKIPPED=1 to run it anyway"
+    return
   fi
   local n; n=$(file_parts "${files[0]}")
   local csv=${SINGLE_CSV:-"$OUT/$(csv_base "$leaf")"}

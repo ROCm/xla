@@ -1,0 +1,14 @@
+# This leaf needs 111.17 GiB (43.36 resident + a 67.81 GiB activation request)
+# and the stock 0.75 pool on a DPX worker is 107.99 GiB. Trimming the scheduler
+# budget makes XLA trade latency hiding for a lower peak, which is enough here:
+# it is the one 1-GPU training leaf whose binding term is activations rather
+# than resident weight/optimizer state.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6:
+#   slop 95 (default) -> OOM, 67.81 GiB request   (reproduced twice)
+#   slop 90           -> OOM, 64.80 GiB request   (misses by ~174 MiB)
+#   slop 85           -> OK,  1532 ms             (reproduced twice)
+# 80 also passes but is slower (1572 ms) and recovers nothing extra, so 85 is
+# the cheapest value that works. The other nine failing LLM leaves are
+# resident-bound and unchanged by any slop value between 80 and 95.
+XLA_FLAGS = --xla_gpu_memory_limit_slop_factor=85
