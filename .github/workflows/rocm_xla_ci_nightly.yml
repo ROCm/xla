@@ -99,15 +99,18 @@ jobs:
           # A leg whose version is not published drops out: the in-development
           # streams routinely have nothing yet. Versions must be quoted, or YAML
           # reads them as numbers. Any key besides name, version and channel is
-          # copied onto the row as-is; an optional extra_bazel_args is
-          # appended to every Test XLA step of that leg.
+          # copied onto the row as-is.
           #
           #   sgpu_runner  runner for the single-GPU and deviceless steps.
           #   mgpu_runner  runner for the multi-GPU step. Equal to sgpu_runner
           #                unless that leg's multi-GPU tests run on the runner
           #                itself and so need four local GPUs.
-          #   rbe_config   which RBE backend builds and runs the tests.
-          #   mgpu_pool    the backend's four-GPU pool, where it has one.
+          #   configs      Bazel flags expanded into every Test XLA step of the
+          #                leg: the RBE backend (--config=rocm_rbe_dev for
+          #                BuildBarn, --config=rocm_rbe for EngFlow), its
+          #                four-GPU pool, and any leg-specific workarounds.
+          #                Expanded before --config=rocm_rbe_dynamic, which
+          #                must stay last.
           #   mgpu_args    how the multi-GPU step runs: remote on BuildBarn,
           #                pinned to the runner and serialized on EngFlow.
           #
@@ -119,13 +122,14 @@ jobs:
               channel: released
               sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
               mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
-              rbe_config: rocm_rbe_dev
-              mgpu_pool: linux_x64_multigpu_4
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
+                # 7.14 HIP graph segment scheduling can drop the completion
+                # signal of a leaf empty node and hang the stream (fixed later
+                # by ROCm/rocm-systems#10752, not backported; ROCm/xla#1670).
+                - "--test_env=DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0"
               mgpu_args: --jobs=30
-              # 7.14 HIP graph segment scheduling can drop the completion
-              # signal of a leaf empty node and hang the stream (fixed later
-              # by ROCm/rocm-systems#10752, not backported; ROCm/xla#1670).
-              extra_bazel_args: --test_env=DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING=0
             # The one leg on EngFlow, which has no four-GPU pool - `default` is
             # the stand-in commit 53859d6b47 added for the missing one - so its
             # multi-GPU tests run on a four-GPU runner instead.
@@ -134,32 +138,36 @@ jobs:
               channel: released
               sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
               mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
-              rbe_config: rocm_rbe
-              mgpu_pool: linux_x64_multigpu
+              configs:
+                - "--config=rocm_rbe"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu"
               mgpu_args: --jobs=30
             - name: therock_release_bb
               version: "10.2"
               channel: released
               sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
               mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
-              rbe_config: rocm_rbe_dev
-              mgpu_pool: linux_x64_multigpu_4
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
               mgpu_args: --jobs=30
             - name: therock_next_rc
               version: "10.3"
               channel: prerelease
               sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
               mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
-              rbe_config: rocm_rbe_dev
-              mgpu_pool: linux_x64_multigpu_4
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
               mgpu_args: --jobs=30
             - name: therock_nightly
               version: "10.4"
               channel: nightly
               sgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
               mgpu_runner: amd-do-linux-xla-gpu-gfx950-dpx-1
-              rbe_config: rocm_rbe_dev
-              mgpu_pool: linux_x64_multigpu_4
+              configs:
+                - "--config=rocm_rbe_dev"
+                - "--repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=linux_x64_multigpu_4"
               mgpu_args: --jobs=30
         run: |
           set -euo pipefail
@@ -187,24 +195,23 @@ jobs:
     # already become two jobs by this point, each with the one it needs.
     runs-on: ${{ matrix.mode.runner }}
     env:
-      # The three --config flags are listed in the order they must be
-      # applied: later --config entries win on single-valued flags they
-      # share (e.g. --spawn_strategy), so rocm_rbe_dynamic must always be
-      # last for its dynamic local/remote scheduler to actually take effect.
+      # The --config flags are listed in the order they must be applied:
+      # later --config entries win on single-valued flags they share (e.g.
+      # --spawn_strategy), so rocm_rbe_dynamic must always be last for its
+      # dynamic local/remote scheduler to actually take effect. The leg's own
+      # configs list, RBE backend included, is expanded just before it.
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
-        --config=${{ matrix.mode.rbe_config }}
+        ${{ join(matrix.mode.configs, ' ') }}
         --config=rocm_rbe_dynamic
         --local_test_jobs=1
         --repo_env=TF_ROCM_RBE_SINGLE_GPU_POOL=linux_x64_gpu
-        --repo_env=TF_ROCM_RBE_MULTI_GPU_POOL=${{ matrix.mode.mgpu_pool }}
         --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
         --repo_env=TF_ROCM_RBE_DOCKER_IMAGE=${{ needs.rocm-config.outputs.docker-image }}
         --bes_keywords=xla
         --bes_keywords=nightly
         --keep_going
         --nocache_test_results
-        ${{ matrix.mode.extra_bazel_args }}
       # Selects the ROCm stack each matrix mode is named after. Without these,
       # rocm_configure.bzl falls back to its default hermetic redistributable
       # and every mode would silently build the same ROCm. ROCM_PATH is blanked
@@ -267,7 +274,7 @@ jobs:
             //xla/...
 
       # mgpu_args is where the leg's backend decides how these run: remote on
-      # the four-GPU pool mgpu_pool names, or pinned to the runner's own GPUs.
+      # the four-GPU pool the leg's configs name, or pinned to the runner's own GPUs.
       - name: Test XLA [${{ matrix.mode.name }}] [multi_gpu]
         if: always() && !cancelled() && matrix.mode.group != 'sgpu'
         run: |
