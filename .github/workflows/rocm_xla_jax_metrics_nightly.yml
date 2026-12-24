@@ -41,7 +41,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'rocm-dev-infra')
     runs-on: ubuntu-latest
     permissions:
-      # Needed to push the report and data branches back to this repository.
+      # Needed to push the data branch back to this repository.
       contents: write
     env:
       # ci-metrics/*.py and the `gh` CLI both read GH_TOKEN. GITHUB_TOKEN is
@@ -49,7 +49,6 @@ jobs:
       # set a CI_METRICS_TOKEN secret (public-repo read scope) to get the full
       # 5000/hour budget if the window is ever widened.
       GH_TOKEN: ${{ secrets.CI_METRICS_TOKEN || secrets.GITHUB_TOKEN }}
-      REPORT_BRANCH: ci-metrics-reports
       DATA_BRANCH: ci-metrics-data
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -93,7 +92,10 @@ jobs:
         working-directory: ci-metrics
         run: python3 sample_logs.py --data "$RUNNER_TEMP/data/${{ steps.window.outputs.stamp }}"
 
-      - name: Render the Markdown report
+      # report.py requires --md, and report.json is what the dashboard's trend
+      # series is built from. The Markdown is no longer published anywhere, so
+      # it stays in RUNNER_TEMP and goes away with the runner.
+      - name: Render the report
         working-directory: ci-metrics
         run: |
           mkdir -p "$RUNNER_TEMP/out"
@@ -103,37 +105,6 @@ jobs:
             --until "${{ steps.window.outputs.until }}" \
             --md "$RUNNER_TEMP/out/ci-metrics-${{ steps.window.outputs.stamp }}.md" \
             --json "$RUNNER_TEMP/data/${{ steps.window.outputs.stamp }}/report.json"
-
-      - name: Push the report to the ${{ env.REPORT_BRANCH }} branch
-        env:
-          PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STAMP: ${{ steps.window.outputs.stamp }}
-          SINCE: ${{ steps.window.outputs.since }}
-          UNTIL: ${{ steps.window.outputs.until }}
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/publish-report"
-          rm -rf "$work" && mkdir -p "$work" && cd "$work"
-          git init -q
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add origin \
-            "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git fetch -q --depth 1 origin "$REPORT_BRANCH"; then
-            git checkout -q -b "$REPORT_BRANCH" FETCH_HEAD
-          else
-            echo "$REPORT_BRANCH does not exist yet; creating it"
-            git checkout -q -b "$REPORT_BRANCH"
-          fi
-          mkdir -p reports
-          cp "$RUNNER_TEMP/out/ci-metrics-${STAMP}.md" reports/
-          git add -A reports
-          if git diff --cached --quiet; then
-            echo "nothing to commit"
-          else
-            git commit -q -m "ci-metrics report ${STAMP} (${SINCE}Z..${UNTIL}Z)"
-            git push -q origin "$REPORT_BRANCH"
-          fi
 
       - name: Push the collected data to the ${{ env.DATA_BRANCH }} branch
         env:
