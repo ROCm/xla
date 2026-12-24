@@ -50,6 +50,7 @@ cc_library(
     hdrs = ["rocm_compute_capability.h"],
     deps = [
         "//xla/stream_executor:device_description_proto_cc",
+        "@com_google_absl//absl/container:inlined_vector",
         "@com_google_absl//absl/strings",
     ],
 )
