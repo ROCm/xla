@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -195,6 +196,8 @@ class RocmTraceCollectorImpl : public RocmTraceCollector {
         num_callback_events_(0),
         num_activity_events_(0),
         num_dropped_callback_events_(0),
+        min_refused_call_id_(std::numeric_limits<uint64_t>::max()),
+        min_call_id_(std::numeric_limits<uint64_t>::max()),
         start_walltime_ns_(start_walltime_ns),
         start_gputime_ns_(start_gputime_ns),
         num_gpus_(options.num_gpus) {}
@@ -221,6 +224,11 @@ class RocmTraceCollectorImpl : public RocmTraceCollector {
   uint64_t num_activity_events_ ABSL_GUARDED_BY(event_maps_mutex_);
   // HIP API callbacks and ROCTX markers dropped at max_callback_api_events.
   uint64_t num_dropped_callback_events_ ABSL_GUARDED_BY(event_maps_mutex_);
+  // Lowest correlation id of the HIP API callbacks dropped at that limit.
+  uint64_t min_refused_call_id_ ABSL_GUARDED_BY(event_maps_mutex_);
+  // Lowest correlation id of the recorded HIP API callbacks that started in
+  // this session.
+  uint64_t min_call_id_ ABSL_GUARDED_BY(event_maps_mutex_);
   uint64_t start_walltime_ns_;
   uint64_t start_gputime_ns_;
   int num_gpus_;
