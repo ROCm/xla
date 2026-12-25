@@ -16,13 +16,24 @@ limitations under the License.
 #ifndef XLA_HLO_TRANSFORMS_DOT_DIMENSION_NORMALIZER_H_
 #define XLA_HLO_TRANSFORMS_DOT_DIMENSION_NORMALIZER_H_
 
+#include <array>
+#include <optional>
+
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/pass/hlo_pass_interface.h"
+#include "xla/service/matmul_indexing_utils.h"
 
 namespace xla {
+
+// Returns the dimensions of both operands of `dot` after DotDimensionNormalizer
+// collapses its contracting dimensions into one, or std::nullopt if that needs
+// a transpose of either operand.
+absl::StatusOr<std::optional<std::array<DotOperandDims, 2>>>
+CollapseContractingDimensionsWithoutTranspose(const HloInstruction* dot);
 
 // Normalize dot() operations to have at most one contracting dimension, and
 // optionally at most one non-contracting dimension per operand.

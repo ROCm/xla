@@ -1746,6 +1746,7 @@ cc_library(
         "//xla/backends/gpu/codegen/triton:support",
         "//xla/backends/gpu/hlo/utils:dot_utils",
         "//xla/hlo/ir:hlo",
+        "//xla/hlo/transforms:dot_dimension_normalizer",
         "//xla/hlo/transforms/expanders:op_expander_pass",
         "//xla/service:matmul_indexing_utils",
         "//xla/stream_executor:device_description",

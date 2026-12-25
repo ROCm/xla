@@ -486,6 +486,83 @@ ENTRY entry {
   EXPECT_FALSE(changed);
 }
 
+TEST_F(
+    DotStrengthReductionTest,
+    MatrixVectorDotWithCollapsibleContractingDimsShouldNotBeStrengthReduced) {
+  const std::string& hlo_string = R"hlo(
+HloModule m
+
+ENTRY entry {
+  p0 = bf16[32,128] parameter(0)
+  p1 = bf16[32,128,4096] parameter(1)
+  ROOT dot = bf16[4096] dot(p0, p1),
+    lhs_contracting_dims={0,1}, rhs_contracting_dims={0,1}
+})hlo";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  DotStrengthReduction pass{
+      se::GpuComputeCapability(se::RocmComputeCapability("gfx942"))};
+  ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
+  EXPECT_FALSE(changed);
+}
+
+TEST_F(DotStrengthReductionTest,
+       SmallMatrixVectorDotWithCollapsibleContractingDimsIsStrengthReduced) {
+  const std::string& hlo_string = R"hlo(
+HloModule m
+
+ENTRY entry {
+  p0 = bf16[8,128] parameter(0)
+  p1 = bf16[8,128,4096] parameter(1)
+  ROOT dot = bf16[4096] dot(p0, p1),
+    lhs_contracting_dims={0,1}, rhs_contracting_dims={0,1}
+})hlo";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+  DotStrengthReduction pass{
+      se::GpuComputeCapability(se::RocmComputeCapability("gfx942"))};
+  ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
+  EXPECT_TRUE(changed);
+  ASSERT_OK(module->Verify());
+
+  const char* filecheck_pattern = R"(
+// CHECK: multiply
+// CHECK: f32[4096]{0} reduce
+)";
+
+  ASSERT_OK_AND_ASSIGN(bool filecheck_result,
+                       RunFileCheck(module->ToString(), filecheck_pattern));
+  EXPECT_TRUE(filecheck_result);
+}
+
+TEST_F(DotStrengthReductionTest,
+       MatrixVectorDotWhoseContractingDimsNeedTransposeIsStrengthReduced) {
+  // Collapsing the rhs contracting dims needs a transpose: in the first case
+  // they are not adjacent, in the second their order differs from the lhs.
+  struct Rhs {
+    absl::string_view shape;
+    absl::string_view contracting_dims;
+  };
+  for (const Rhs& rhs :
+       {Rhs{"bf16[32,4096,128]", "{0,2}"}, Rhs{"bf16[128,32,4096]", "{1,0}"}}) {
+    const std::string hlo_string =
+        absl::Substitute(R"hlo(
+HloModule m
+
+ENTRY entry {
+  p0 = bf16[32,128] parameter(0)
+  p1 = $0 parameter(1)
+  ROOT dot = bf16[4096] dot(p0, p1),
+    lhs_contracting_dims={0,1}, rhs_contracting_dims=$1
+})hlo",
+                         rhs.shape, rhs.contracting_dims);
+    SCOPED_TRACE(hlo_string);
+    ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(hlo_string));
+    DotStrengthReduction pass{
+        se::GpuComputeCapability(se::CudaComputeCapability::Ampere())};
+    ASSERT_OK_AND_ASSIGN(bool changed, this->RunHloPass(&pass, module.get()));
+    EXPECT_TRUE(changed);
+  }
+}
+
 struct OneHotDotTestCase {
   std::string test_name;
   absl::string_view hlo;
