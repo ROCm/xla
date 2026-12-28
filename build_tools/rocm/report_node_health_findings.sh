@@ -26,6 +26,10 @@
 #
 # Usage: report_node_health_findings.sh <resolved_findings_jsonl_file> <workflow_run_url>
 #
+# Env:
+#   IH_OVERFLOW_ISSUE: ROCm/xla issue that also gets the interrupts recorded
+#                      at an IH ring overflow (default: 1848)
+#
 # Exit codes:
 #   0: Success (including "no findings to report")
 #   1: Error
@@ -42,6 +46,7 @@ WORKFLOW_URL="$2"
 
 CI_REPO="ROCm/xla"
 LABEL="rbe-node-health"
+IH_OVERFLOW_ISSUE="${IH_OVERFLOW_ISSUE:-1848}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -64,6 +69,32 @@ kind_title() {
     esac
 }
 
+# Also posts the interrupts recorded at an IH ring overflow on the issue that
+# investigates the overflows. The monitoring windows of consecutive runs can
+# overlap, so a capture that is already there is skipped.
+report_ih_overflow() {
+    local node="$1" events="$2"
+    local capture marker comments
+    capture=$(grep -oE '\(capture `[^`]+`\)' <<< "$events" | tail -1) || return 0
+    marker="<!-- ih-overflow:$(printf '%s %s' "$node" "$capture" | sha1sum | cut -c1-12) -->"
+
+    comments=$(gh issue view "$IH_OVERFLOW_ISSUE" --repo "$CI_REPO" --json comments \
+        --jq '.comments[].body') || return 1
+    if [[ "$comments" == *"$marker"* ]]; then
+        echo "  -> capture already on issue ${IH_OVERFLOW_ISSUE}" >&2
+        return 0
+    fi
+    {
+        echo "$marker"
+        echo "The RBE node health check found an IH ring overflow."
+        echo
+        echo "$events"
+        echo
+        echo "Monitoring run: ${WORKFLOW_URL}"
+    } > /tmp/ih_overflow_comment.txt
+    gh issue comment "$IH_OVERFLOW_ISSUE" --repo "$CI_REPO" --body-file /tmp/ih_overflow_comment.txt
+}
+
 while IFS= read -r FINDING; do
     [ -z "$FINDING" ] && continue
 
@@ -74,11 +105,17 @@ while IFS= read -r FINDING; do
     STUCK_SINCE=$(jq -r '.stuck_since // empty' <<< "$FINDING")
     DETAIL=$(jq -r '.detail' <<< "$FINDING")
     LOG_SNIPPET=$(jq -r '.log_snippet // empty' <<< "$FINDING")
+    IH_EVENTS=$(jq -r '.ih_events // empty' <<< "$FINDING")
     MATCH_TYPE=$(jq -r '.match_type // "none"' <<< "$FINDING")
     TARGET_ISSUE_URL=$(jq -r '.target_issue_url // empty' <<< "$FINDING")
 
     KIND_TITLE=$(kind_title "$KIND")
     echo "Processing finding: ${KIND} on ${NODE} (${POD}) - match_type=${MATCH_TYPE}" >&2
+
+    if [ -n "$IH_EVENTS" ]; then
+        report_ih_overflow "$NODE" "$IH_EVENTS" \
+            || echo "Warning: could not comment on issue ${IH_OVERFLOW_ISSUE}" >&2
+    fi
 
     if [ "$MATCH_TYPE" = "exact_kind" ]; then
         echo "  -> still ongoing, commenting on existing issue ${TARGET_ISSUE_URL}" >&2
@@ -107,6 +144,10 @@ while IFS= read -r FINDING; do
                 echo '```'
                 echo "$LOG_SNIPPET"
                 echo '```'
+            fi
+            if [ -n "$IH_EVENTS" ]; then
+                echo
+                echo "$IH_EVENTS"
             fi
             echo
             echo "Monitoring run: ${WORKFLOW_URL}"
@@ -137,6 +178,10 @@ while IFS= read -r FINDING; do
             echo '```'
             echo "$LOG_SNIPPET"
             echo '```'
+        fi
+        if [ -n "$IH_EVENTS" ]; then
+            echo
+            echo "$IH_EVENTS"
         fi
         echo
         echo "- Detected by monitoring run: ${WORKFLOW_URL}"

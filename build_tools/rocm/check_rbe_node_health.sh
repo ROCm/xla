@@ -37,6 +37,10 @@
 #                         amdgpu-metrics-exporter-container (part of the
 #                         do-node-agent-amd-device-metrics-exporter DaemonSet
 #                         in kube-system), so no new debug pod is created.
+#                         For an IH ring overflow the finding also has the
+#                         interrupts recorded by the ih-trace DaemonSet, see
+#                         collect_ih_overflow_events.sh. A capture is reported
+#                         even if the kernel log no longer has the overflow.
 #
 # Usage: check_rbe_node_health.sh <cutoff_iso8601> [namespace] [pod_pattern]
 #
@@ -59,7 +63,8 @@
 #
 # Output:
 #   One compact JSON object per finding (JSON Lines) on stdout, each with
-#   {kind, node, pod, docker_command?, stuck_since?, detail, log_snippet?};
+#   {kind, node, pod, docker_command?, stuck_since?, detail, log_snippet?,
+#   ih_events?};
 #   diagnostics on stderr. Nothing on stdout if the cluster is healthy.
 #
 # Exit codes:
@@ -72,6 +77,8 @@ if [ $# -lt 1 ] || [ $# -gt 3 ]; then
     echo "Usage: $0 <cutoff_iso8601> [namespace] [pod_pattern]" >&2
     exit 1
 fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CUTOFF="$1"
 NS="${2:-actinolite}"
@@ -103,20 +110,23 @@ CUTOFF_EPOCH=$(date -u -d "$CUTOFF" +%s) || {
 # only when non-empty, via jq --arg (handles quoting/escaping of arbitrary
 # docker command lines and log snippets safely).
 emit_finding() {
-    local kind="$1" node="$2" pod="$3" docker_command="$4" stuck_since="$5" detail="$6" log_snippet="$7"
+    local kind="$1" node="$2" pod="$3" docker_command="$4" stuck_since="$5" detail="$6" log_snippet="${7:-}" ih_events="${8:-}"
     jq -nc \
         --arg kind "$kind" --arg node "$node" --arg pod "$pod" \
         --arg docker_command "$docker_command" --arg stuck_since "$stuck_since" \
         --arg detail "$detail" --arg log_snippet "$log_snippet" \
+        --arg ih_events "$ih_events" \
         '{kind: $kind, node: $node, pod: $pod}
          + (if $docker_command != "" then {docker_command: $docker_command} else {} end)
          + (if $stuck_since != "" then {stuck_since: $stuck_since} else {} end)
          + {detail: $detail}
-         + (if $log_snippet != "" then {log_snippet: $log_snippet} else {} end)'
+         + (if $log_snippet != "" then {log_snippet: $log_snippet} else {} end)
+         + (if $ih_events != "" then {ih_events: $ih_events} else {} end)'
 }
 
-check_node_dmesg() {
-    local node="$1" pod="$2"
+# Prints the dmesg lines of a node that match FAILURE_LOG_PATTERN since CUTOFF.
+matching_dmesg_lines() {
+    local node="$1"
     local ds_pod raw
 
     ds_pod=$(kubectl get pods -n "$DS_NAMESPACE" --field-selector "spec.nodeName=${node},status.phase=Running" -o name 2>/dev/null \
@@ -163,9 +173,33 @@ for line in lines[2:]:
     print(f"[{ts_str}] {msg}")
 ' "$CUTOFF_EPOCH" <<< "$raw")
 
-    local matched
-    matched=$(grep -E "$FAILURE_LOG_PATTERN" <<< "$formatted" || true)
-    [ -z "$matched" ] && return
+    grep -E "$FAILURE_LOG_PATTERN" <<< "$formatted" || true
+}
+
+check_node_dmesg() {
+    local node="$1" pod="$2"
+    local matched ih_events has_capture=""
+
+    matched=$(matching_dmesg_lines "$node")
+
+    # A reboot or a flood of messages can drop the overflow from the kernel log
+    # before this runs, so captures are looked up whatever the log says.
+    ih_events=$("${SCRIPT_DIR}/collect_ih_overflow_events.sh" "$node" "$CUTOFF" "$NS") \
+        || echo "  [$node] could not collect the IH overflow events" >&2
+    grep -q '(capture `' <<< "$ih_events" && has_capture=1
+
+    if [ -z "$matched" ]; then
+        [ -z "$has_capture" ] && return
+        echo "  [$node] IH ring overflow captured since ${CUTOFF}, not in dmesg" >&2
+        emit_finding "dmesg_log" "$node" "$pod" "" "" \
+            "IH ring overflow recorded by ih-trace since ${CUTOFF}. No matching line was read from the kernel log." \
+            "$(grep "ring buffer overflow" <<< "$ih_events" | tr -d '`')" "$ih_events"
+        return
+    fi
+
+    if [ -z "$has_capture" ] && ! grep -q "ih ring buffer overflow" <<< "$matched"; then
+        ih_events=""
+    fi
 
     local match_count snippet
     match_count=$(grep -c . <<< "$matched")
@@ -177,7 +211,7 @@ for line in lines[2:]:
     echo "  [$node] ${match_count} dmesg line(s) matching failure pattern since ${CUTOFF}" >&2
     emit_finding "dmesg_log" "$node" "$pod" "" "" \
         "${match_count} matching dmesg line(s) since ${CUTOFF} (showing up to 50)" \
-        "$snippet"
+        "$snippet" "$ih_events"
 }
 
 pods_info=$(kubectl get pods -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{.spec.nodeName}{"|"}{.status.phase}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}' 2>/dev/null)
@@ -292,3 +326,15 @@ while IFS='|' read -r name node phase deletion_ts; do
         check_node_dmesg "$node" "$name"
     fi
 done <<< "$pods_info"
+
+# Nodes without a usable worker pod, which an overflow can cause.
+trace_pods=$(kubectl get pods -n "$NS" -l app=ih-trace --field-selector status.phase=Running \
+    -o jsonpath='{range .items[*]}{.spec.nodeName}{"|"}{.metadata.name}{"\n"}{end}' 2>/dev/null)
+while IFS='|' read -r node name; do
+    if [ -z "$node" ] || [ -n "${DMESG_CHECKED[$node]:-}" ]; then
+        continue
+    fi
+    DMESG_CHECKED["$node"]=1
+    echo "===== $name (node=$node, no usable worker pod) =====" >&2
+    check_node_dmesg "$node" "$name"
+done <<< "$trace_pods"
