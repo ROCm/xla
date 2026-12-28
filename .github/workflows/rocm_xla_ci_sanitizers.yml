@@ -64,6 +64,7 @@ jobs:
       COMMON_ARGS: >-
         --config=rocm_ci_hermetic
         --config=rocm_rbe_dev
+        --config=rocm_rbe_dynamic
         --remote_upload_local_results=false
         --local_test_jobs=4
         --jobs=50
