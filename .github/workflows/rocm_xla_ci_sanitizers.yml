@@ -83,7 +83,12 @@ jobs:
           - name: "asan"
             configs:
               - "--config=asan"
-            excludes: []
+            # Excluded: SEGV at exit from a use-after-free in ROCm clr's
+            # __hipUnregisterFatBinary vs. RuntimeTearDown (not an XLA bug).
+            # ASan suppressions can't silence a SEGV. Remove once clr is
+            # fixed: https://github.com/ROCm/xla/issues/1625
+            excludes:
+              - "-//xla/stream_executor/rocm:rocm_vmm_allocator_test"
           - name: "tsan"
             configs:
               - "--config=tsan"
