@@ -81,6 +81,7 @@ on:
       - "build_tools/rocm/validate_proposed_fix.sh"
       - "build_tools/rocm/capture_fix_patch.sh"
       - "build_tools/rocm/check_rbe_node_health.sh"
+      - "build_tools/rocm/collect_ih_overflow_events.sh"
       - "build_tools/rocm/detect_node_health_duplicates.sh"
       - "build_tools/rocm/report_node_health_findings.sh"
       - "build_tools/rocm/get_infra_issue_team.sh"
