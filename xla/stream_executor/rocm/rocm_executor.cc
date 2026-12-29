@@ -228,6 +228,15 @@ absl::Status EnablePeerAccess(Context* from, Context* to) {
     return absl::OkStatus();  // A device can always access its own memory.
   }
 
+  // Without a P2P link hipDeviceEnablePeerAccess fails and sets HIP's
+  // per-thread last error. hipDeviceCanAccessPeer reports it without failing.
+  if (!CanEnablePeerAccess(from, to)) {
+    return absl::InternalError(
+        absl::StrFormat("failed to enable peer access from %d to %d: no P2P "
+                        "link between the devices",
+                        from->device_ordinal(), to->device_ordinal()));
+  }
+
   ScopedActivateContext activated(from);
   hipError_t result =
       hipDeviceEnablePeerAccess(to->device_ordinal(), 0 /* = flags */);
