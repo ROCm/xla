@@ -41,6 +41,47 @@ answer "how fast is this module, and did it regress?"
 > which is a synthetic HIP-runtime latency benchmark. This tool instead replays
 > **real HLO modules** from real models.
 
+## Building `multihost_hlo_runner`
+
+The tool ships with XLA and is built with Bazel from an XLA checkout. For ROCm:
+
+```bash
+bazel build -c opt --config=rocm \
+  //xla/tools/multihost_hlo_runner:hlo_runner_main
+```
+
+The resulting binary is `bazel-bin/xla/tools/multihost_hlo_runner/hlo_runner_main`
+(referred to below simply as `multihost_hlo_runner`).
+
+## Usage
+
+In most cases use [`run_hlo_eval.sh`](#automated-run_hlo_evalsh), or
+[`rbe_hlo_eval.sh`](#on-rocm-rbe-rbe_hlo_evalsh) on RBE, which pick the flags
+below per leaf. By hand, profile one leaf and append the averaged timings to a
+CSV (the path is given **without** `.csv`, which is added automatically):
+
+```bash
+./multihost_hlo_runner \
+  --device_type=gpu \
+  --num_partitions=8 --use_spmd_partitioning --use_shardy_partitioner \
+  --hlo_argument_mode=uninitialized \
+  --profile_execution=true \
+  --append_profile_to_csv_file=results/llama3_8b_inference_8gpu \
+  hlo_eval_tools/large_language_models/llama3_8b/inference/8gpu/*.txt
+```
+
+- **Multi-GPU leaves (`<N>gpu/`, N > 1) need `--num_partitions=N
+  --use_spmd_partitioning --use_shardy_partitioner`** and N visible GPUs; the
+  runner does not take the partition count from the module. The modules carry
+  `xla.sdy.*` custom calls, so they need Shardy (GSPMD alone `RET_CHECK`s), and
+  `--use_shardy_partitioner` without `--use_spmd_partitioning` partitions
+  nothing: every device runs the whole module. Omit all three for `1gpu/`.
+- `--hlo_argument_mode=uninitialized` skips random input generation, which
+  greatly reduces startup time for the large modules.
+- `--profile_execution=true` enables per-module timing;
+  `--append_profile_to_csv_file=<path>` writes it to `<path>.csv` (prefixed
+  with the task id in a multi-node run). See [CSV output](#csv-output).
+
 ## Where the HLO dumps come from
 
 Run your JAX / TF model with XLA HLO dumping enabled and collect the
@@ -71,25 +112,21 @@ subdirectories respectively.
 
 ## Directory layout
 
-Models are grouped into category folders; each model has a `training/` directory
-and an `inference/` directory that is further split by device count
-(`1gpu/`, `2gpu/`, `4gpu/`, `8gpu/`); the FP8 variants have a `training/`
-directory only:
+Models are grouped into category folders; each model has a `training/` and an
+`inference/` directory, both split by device count. The FP8 variants have
+`training/` only, and four `state_space_models/` algorithms `inference/` only:
 
 ```
 hlo_eval_tools/
   <category>/
     <model>/
       training/               # training step (fwd + bwd + optimizer)
+        1gpu/                 # single device (no sharding)
+        2gpu/  4gpu/  8gpu/   # multi-GPU (see "Multi-GPU inference")
       inference/
-        1gpu/                 # single-device inference (no sharding)
-        2gpu/  4gpu/  8gpu/   # multi-GPU inference (see "Multi-GPU inference")
+        1gpu/
+        2gpu/  4gpu/  8gpu/
 ```
-
-`training/` is split by device count exactly like `inference/`: every model is
-dumped at 1, 2, 4 and 8 GPUs under `training/<N>gpu/`. The four
-`state_space_models/` algorithms with no training workload are the only
-exception, and they have no `training/` leaf at all.
 
 The intended set of model directories is:
 
@@ -130,7 +167,7 @@ hlo_eval_tools/
     hmm_filter_parallel/inference/
     hmm_smoother_parallel/inference/
     lgssm_filter_parallel/inference/
-    lgssm_sgd/{training}/
+    lgssm_sgd/training/
     lgssm_smoother_parallel/inference/
 ```
 
@@ -156,22 +193,9 @@ process cannot resolve those handlers and fails outright:
 ```
 NOT_FOUND: No FFI handler registered for hipsolver_potrf_ffi on a platform ROCM
 ```
-A workaround is to, instead of JAX custom calls, use XLA native ops. Do note that this means we are effectively not testing the original workload, and that execution time is in most cases worse when using native ops. The problematic models and slowdowns are shown in table below:
-
-| Module | Slowdown (native-op vs. FFI) |
-  | --- | ---: |
-  | `lgssm_sgd` | 1.49x |
-  | `lgssm_filter_parallel` | 2.30x |
-  | `lgssm_smoother_parallel` | 3.21x |
-
-> **These slowdowns predate the current modules.** They were measured against
-> the original native-op substitution, which expanded LU by hand. All three
-> models were later re-dumped at 1/2/4/8 GPUs, substituting Cholesky for
-> `jnp.linalg.slogdet` / `jnp.linalg.solve` instead. That is still native ops
-> and still custom-call free, but it is a much cheaper substitution: the
-> current `lgssm_filter_parallel` module is 4751 ops against the original's
-> 16929, and `lgssm_smoother_parallel` 5275 against 17453. Re-measure before
-> quoting these ratios.
+A workaround is to use `jnp.linalg.slogdet` / `jnp.linalg.solve` (via a
+native-op Cholesky) instead of the custom calls. The caveat is that we no
+longer measure the exact original workload.
 
 The Vision-language / multimodal models (plus `vit` and `mlp_mixer`) are drawn
 from Google Research's [`big_vision`](https://github.com/google-research/big_vision)
@@ -192,10 +216,12 @@ The **Training** and **Inference** columns give the **GPU counts** each workload
 was dumped at (not module counts). Both workloads are dumped separately at each
 listed count, under `training/<N>gpu/` and `inference/<N>gpu/`.
 
-Provenance: dumped with a from-source build of ROCm JAX/XLA (`jax 0.10.2` built
-against the `rocm-jaxlib-v0.10.2` XLA branch) on a gfx950 node; the three FP8
-variants were dumped later, with the released `jax` 0.10.2 wheels (see
-[FP8 training modules](#fp8-training-modules)). Scope is
+Provenance: most modules were dumped with `jax` 0.10.2 (a from-source build
+against `rocm-jaxlib-v0.10.2`, or for the FP8 variants the released wheels), and
+the `state_space_models/` ones with a source-built `jax` 0.12.1. The JAX version
+only matters for reproducing a dump byte for byte: the
+[StableHLO portable artifacts](#stablehlo-portable-artifacts-input_formatstablehlo)
+replay on any runner within StableHLO's compatibility window. Scope is
 compilation-only — synthetic inputs and randomly-initialized weights are enough to
 emit the `before_optimizations` HLO, so no trained checkpoints or datasets are
 needed. All training is dumped at 1, 2, 4 and 8 GPUs with FSDP sharding.
@@ -389,8 +415,8 @@ Known gaps and caveats:
 - `flan_t5_large`, `lgssm_sgd` and the two `lgssm_*_parallel` algorithms have
   their 1-GPU module regenerated the same way as their 2/4/8 siblings,
   so all four device counts of each are directly comparable. For the two
-  `lgssm_*_parallel` ones this replaced a markedly heavier module -- see the
-  note under the native-op table above.
+  `lgssm_*_parallel` ones this replaced a markedly heavier module (see the
+  native-op table above).
 - **`gemma3_4b`'s 8-GPU inference modules describe a different network from its
   1/2/4-GPU ones.** Stock gemma3-4b is GQA with 8 query heads over
   `base_num_kv_heads: 4`, and inference for the MaxText LLMs is tensor-parallel,
@@ -559,61 +585,7 @@ Multi-GPU coverage is complete (1/2/4/8 for every model) except:
 (the default naive cache mis-sizes the 192-wide MLA key against a 128-wide
 buffer); with that flag it dumps cleanly at 1/2/4/8 GPUs.
 
-## Building `multihost_hlo_runner`
-
-The tool ships with XLA and is built with Bazel from an XLA checkout. For ROCm:
-
-```bash
-bazel build -c opt --config=rocm \
-  //xla/tools/multihost_hlo_runner:hlo_runner_main
-```
-
-The resulting binary is `bazel-bin/xla/tools/multihost_hlo_runner/hlo_runner_main`
-(referred to below simply as `multihost_hlo_runner`).
-
-## Usage
-
-Profile every HLO module in one model directory and append the averaged timings
-to a CSV. Note that the CSV path is given **without** the `.csv` extension — it is
-added automatically:
-
-```bash
-./multihost_hlo_runner \
-  --device_type=gpu \
-  --num_partitions=8 --use_spmd_partitioning --use_shardy_partitioner \
-  --hlo_argument_mode=uninitialized \
-  --profile_execution=true \
-  --append_profile_to_csv_file=results/llama3_8b_inference_8gpu \
-  hlo_eval_tools/large_language_models/llama3_8b/inference/8gpu/*.txt
-```
-
-(The collected modules are `*.before_optimizations.txt`; adjust the glob to
-`*.hlo` if you add modules in that format.)
-
-**Multi-GPU modules need explicit flags.** The runner takes the device/partition
-count from `--num_partitions` (default 1), **not** from the module. So for any
-module with `num_partitions=N > 1` — the `inference/<N>gpu/` leaves and the
-8-GPU MaxText LLM `training/` modules — you must pass `--num_partitions=N
---use_spmd_partitioning --use_shardy_partitioner` (and have N GPUs visible). The
-runner partitions a module only with `--use_spmd_partitioning`;
-`--use_shardy_partitioner` makes it partition with **Shardy**, which these modules
-need because JAX lowered them with Shardy: they contain `xla.sdy.*` custom calls,
-on which the GSPMD path (`--use_spmd_partitioning` alone) `RET_CHECK`s.
-`--use_shardy_partitioner` alone partitions nothing: the GPU client then compiles
-the whole module for every device, so each device holds the full arrays and runs
-the full computation, without collectives. Omit the partition flags for the
-single-device (`1gpu`, and the 1-GPU `training/`) modules.
-
-`--hlo_argument_mode=uninitialized` is recommended for every run: it feeds
-uninitialized argument buffers instead of generating random inputs, which greatly
-reduces startup time for the large LLM / diffusion modules.
-
-- `--profile_execution=true` enables execution profiling and per-module timing.
-- `--append_profile_to_csv_file=<path>` redirects the averaged timings to
-  `<path>.csv`. In a multi-node run the file name is prefixed with the task id so
-  each node writes its own file (no collisions on a shared filesystem).
-- The trailing positional arguments are the HLO files to run (a glob expands to
-  one module per file).
+## Scripts
 
 ### Automated: `run_hlo_eval.sh`
 
@@ -1192,32 +1164,6 @@ It is a post-processing tool and does not build XLA or rerun HLOs.
 
 Set `ROCR_VISIBLE_DEVICES=<physical-device>` before the campaign command when a
 specific physical GPU must be selected.
-
-### Manual equivalent
-
-The script automates exactly this loop — one CSV per model **and** workload:
-
-```bash
-# Auto-discover every training and inference/<N>gpu leaf and write one CSV each,
-# e.g. results/large_language_models_llama3_8b_inference_8gpu.csv.
-# The partition count is read from each module's header (num_partitions=N), so
-# this correctly handles both the multi-GPU inference leaves and the 8-GPU LLM
-# training modules; N GPUs must be visible for the multi-GPU runs.
-for leaf in hlo_eval_tools/*/*/training hlo_eval_tools/*/*/inference/*gpu; do
-  files=("$leaf"/*.txt)
-  # Skip empty leaf dirs (e.g. gemma3_4b/inference/8gpu).
-  [ -e "${files[0]}" ] || continue
-  n=$(grep -oE 'num_partitions=[0-9]+' "${files[0]}" | head -1 | cut -d= -f2)
-  n=${n:-1}
-  spmd=""; [ "$n" -gt 1 ] && spmd="--num_partitions=$n --use_spmd_partitioning --use_shardy_partitioner"
-  csv="results/$(echo "${leaf#hlo_eval_tools/}" | tr '/' '_')"
-  ./multihost_hlo_runner \
-    --device_type=gpu $spmd --hlo_argument_mode=uninitialized \
-    --profile_execution=true \
-    --append_profile_to_csv_file="$csv" \
-    "${files[@]}"
-done
-```
 
 ## CSV output
 
