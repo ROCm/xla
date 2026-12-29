@@ -75,9 +75,10 @@ def main():
         for n, (cat, rec, j, res) in enumerate(ex.map(work, picks), 1):
             if res is None:
                 continue
-            out.write(json.dumps({"cat": cat, "repo": rec["repo"], "run_id": rec["run"]["id"],
-                                  "job_id": j["id"], "job": j["name"], "completed_at": j["completed_at"],
-                                  **res}) + "\n")
+            # repo, run_id and the job name are not read by anything; the
+            # category and the job id identify a sample well enough.
+            out.write(json.dumps({"cat": cat, "job_id": j["id"],
+                                  "completed_at": j["completed_at"], **res}) + "\n")
             if n % 50 == 0:
                 print(f"  {n}/{len(picks)}", flush=True)
     print("done", flush=True)

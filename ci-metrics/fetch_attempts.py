@@ -12,7 +12,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 from collect import get, slim_run
-from metrics_lib import load
+from metrics_lib import JOB_KEYS, STEP_KEYS, load
 
 
 def fetch(rec, n):
@@ -25,11 +25,9 @@ def fetch(rec, n):
         if len(jobs) >= d["total_count"] or not d["jobs"]:
             break
         page += 1
-    keep = ["id", "name", "labels", "runner_name", "runner_group_name", "status", "conclusion",
-            "created_at", "started_at", "completed_at", "run_attempt"]
-    return {"repo": repo, "workflow": rec["workflow"], "lane": rec["lane"], "run": slim_run(run),
-            "jobs": [{**{k: j.get(k) for k in keep},
-                      "steps": [{k: s.get(k) for k in ("number", "name", "conclusion", "started_at", "completed_at")}
+    return {"repo": repo, "workflow": rec["workflow"], "run": slim_run(run),
+            "jobs": [{**{k: j.get(k) for k in JOB_KEYS},
+                      "steps": [{k: s.get(k) for k in STEP_KEYS}
                                 for s in j.get("steps") or []]} for j in jobs]}
 
 

@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from metrics_lib import REPOS
+from metrics_lib import JOB_KEYS, REPOS, RUN_KEYS, STEP_KEYS
 
 
 def _workflows():
@@ -104,12 +104,6 @@ def list_runs(repo, wf, since, until):
     return runs
 
 
-RUN_KEYS = ["id", "name", "path", "event", "head_sha", "head_branch", "run_attempt",
-            "created_at", "run_started_at", "updated_at", "status", "conclusion"]
-JOB_KEYS = ["id", "name", "labels", "runner_name", "runner_group_name", "status",
-            "conclusion", "created_at", "started_at", "completed_at", "run_attempt"]
-
-
 def slim_run(r):
     d = {k: r.get(k) for k in RUN_KEYS}
     d["prs"] = [p["number"] for p in r.get("pull_requests") or []]
@@ -127,8 +121,7 @@ def fetch_jobs(repo, run_id):
     out = []
     for j in jobs:
         s = {k: j.get(k) for k in JOB_KEYS}
-        s["steps"] = [{k: st.get(k) for k in ("number", "name", "conclusion", "started_at", "completed_at")}
-                      for st in j.get("steps") or []]
+        s["steps"] = [{k: st.get(k) for k in STEP_KEYS} for st in j.get("steps") or []]
         out.append(s)
     return out
 
@@ -186,7 +179,7 @@ def main():
             with ThreadPoolExecutor(a.workers) as ex:
                 for fut in as_completed([ex.submit(work, r) for r in todo]):
                     r, jobs = fut.result()
-                    rec = {"repo": repo, "workflow": wf, "lane": lane, "run": slim_run(r), "jobs": jobs}
+                    rec = {"repo": repo, "workflow": wf, "run": slim_run(r), "jobs": jobs}
                     with wlock:
                         out.write(json.dumps(rec) + "\n")
                         out.flush()

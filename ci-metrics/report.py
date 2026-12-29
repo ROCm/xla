@@ -3,11 +3,15 @@
 
 Full pipeline (all steps resumable; ~1.5h wall, bounded by the 5000/h API budget):
 
-  D=DATA_DIR; S=2026-09-22T15:00; U=2026-09-29T15:00         # UTC, Tuesday to Tuesday
-  python3 collect.py        --since $S --until $U --out $D   # runs + jobs + steps
-  python3 fetch_attempts.py --data $D                        # earlier attempts of re-runs
-  python3 sample_logs.py    --data $D                        # test counts, critical path
-  python3 report.py         --data $D --since $S --until $U --md OUT.md [--baseline BASE.json]
+  D=$(mktemp -d); S=2026-09-22T15:00; U=2026-09-29T15:00     # UTC, Tuesday to Tuesday
+  python3 collect.py        --since $S --until $U --out $D/data/$STAMP
+  python3 fetch_attempts.py --data $D/data/$STAMP            # earlier attempts of re-runs
+  python3 sample_logs.py    --data $D/data/$STAMP            # test counts, critical path
+  python3 build_db.py       --data $D --out ci_metrics.db --append
+  python3 report.py         --db ci_metrics.db --since $S --until $U --md OUT.md
+
+The collectors still write JSON; it is how a night's data reaches the database,
+and it is thrown away afterwards rather than committed.
 
 The report is GitHub-flavoured Markdown, rendered directly: one section per repo
 from REPOS, then the shared infrastructure sections.
@@ -28,7 +32,8 @@ import statistics
 import jinja2
 
 from metrics_lib import (ALL_LANES, CDT, LANES, NIGHTLY_WORKFLOWS, PHASES, REPO_BY_SHORT, REPOS, carried_over,
-                         cov_key, is_do, job_phases, lane_key, load, nightly_kind, test_step_seconds, ts)
+                         cov_key, is_do, job_phases, lane_key, nightly_kind, test_step_seconds, ts)
+from sources import open_source
 
 SIGNAL = ("success", "failure", "timed_out")
 
@@ -61,10 +66,9 @@ def hour(t):
 
 # ---- data model ------------------------------------------------------------
 
-def build(data_dir):
-    recs = list(load(data_dir))
-    ap = os.path.join(data_dir, "attempts.jsonl")
-    earlier = [json.loads(l) for l in open(ap)] if os.path.exists(ap) else []
+def build(src):
+    recs = list(src.records())
+    earlier = src.attempts()
     do_jobs = []
     for rec in recs:
         for j in rec["jobs"]:
@@ -176,15 +180,14 @@ def build(data_dir):
     nv_arrivals = collections.Counter(hour(ts(j["created_at"])) for key in ("jax_nv", "xla_nv")
                                       for _, j in lane_jobs_all[key] if j["created_at"])
 
-    return {"data_dir": data_dir, "recs": recs, "do_jobs": do_jobs, "arrivals": arrivals, "peak": peak, "nominal": nominal,
+    return {"source": src, "recs": recs, "do_jobs": do_jobs, "arrivals": arrivals, "peak": peak, "nominal": nominal,
             "band": band, "commits": commits, "unsignalled": unsignalled, "approval": approval,
             "lane_jobs": lane_jobs_all, "nv_arrivals": nv_arrivals,
             "nightly": nightly, "nightly_test_steps": nightly_test_steps}
 
 
-def load_logs(data_dir):
-    p = os.path.join(data_dir, "logs.jsonl")
-    return [json.loads(l) for l in open(p)] if os.path.exists(p) else []
+def load_logs(src):
+    return src.logs()
 
 
 # ---- rendering --------------------------------------------------------------
@@ -597,9 +600,9 @@ def band_data(m, cov, R):
 
 
 def lookup_pr(m, repo, sha):
-    """Fork-PR runs carry no pull_requests; resolve via the commit, cached in the data dir."""
-    path = os.path.join(m["data_dir"], "pr_lookup.json")
-    cache = json.load(open(path)) if os.path.exists(path) else {}
+    """Fork-PR runs carry no pull_requests; resolve via the commit, cached in the source."""
+    src = m["source"]
+    cache = src.pr_lookup()
     k = f"{repo}@{sha}"
     if k not in cache:
         try:
@@ -608,8 +611,7 @@ def lookup_pr(m, repo, sha):
             cache[k] = prs[0]["number"] if prs else None
         except Exception:
             return None
-        with open(path, "w") as f:
-            json.dump(cache, f)
+        src.save_pr_lookup(cache)
     return cache[k]
 
 
@@ -835,15 +837,18 @@ def changes_data(m, cov, base):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", required=True)
+    ap.add_argument("--db", required=True, help="the ci-metrics database")
+    ap.add_argument("--snapshot", help="which snapshot to report on; "
+                                       "defaults to the newest in --db")
     ap.add_argument("--md", required=True, help="path of the Markdown report to write")
     ap.add_argument("--json", help="also write the report's figures as JSON, for --baseline next time")
     ap.add_argument("--since", required=True)
     ap.add_argument("--until", required=True)
     ap.add_argument("--baseline", help="JSON with an earlier report's figures; enables 'Changes since'")
     a = ap.parse_args()
-    m = build(a.data)
-    logs = load_logs(a.data)
+    src = open_source(a.db, a.snapshot)
+    m = build(src)
+    logs = load_logs(src)
     since = dt.datetime.fromisoformat(a.since)
     until = dt.datetime.fromisoformat(a.until)
     base = json.load(open(a.baseline)) if a.baseline else None

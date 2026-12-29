@@ -7,7 +7,7 @@
 # the others:
 #
 #   _pages/scaling-book   the scaling book (Jekyll)
-#   _pages/ci-metrics     presubmit CI health, from the ci-metrics-data branch
+#   _pages/ci-metrics     presubmit CI health, from the ci-metrics-db branch
 #   _pages/perf-metrics   benchmark results, from the perf-metrics-data branch
 #   _pages/rbe-metrics    Buildbarn RBE health, from the rbe-metrics-data branch
 #
@@ -31,9 +31,9 @@ inputs:
     description: The base_path output of actions/configure-pages.
     required: true
   data_branch:
-    description: Branch holding the published ci-metrics snapshots.
+    description: Branch holding the published ci-metrics database.
     required: false
-    default: ci-metrics-data
+    default: ci-metrics-db
   perf_data_branch:
     description: Branch holding the published perf-metrics runs.
     required: false
@@ -75,9 +75,9 @@ runs:
       uses: actions/checkout@v5
       with:
         ref: ${{ inputs.data_branch }}
-        path: ci-metrics-data
-        # Only the snapshots are needed, and only at their latest state.
-        sparse-checkout: data
+        path: ci-metrics-db
+        # Only the database is needed, and only at its latest state.
+        sparse-checkout: db
         fetch-depth: 1
         persist-credentials: false
 
@@ -86,8 +86,9 @@ runs:
       # trends.py imports report.build() so that a figure on the dashboard
       # means what the same figure means in the nightly Markdown report. That
       # makes report.py's own import of Jinja2 a dependency here too, even
-      # though only build() -- which does no rendering -- is called.
-      run: pip install 'jinja2>=3.1'
+      # though only build() -- which does no rendering -- is called. duckdb is
+      # what the published archive is stored in.
+      run: pip install 'jinja2>=3.1' duckdb
 
     - name: Build the trend series
       shell: bash
@@ -96,8 +97,8 @@ runs:
         set -euo pipefail
         mkdir -p "$GITHUB_WORKSPACE/_pages/ci-metrics"
         python3 trends.py \
-          --data "$GITHUB_WORKSPACE/ci-metrics-data/data" \
-          --out  "$GITHUB_WORKSPACE/_pages/ci-metrics/trends.json"
+          --db  "$GITHUB_WORKSPACE/ci-metrics-db/db" \
+          --out "$GITHUB_WORKSPACE/_pages/ci-metrics/trends.json"
 
     - name: Place the dashboard at /ci-metrics
       shell: bash

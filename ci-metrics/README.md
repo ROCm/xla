@@ -12,7 +12,8 @@ EngFlow, DO dashboards or other internal systems.
 
 - Python 3.10 or newer (tested on 3.10). `collect.py`, `fetch_attempts.py` and
   `sample_logs.py` are standard library only; `report.py` needs Jinja2 to render
-  the template: `pip install 'jinja2>=3.1'`.
+  the template and everything that touches the archive needs DuckDB:
+  `pip install 'jinja2>=3.1' duckdb`.
 - `gh` CLI, logged in (tested with 2.97). The scripts take the token from
   `$GH_TOKEN` / `$GITHUB_TOKEN`, or from `gh auth token`. Read access to public
   repos is enough.
@@ -22,16 +23,28 @@ EngFlow, DO dashboards or other internal systems.
 
 ## Run it
 
-Pick a Tuesday-to-Tuesday window in UTC (the reports so far use 15:00 UTC) and an
-empty data directory:
+Pick a Tuesday-to-Tuesday window in UTC (the reports so far use 15:00 UTC). The
+collectors write JSON into a scratch directory; `build_db.py` ingests it and the
+directory is thrown away.
 
 ```bash
-D=~/ci-metrics-data/2026-10-13 S=2026-10-06T15:00 U=2026-10-13T15:00
-python3 collect.py        --since $S --until $U --out $D
-python3 fetch_attempts.py --data $D
-python3 sample_logs.py    --data $D
-python3 report.py         --data $D --since $S --until $U --md report.md --json report.json
+D=$(mktemp -d) STAMP=20261013T150000Z S=2026-10-06T15:00 U=2026-10-13T15:00
+python3 collect.py          --since $S --until $U --out $D/data/$STAMP
+python3 fetch_attempts.py   --data $D/data/$STAMP
+python3 sample_logs.py      --data $D/data/$STAMP
+python3 build_db.py         --data $D --partition-dir db
+python3 verify_roundtrip.py --db db --data $D      # before $D goes away
+python3 report.py           --db db --since $S --until $U \
+                            --md report.md --json report.json
+rm -rf $D
 ```
+
+`report.py` reports on the newest snapshot unless `--snapshot <stamp>` names
+another; `trends.py --db db` rolls up all of them.
+
+Run `verify_roundtrip.py` while the directory still exists: it is the only
+moment the JSON and the database can be compared, and a non-zero exit means do
+not commit the database.
 
 The report is GitHub-flavoured Markdown, and **the whole document lives in
 `templates/report.md.j2`** — every heading, sentence, table and piece of markup.
@@ -58,23 +71,85 @@ Two conventions in the template are worth knowing:
 Rendering uses `StrictUndefined`, so a name the template asks for and the data
 does not carry raises an error rather than silently blanking a figure.
 
-`report.py` only reads the data directory (plus a few cached API lookups for
-fork-PR numbers), so you can re-run it as often as you like while editing.
+`report.py` only reads the database (plus a few cached API lookups for fork-PR
+numbers), so you can re-run it as often as you like while editing.
 
 For this nightly previous day to current timestamp is used as time window
 
 ## What each script does
 
-| Script | Role | Writes to the data dir |
+| Script | Role | Writes |
 |---|---|---|
 | `collect.py` | Fetches every run of the six workflows in `WORKFLOWS`, with each job's queue/start/end and per-step timestamps. | `jobs.jsonl`, `runs--<repo>--<workflow>.json` |
 | `fetch_attempts.py` | Fetches earlier attempts of re-run PR runs; `collect.py` only stores the latest attempt, and a failed first attempt is already a signal. | `attempts.jsonl` |
 | `sample_logs.py` | Downloads a random sample of job logs and parses bazel's `Executed X out of Y tests` and `Elapsed time / Critical Path` lines. | `logs.jsonl` |
-| `metrics_lib.py` | `REPOS` (the repo/lane config) plus shared definitions: how a step maps to a phase, the time zone. Every CI naming convention lives here. | - |
+| `metrics_lib.py` | `REPOS` (the repo/lane config) plus shared definitions: `RUN_KEYS`/`JOB_KEYS`/`STEP_KEYS` (the fields collected at all), how a step maps to a phase, the time zone. Every CI naming convention lives here. | - |
 | `report.py` | Computes all statistics (`build()`) and fills the templates (`render()`). | `pr_lookup.json` (cache) |
 | `templates/*.md` | The document structure: `report.md` (whole report), `repo_section.md` (one repo), `same_commit.md`. | - |
 | `trends.py` | Rolls *every* published snapshot up into one day-by-day series for the web dashboard. Calls `report.build()` for the timing series and the p90 tail, and reads the sampled `logs.jsonl` and the cached `pr_lookup.json` for the test counts and PR numbers, so it adds no definitions of its own. | `trends.json` |
 | `site/*` | The dashboard: `index.html`, `app.js`, `styles.css`. Plain SVG, no dependencies. | - |
+| `sources.py` | `DbSource`: reads one snapshot back out of the DuckDB archive, as the structures the collectors wrote. Bulk-fetches per snapshot, because DuckDB holds one result set per connection and a query per run would be both slow and wrong. The only input path the reports have. | - |
+| `build_db.py` | Ingests a collected `data/<stamp>/` directory (`--data`) into the archive, through a SQLite staging copy, publishing DuckDB. `--partition-dir` rolls over by size and is what the nightly runs. | `db/*.duckdb` |
+| `verify_roundtrip.py` | Regenerates every snapshot from the database and diffs it against the original JSON. | - |
+
+## What is collected
+
+`RUN_KEYS`, `JOB_KEYS` and `STEP_KEYS` in `metrics_lib.py` are the whole field
+set: what the report and the dashboard read, and nothing else. Everything else
+GitHub returns is discarded at collection.
+
+What was dropped, and what it cost in the archive that kept it:
+
+| Dropped | Cost | Why |
+|---|---|---|
+| `job.runner_name`, `job.runner_group_name` | 30.5 MB | 321k distinct strings; lane membership comes from `labels` |
+| `step.conclusion` | 6.5 MB | phases use the step name and its timings |
+| `run.name`, `run.status`, `run.updated_at` | 0.8 MB | `conclusion` is the signal, `run_started_at` the clock |
+| `job.status` | | `conclusion` is what is read |
+| `record.lane` | | redundant with (repo, workflow) |
+| `runs--*.json` entirely | 1,135 MB of JSON | collect.py's resume cache; its extra fields (commit messages, actors, referenced workflows, PR base/head) were archival only |
+
+That is 146 MB down to 93 MB over the same 82 snapshots, with `report.py` and
+`trends.py` producing byte-identical output -- verified against the pre-cull
+code reading the pre-cull JSON, for every snapshot.
+
+Adding a field back means adding it to `metrics_lib`, to `build_db.py`'s schema
+and to `sources.py`, then rebuilding. Historical values only come back if the
+window they were collected in is still inside GitHub's 90-day retention, or if
+the retired `ci-metrics-data` branch is still around to rebuild from.
+
+## The database
+
+The archive is the only thing the reports read. `report.py --db db` reports on
+its newest snapshot, `--snapshot <stamp>` picks another, and `trends.py --db db`
+rolls up every snapshot in it. Either takes a single file or the directory.
+
+It replaced a branch of committed JSON snapshots, and the switch was made
+provable rather than assumed: for all 82 snapshots that branch held, the
+records read back out of the database compared equal to the JSON, and
+`report.py` and `trends.py` produced byte-identical output from either. The
+one-time seed, for reference:
+
+```bash
+python3 build_db.py --repo . --ref <ref holding data/> --partition-dir db
+python3 verify_roundtrip.py --db db --repo . --ref <same ref>
+```
+
+Two properties the build depends on, both worth a test before changing it:
+
+- **It is deterministic.** Keys are handed out in first-seen order, so
+  rebuilding with one more snapshot leaves every earlier row where it was.
+  That is what keeps the nightly git delta at a quarter of a megabyte instead
+  of the whole file.
+- **It is append-mostly.** No `UNIQUE` index on `str.s` or `job.job_id` —
+  uniqueness is enforced in the builder's memory instead, because a btree keyed
+  by the string would scatter each night's new rows across the whole file.
+  `--append` also skips `VACUUM` for the same reason.
+
+A run, job or step re-sighted in a later window can have moved on
+(`in_progress` to `completed`). The `run`/`job` rows carry the final state and
+the `*_snapshot` tables carry what each window actually saw, so a snapshot
+reproduces exactly while analysis still gets the finished answer.
 
 ## The trend dashboard
 
@@ -94,8 +169,8 @@ to <https://rocm.github.io/xla/ci-metrics/> after every nightly.
 > side by side in the [root README](../README.md#dashboards).
 
 ```bash
-git clone --branch ci-metrics-data --depth 1 <repo> /tmp/ci-data
-python3 trends.py --data /tmp/ci-data/data --out site/trends.json
+git clone --branch ci-metrics-db --depth 1 <repo> /tmp/ci-db
+python3 trends.py --db /tmp/ci-db/db --out site/trends.json
 python3 -m http.server -d site 8000     # then open localhost:8000
 ```
 

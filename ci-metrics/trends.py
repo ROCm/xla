@@ -5,7 +5,7 @@
 It reuses `report.build()` unchanged, so a metric means here exactly what it
 means in the Markdown report -- nothing is redefined.
 
-  python3 trends.py --data <ci-metrics-data checkout>/data --out trends.json
+  python3 trends.py --db ci_metrics.db --out trends.json
 
 The nightly publishes one `data/<stamp>/` snapshot per run, each covering the
 24h before it. Those windows overlap, and the overlap is uneven: six snapshots
@@ -37,6 +37,7 @@ import os
 
 from metrics_lib import ALL_LANES, CDT, PHASES, REPO_BY_SHORT, ts
 from report import build, load_logs, pct
+from sources import DbSource, snapshots_of
 
 # The lanes the dashboard plots, in a fixed order. The order is also the
 # categorical colour order on the page, so a lane keeps its hue no matter how
@@ -84,15 +85,20 @@ def test_cats():
 TEST_CATS = test_cats()
 
 
-def snapshots(data_dir, window_days=None):
-    """The snapshot directories to read, oldest first.
+def snapshot_names(db):
+    """Every snapshot the database holds, oldest first.
 
     Names are `<stamp>` as the nightly writes them (`20261103T034845Z`), so a
-    lexical sort is chronological. `window_days` trims the read to recent
-    snapshots, which is what lets a caller sparse-checkout only those.
+    lexical sort is chronological.
     """
-    names = sorted(n for n in os.listdir(data_dir)
-                   if os.path.isdir(os.path.join(data_dir, n)))
+    return sorted(snapshots_of(db))
+
+
+def snapshots(names, window_days=None):
+    """Trim a snapshot list to the recent window.
+
+    That is what lets a caller sparse-checkout only the snapshots it needs.
+    """
     if window_days is not None:
         cut = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=window_days)
         keep = []
@@ -107,7 +113,7 @@ def snapshots(data_dir, window_days=None):
     return names
 
 
-def pool(data_dir, names):
+def pool(src_for, names):
     """Every commit each snapshot saw, deduplicated by (lane, head sha).
 
     The first snapshot to report a commit wins. Snapshots are read oldest
@@ -116,14 +122,14 @@ def pool(data_dir, names):
     """
     seen = {lane: {} for lane in LANES}
     for name in names:
-        m = build(os.path.join(data_dir, name))
+        m = build(src_for(name))
         for lane in LANES:
             for c in m["commits"][lane]:
                 seen[lane].setdefault(c["sha"], c)
     return seen
 
 
-def pr_index(data_dir, names):
+def pr_index(src_for, names):
     """Every `<repo>@<sha> -> PR number` the snapshots resolved, merged.
 
     A run triggered by a branch PR names its PR; a fork PR's run does not, and
@@ -134,14 +140,11 @@ def pr_index(data_dir, names):
     """
     out = {}
     for name in names:
-        path = os.path.join(data_dir, name, "pr_lookup.json")
-        if os.path.exists(path):
-            with open(path) as f:
-                out.update({k: v for k, v in json.load(f).items() if v})
+        out.update({k: v for k, v in src_for(name).pr_lookup().items() if v})
     return out
 
 
-def test_samples(data_dir, names):
+def test_samples(src_for, names):
     """Tests per test job, per category per day, from the sampled logs.
 
     `sample_logs.py` records every bazel `Executed X out of Y tests` line of a
@@ -157,7 +160,7 @@ def test_samples(data_dir, names):
     """
     seen = {}
     for name in names:
-        for l in load_logs(os.path.join(data_dir, name)):
+        for l in load_logs(src_for(name)):
             if l["executed"]:
                 seen.setdefault(l["job_id"], l)
     by = {c["key"]: collections.defaultdict(list) for c in TEST_CATS}
@@ -391,19 +394,20 @@ def test_series(samples, days):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", required=True, help="the `data/` directory of a ci-metrics-data checkout")
+    ap.add_argument("--db", required=True, help="the ci-metrics database")
     ap.add_argument("--out", required=True, help="where to write trends.json")
     ap.add_argument("--window-days", type=int, default=None,
                     help="only read snapshots from the last N days (default: all)")
     args = ap.parse_args()
 
-    names = snapshots(args.data, args.window_days)
+    src_for = lambda n: DbSource(args.db, n)
+    names = snapshots(snapshot_names(args.db), args.window_days)
     if not names:
-        raise SystemExit(f"no snapshot directories under {args.data}")
-    pooled = pool(args.data, names)
+        raise SystemExit(f"no snapshots in {args.db}")
+    pooled = pool(src_for, names)
     spans = covered_spans(names)
     commit_days = by_day(pooled)
-    samples = test_samples(args.data, names)
+    samples = test_samples(src_for, names)
     # One day axis for both tabs. A sampled job whose day carries no commit
     # (the edge of the window) still gets a column rather than being dropped.
     days = sorted({d for lane in LANES for d in commit_days[lane]}
@@ -413,7 +417,7 @@ def main():
     complete = [is_complete(d, spans) for d in days]
     lanes = series(commit_days, days)
     tests = test_series(samples, days)
-    tail = tail_series(commit_days, days, pr_index(args.data, names))
+    tail = tail_series(commit_days, days, pr_index(src_for, names))
     days = [d.isoformat() for d in days]
 
     doc = {
