@@ -132,6 +132,10 @@ hlo_eval_tools/
     lgssm_filter_parallel/inference/
     lgssm_sgd/{training}/
     lgssm_smoother_parallel/inference/
+  physics_simulation/
+    humanoid/{training,inference}/     # both split 1/2/4/8gpu
+    shadow_hand/{training,inference}/  # both split 1/2/4/8gpu
+    barkour/inference/                 # split 1/2/4/8gpu
 ```
 
 Each leaf directory holds the `*.hlo` (or `*.txt` / proto) modules dumped from
@@ -145,8 +149,9 @@ CSV headers scoped to a single run and makes cross-run comparison straightforwar
 | `multimodal/` | `paligemma`, `siglip`, `lit`, `cappa` |
 | `science/` | `alphafold3`, `colabfold` |
 | `state_space_models/` | `hmm_filter_parallel`, `hmm_smoother_parallel`, `lgssm_filter_parallel`, `lgssm_smoother_parallel`, `lgssm_sgd` |
+| `physics_simulation/` | `humanoid`, `shadow_hand`, `barkour` |
 
-`state_space_models/` is a different kind of category from the other four - each
+`state_space_models/` is a different kind of category from the others - each
 directory names a [dynamax](https://github.com/probml/dynamax) *algorithm*, not
 a model. In this context 'inference' is state estimation and 'training' is parameter estimation.
 Note that for some of these models JAX normally lowers `cholesky`, `lu`, `lu_pivots_to_permutation` and `lgamma` ops
@@ -172,6 +177,16 @@ A workaround is to, instead of JAX custom calls, use XLA native ops. Do note tha
 > current `lgssm_filter_parallel` module is 4751 ops against the original's
 > 16929, and `lgssm_smoother_parallel` 5275 against 17453. Re-measure before
 > quoting these ratios.
+
+`physics_simulation/` holds modules from
+[MuJoCo MJX](https://github.com/google-deepmind/mujoco/tree/main/mjx). Similarly to 
+`state_space_models/` the category needs its `training/` and `inference/`
+split read differently from the rest of the corpus. Here,
+`inference/` is forward simulation, i.e. what a deployed controller runs, and what
+the rollout phase of a PPO training run runs, and `training/` is one analytic
+policy gradient (APG) step, the only configuration in which the physics itself
+is differentiated. Both PPO and APG are training algorithms; the split here is by
+what the physics engine is asked to do, not by whether learning is happening.
 
 The Vision-language / multimodal models (plus `vit` and `mlp_mixer`) are drawn
 from Google Research's [`big_vision`](https://github.com/google-research/big_vision)
@@ -350,6 +365,9 @@ use: no module in `science/` carries a non-Shardy custom call.
 | `lgssm_filter_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan Kalman filter |
 | `lgssm_smoother_parallel` | — | 1 / 2 / 4 / 8 | dynamax; associative-scan RTS smoother |
 | `lgssm_sgd` | 1 / 2 / 4 / 8 | — | dynamax; one SGD step on the LGSSM marginal log-likelihood |
+| `humanoid` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MJX `humanoid`; inference is forward simulation, training is one APG step |
+| `shadow_hand` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MJX `shadow_hand`; inference is forward simulation, training is one APG step |
+| `barkour` | — | 1 / 2 / 4 / 8 | MJX `barkour`; inference is forward simulation |
 
 `‡` marks a `training/1gpu` leaf dumped at reduced batch and/or `bfloat16`
 weights and gradients rather than the corpus defaults, so that it fits a device
@@ -359,9 +377,9 @@ smaller than SPX; see
 `—` in Inference means the FP8 variants are training-only. For the 5
 `state_space_models/` rows, `—` instead means this
 dynamax *algorithm* has no corresponding workload at all - each directory there
-is a single algorithm, not a model with both a training and an inference form. In total
-the tree holds 247 HLO modules across 29 models and the FP8 variants of three of
-them: 112 training + 135 inference (each summed over its per-device-count leaves).
+is a single algorithm, not a model with both a training and an inference form.
+In total the tree holds 269 HLO modules across 32 models and the FP8 variants of three of
+them: 120 training + 149 inference (each summed over its per-device-count leaves).
 Each LLM inference leaf holds its `prefill` + `generate` modules
 (mixtral's 1-GPU leaf: 2 prefill buckets + generate); every other inference leaf
 holds one forward module.
@@ -437,6 +455,8 @@ Known gaps and caveats:
 - Multi-GPU sharding for the `state_space_models/` algorithms is over the
   **time** axis (4096 steps), the only axis large enough to split; their small
   model parameters stay replicated.
+- **`barkour` has no training leaf.** Its APG step faults on GPU with
+  `HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION` at the corpus batch size.
 
 ## FP8 training modules
 

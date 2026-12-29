@@ -1,0 +1,5 @@
+num_partitions=4
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_0000.jit_barkour_step.before_optimizations.txt
+source_sha256=7fd49a9e2c0317fda5e556c6b93b8eb459a866025b4b43a00703a5fef269689e
