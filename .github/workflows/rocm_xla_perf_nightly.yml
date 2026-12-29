@@ -101,17 +101,25 @@ jobs:
         env:
           # Nothing is pinned; rows are named after the line, not the build,
           # so history stays one series. Quote versions or YAML reads numbers.
+          # One runner pool for every mode: the stacks are only comparable when
+          # the same hardware measured them. Any key besides name, version and
+          # channel is copied onto the row as-is.
           MATRIX: |
             - name: therock_lts_release_{line}
               version: "7.14"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.1"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.2"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.3"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
             - name: therock_release_{line}
               version: "10.4"
+              runner: amd-do-linux-xla-gpu-gfx950-dpx-4
         run: |
           set -euo pipefail
           # yq ships on the GitHub-hosted Ubuntu images; the script itself
@@ -123,9 +131,13 @@ jobs:
     needs: rocm-config
     # See the gate on rocm-config above.
     if: needs.rocm-config.outputs.enabled == 'true'
-    runs-on: amd-do-linux-xla-gpu-gfx950-dpx-1
-    # ~3h30 measured for one mode over all four device counts; sized well above
-    # that for extra modes, a CAS-eviction rebuild, and GitHub's 6h default.
+    # Four local GPUs, because rocm_latency_check_tool runs on the runner
+    # itself. The HLO eval below goes out to RBE instead.
+    runs-on: ${{ matrix.mode.runner }}
+    # ~3h30 was measured for one mode over all four device counts at 20
+    # repeats with noisy reruns on; the step below now runs 5 and no reruns,
+    # so this is sized well above what it needs -- for extra modes, a
+    # CAS-eviction rebuild, and to clear GitHub's 6h default.
     timeout-minutes: 960
     env:
       # Both pools are BuildBarn's eight-GPU one: a benchmark only compares
@@ -176,18 +188,38 @@ jobs:
           path: perf-tools-src
           persist-credentials: false
 
+      - name: Generate required environment to run under hermetic rocm [${{ matrix.mode.name }}]
+        working-directory: xla-src
+        run: |
+          # The output base is a property of the checkout, so no build flags
+          # are needed to ask for it -- and the configs in COMMON_ARGS live in
+          # a bazelrc that a plain `bazel info` does not read.
+          bazel_sandbox_dir="$(bazel info output_base)"
+          ROCM_DIST="${bazel_sandbox_dir}/external/+rocm_configure_ext+local_config_rocm/rocm/rocm_dist"
+          LD_LIBRARY_PATH="${ROCM_DIST}/lib:${ROCM_DIST}/lib/rocm_sysdeps/lib:${LD_LIBRARY_PATH}"
+          echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "ROCM_DIST=${ROCM_DIST}" >> "$GITHUB_ENV"
+
       - name: Build and run multihost_hlo_runner [${{ matrix.mode.name }}]
         working-directory: xla-src
         env:
-          HLO_EVAL_REPEATS: 20
+          # 5, not the script's default 20: the suite is 80 leaves over four
+          # device counts, and the extra 15 executions per module cost hours of
+          # wall clock for a tighter median than a nightly trend line needs.
+          HLO_EVAL_REPEATS: 5
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
-          # Tests, not `bazel run`: that runs the binary on this one-GPU
-          # runner. Only the sh_tests carry pool routing in exec_properties.
+          # Tests, not `bazel run`: that runs the binary on this runner, which
+          # has four GPUs. Only the sh_tests carry pool routing in
+          # exec_properties, so only they reach the eight-GPU pool.
           TOOLS="${GITHUB_WORKSPACE}/perf-tools-src/perf_tools/hlo_eval_tools"
           fail=0
           echo "::group::hlo_eval 1/2/4/8gpu [$MODE]"
-          MAX_GPUS=8 REPEATS="$HLO_EVAL_REPEATS" RBE=rocm_rbe_dev \
+          # RETRY_NOISY=0: a rerun is a whole extra bazel round over every leaf
+          # that missed NOISY_PCT, and at 5 repeats more of them will, so the
+          # retry would cost more than the repeats just saved. Noisy leaves are
+          # still reported as NOISY in the summary, just not re-measured.
+          MAX_GPUS=8 REPEATS="$HLO_EVAL_REPEATS" RETRY_NOISY=0 RBE=rocm_rbe_dev \
           RESULTS_DIR="$RUNNER_TEMP/raw/hlo_eval" \
           "$TOOLS/rbe_hlo_eval.sh" --xla . all \
             inference/1gpu training/1gpu inference/2gpu training/2gpu \
@@ -206,48 +238,28 @@ jobs:
           exit "$fail"
 
       - name: Build and run rocm_latency_check_tool [${{ matrix.mode.name }}]
-        # Every stack: the tool times ROCm overhead, which differs per stack.
-        # Bazel-run so exec_properties pick the same pools as the HLO eval.
-        working-directory: xla-src
+        # Measured on *every* stack in the matrix, not just the newest. These
+        # numbers characterise the ROCm runtime rather than the XLA tree, which
+        # is exactly why each stack has to measure them itself: the dispatch and
+        # copy overhead the tool times is the part that differs between a pinned
+        # release and the nightly, and a figure from one stack says nothing
+        # about another. One binary per mode, compiled with that mode's own
+        # hipcc out of its own ROCm distribution, so the runtime under test is
+        # the one the rest of this job built against.
+        working-directory: perf-tools-src
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
-          # Not part of this repo's Bazel tree; staged into the XLA checkout so
-          # the hermetic ROCm toolchain and pool properties resolve.
-          PKG=_rocm_latency_rbe
-          "${GITHUB_WORKSPACE}/perf-tools-src/perf_tools/rocm_latency_check_tool/stage_bazel_pkg.sh" \
-            --xla . --pkg "$PKG"
-
-          # LATENCY_FLAGS wins over each target's own args: trends.py keys by
-          # (mode, num_gpus), so --d2d-peer would read as a regression.
-          fail=0
-          for n in 1 2 4 8; do
-            echo "::group::latency_check ${n}gpu [$MODE]"
-            # A cached PASS would republish an old measurement; the regex
-            # keeps the CSV coming back under --remote_download_minimal.
-            bazel --bazelrc=build_tools/rocm/rocm_xla.bazelrc test -c opt \
-              ${COMMON_ARGS} \
-              ${ROCM_DISTRO_ARGS} \
-              --test_env=LATENCY_LABEL="$MODE" \
-              --test_env=LATENCY_FLAGS="--duration-sec 180 --no-d2d-peer" \
-              --test_output=all \
-              --nocache_test_results \
-              --zip_undeclared_test_outputs=false \
-              --remote_download_regex=".*/testlogs/$PKG/.*" \
-              "//$PKG:latency_check_${n}gpu" || fail=1
-            echo "::endgroup::"
+          cd ./perf_tools/rocm_latency_check_tool
+          "${ROCM_DIST}/bin/hipcc" -O3 -std=c++17 \
+            rocm_latency_check_tool.cpp -pthread -o rocm_latency_check_tool
+          # The tool appends to --csv and only writes the header when the file is
+          # empty, so all three GPU counts accumulate into one CSV.
+          for n in 1 2 4; do
+            ./rocm_latency_check_tool \
+              --num-gpus "$n" \
+              --csv "$RUNNER_TEMP/raw/latency.csv" \
+              --label "$MODE"
           done
-
-          # Collect the per-target CSVs into one, keeping a single header row.
-          # Done even on failure so a partial pass still publishes what ran.
-          find bazel-testlogs/"$PKG" -name 'latency_check_*.csv' -print0 2>/dev/null \
-            | sort -z \
-            | xargs -0 -r awk 'FNR == 1 && NR != 1 { next } { print }' \
-            > "$RUNNER_TEMP/raw/latency.csv" || true
-          wc -l "$RUNNER_TEMP/raw/latency.csv" || true
-
-          # A device count that fails should not hide the ones that worked, but
-          # the job must still go red.
-          exit "$fail"
 
       - name: Stamp results with the run date and XLA commit [${{ matrix.mode.name }}]
         # Runs even if a perf step failed, so a partial pass still publishes the

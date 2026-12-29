@@ -175,6 +175,12 @@ Each leaf directory holds the `*.hlo` (or `*.txt` / proto) modules dumped from
 that model in that workload. Grouping by model + workload keeps the per-module
 CSV headers scoped to a single run and makes cross-run comparison straightforward.
 
+Every model directory also carries a **`SOURCE.md`** naming where its modules
+came from: the upstream project and revision, the model config and shapes they
+were dumped at, the package versions they were lowered with, and the per-leaf
+deviations. Read that first when a module's identity is in question — the
+sections below cover the corpus as a whole, `SOURCE.md` covers one model.
+
 | Category folder | Models |
 | --- | --- |
 | `large_language_models/` | `deepseek2_16b`, `gemma3_4b`, `gp3_oss_20b`, `llama3_8b`, `mixtral_8x7b`, `qwen3_14b`, `gpt_j_6b`, `flan_t5_large`; FP8 training: `llama3_8b_fp8`, `mixtral_8x7b_fp8`, `qwen3_14b_fp8` |
