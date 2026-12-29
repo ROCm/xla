@@ -82,6 +82,7 @@ on:
       - "build_tools/rocm/capture_fix_patch.sh"
       - "build_tools/rocm/check_rbe_node_health.sh"
       - "build_tools/rocm/collect_ih_overflow_events.sh"
+      - "build_tools/rocm/collect_bb_node_health.sh"
       - "build_tools/rocm/detect_node_health_duplicates.sh"
       - "build_tools/rocm/report_node_health_findings.sh"
       - "build_tools/rocm/get_infra_issue_team.sh"
@@ -281,6 +282,23 @@ jobs:
         run: |
           build_tools/rocm/check_rbe_node_health.sh "${{ steps.window.outputs.cutoff }}" \
             | tee node_health_findings.jsonl
+
+      - name: Check Buildbarn GPU node health
+        if: ${{ !cancelled() }}
+        env:
+          BB_KUBECONFIG_B64: ${{ secrets.BB_RBE_MONITOR_KUBECONFIG }}
+          CUTOFF: ${{ steps.window.outputs.cutoff }}
+        run: |
+          set -o pipefail
+          if [ -z "$BB_KUBECONFIG_B64" ]; then
+            echo "::notice::secrets.BB_RBE_MONITOR_KUBECONFIG is not set, skipping the Buildbarn nodes."
+            exit 0
+          fi
+          export KUBECONFIG="${RUNNER_TEMP}/bb_rbe_monitor_kubeconfig.yaml"
+          trap 'rm -f "$KUBECONFIG"' EXIT
+          (umask 077; base64 -d --ignore-garbage <<< "$BB_KUBECONFIG_B64" > "$KUBECONFIG")
+          build_tools/rocm/collect_bb_node_health.sh "$CUTOFF" \
+            | tee -a node_health_findings.jsonl
 
       - name: Detect duplicate node-health issues
         if: ${{ !cancelled() }}
