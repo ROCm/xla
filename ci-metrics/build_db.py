@@ -573,51 +573,146 @@ class Builder:
         return jk
 
 
+# ---- SQLite <-> DuckDB ------------------------------------------------------
+# DuckDB is the published format: far smaller, far faster to query, and much
+# cheaper per night in git. It is useless for building, though -- it is
+# columnar, and row-at-a-time inserts measured ~380x slower than SQLite on this
+# workload. So ingest stays on SQLite and the two are converted around it.
+
+def table_names(con):
+    return [r[0] for r in con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+        " AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+
+
+def to_duckdb(sqlite_path, duck_path):
+    """Publish a built SQLite database as DuckDB. Bulk, so it is fast."""
+    import duckdb
+    if os.path.exists(duck_path):
+        os.remove(duck_path)
+    con = sqlite3.connect(sqlite_path)
+    tabs = table_names(con)
+    con.close()
+    d = duckdb.connect(duck_path)
+    try:
+        d.execute("INSTALL sqlite; LOAD sqlite;")
+        d.execute(f"ATTACH '{sqlite_path}' AS s (TYPE sqlite)")
+        for t in tabs:
+            d.execute(f'CREATE TABLE "{t}" AS SELECT * FROM s."{t}"')
+        d.execute("CHECKPOINT")
+    finally:
+        d.close()
+
+
+def to_sqlite(duck_path, sqlite_path):
+    """Load a published DuckDB back into a SQLite database to append to.
+
+    The schema is recreated from SCHEMA rather than copied: DuckDB's CREATE
+    TABLE AS SELECT carries the rows but not the primary keys, and the builder
+    leans on those for INSERT OR IGNORE. Copying rows into a correct schema is
+    the whole point of this function.
+    """
+    import duckdb
+    if os.path.exists(sqlite_path):
+        os.remove(sqlite_path)
+    con = sqlite3.connect(sqlite_path)
+    con.executescript(SCHEMA)
+    con.commit()
+    tabs = table_names(con)
+    d = duckdb.connect(duck_path, read_only=True)
+    try:
+        have = {r[0] for r in d.execute(
+            "SELECT table_name FROM duckdb_tables()").fetchall()}
+        for t in tabs:
+            if t not in have:
+                continue
+            cur = d.execute(f'SELECT * FROM "{t}"')
+            cols = [c[0] for c in cur.description]
+            rows = cur.fetchall()
+            if not rows:
+                continue
+            ph = ",".join("?" * len(cols))
+            con.executemany(
+                f'INSERT INTO "{t}"({",".join(cols)}) VALUES({ph})', rows)
+    finally:
+        d.close()
+    con.commit()
+    con.close()
+
+
 def partition_files(d):
     """Partitions oldest-span first. Names sort chronologically by design."""
-    return sorted(glob.glob(os.path.join(d, "*.db")))
+    return sorted(glob.glob(os.path.join(d, "*.duckdb")))
+
+
+def duck_snapshots(path):
+    import duckdb
+    d = duckdb.connect(path, read_only=True)
+    try:
+        return {r[0] for r in d.execute("SELECT name FROM snapshot").fetchall()}
+    finally:
+        d.close()
 
 
 def partitioned(a, g, snaps):
     """Append each missing snapshot to the archive, rolling over by size.
 
-    One database outgrows GitHub's 100 MB file limit, so the archive is a
-    directory of them. A snapshot goes into the newest partition until that
-    passes --max-mb, and into a fresh one after that. The size is checked
-    before each snapshot rather than after, so a partition settles one
-    snapshot's worth above the limit, not below it -- which is why the default
-    is 90 and not 100. Nothing ever moves between partitions, so every closed
-    one keeps its bytes and costs nothing to push again.
+    The published files are DuckDB; ingest runs on a SQLite staging copy
+    because DuckDB cannot take row-at-a-time writes at any useful speed. A
+    partition is loaded into staging once, every snapshot bound for it is
+    appended, and it is republished after each one so the size check that
+    decides rollover sees the real file.
+
+    A snapshot goes into the newest partition until that passes --max-mb, and
+    into a fresh one after that. The size is checked after each snapshot, so a
+    partition settles one snapshot's worth above the limit, not below it --
+    which is why the default is 90 and not 100. Nothing ever moves between
+    partitions, so every closed one keeps its bytes and costs nothing to push
+    again.
     """
     os.makedirs(a.partition_dir, exist_ok=True)
     have = set()
     for f in partition_files(a.partition_dir):
-        c = sqlite3.connect(f"file:{f}?mode=ro", uri=True)
-        try:
-            have |= {n for (n,) in c.execute("SELECT name FROM snapshot")}
-        finally:
-            c.close()
+        have |= duck_snapshots(f)
     todo = [s for s in snaps if s not in have]
     if not todo:
         print(f"{a.partition_dir}: already holds all {len(snaps)} snapshot(s)")
         return
 
     limit = a.max_mb * 1024 * 1024
-    for stamp in todo:
+    staging = os.path.join(a.partition_dir, ".staging.sqlite")
+    i = 0
+    while i < len(todo):
         files = partition_files(a.partition_dir)
         newest = files[-1] if files else None
         if newest and os.path.getsize(newest) < limit:
-            target, append = newest, True
+            target, fresh = newest, False
+            to_sqlite(target, staging)
         else:
-            target = os.path.join(a.partition_dir, f"ci_metrics-{stamp}.db")
-            append = False
+            target = os.path.join(a.partition_dir,
+                                  f"ci_metrics-{todo[i]}.duckdb")
+            fresh = True
+            if os.path.exists(staging):
+                os.remove(staging)
             if newest and not a.quiet:
                 print(f"{os.path.basename(newest)} passed {a.max_mb} MB; "
                       f"starting {os.path.basename(target)}")
-        ingest(a, g, [stamp], target, append)
-        if not a.quiet:
-            print(f"  {stamp} -> {os.path.basename(target)} "
-                  f"({os.path.getsize(target) / 1048576:.1f} MB)")
+        first = True
+        while i < len(todo):
+            stamp = todo[i]
+            quiet, a.quiet = a.quiet, True
+            ingest(a, g, [stamp], staging, append=not (fresh and first))
+            a.quiet = quiet
+            to_duckdb(staging, target)
+            i += 1
+            first = False
+            if not a.quiet:
+                print(f"  {stamp} -> {os.path.basename(target)} "
+                      f"({os.path.getsize(target) / 1048576:.1f} MB)")
+            if os.path.getsize(target) >= limit:
+                break
+    if os.path.exists(staging):
+        os.remove(staging)
 
 
 def main():

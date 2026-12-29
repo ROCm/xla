@@ -12,7 +12,8 @@ EngFlow, DO dashboards or other internal systems.
 
 - Python 3.10 or newer (tested on 3.10). `collect.py`, `fetch_attempts.py` and
   `sample_logs.py` are standard library only; `report.py` needs Jinja2 to render
-  the template: `pip install 'jinja2>=3.1'`.
+  the template and everything that touches the archive needs DuckDB:
+  `pip install 'jinja2>=3.1' duckdb`.
 - `gh` CLI, logged in (tested with 2.97). The scripts take the token from
   `$GH_TOKEN` / `$GITHUB_TOKEN`, or from `gh auth token`. Read access to public
   repos is enough.
@@ -31,15 +32,15 @@ D=$(mktemp -d) STAMP=20261013T150000Z S=2026-10-06T15:00 U=2026-10-13T15:00
 python3 collect.py          --since $S --until $U --out $D/data/$STAMP
 python3 fetch_attempts.py   --data $D/data/$STAMP
 python3 sample_logs.py      --data $D/data/$STAMP
-python3 build_db.py         --data $D --out ci_metrics.db --append
-python3 verify_roundtrip.py --db ci_metrics.db --data $D   # before $D goes away
-python3 report.py           --db ci_metrics.db --since $S --until $U \
+python3 build_db.py         --data $D --partition-dir db
+python3 verify_roundtrip.py --db db --data $D      # before $D goes away
+python3 report.py           --db db --since $S --until $U \
                             --md report.md --json report.json
 rm -rf $D
 ```
 
 `report.py` reports on the newest snapshot unless `--snapshot <stamp>` names
-another; `trends.py --db ci_metrics.db` rolls up all of them.
+another; `trends.py --db db` rolls up all of them.
 
 Run `verify_roundtrip.py` while the directory still exists: it is the only
 moment the JSON and the database can be compared, and a non-zero exit means do
@@ -87,8 +88,8 @@ For this nightly previous day to current timestamp is used as time window
 | `templates/*.md` | The document structure: `report.md` (whole report), `repo_section.md` (one repo), `same_commit.md`. | - |
 | `trends.py` | Rolls *every* published snapshot up into one day-by-day series for the web dashboard. Calls `report.build()` for the timing series and the p90 tail, and reads the sampled `logs.jsonl` and the cached `pr_lookup.json` for the test counts and PR numbers, so it adds no definitions of its own. | `trends.json` |
 | `site/*` | The dashboard: `index.html`, `app.js`, `styles.css`. Plain SVG, no dependencies. | - |
-| `sources.py` | `DbSource`: reads one snapshot back out of the database, as the structures the collectors wrote. The only input path the reports have. | - |
-| `build_db.py` | Ingests a collected `data/<stamp>/` directory (`--data`) into the database. `--append` adds only the snapshots it is missing, and is what the nightly runs. | `ci_metrics.db` |
+| `sources.py` | `DbSource`: reads one snapshot back out of the DuckDB archive, as the structures the collectors wrote. Bulk-fetches per snapshot, because DuckDB holds one result set per connection and a query per run would be both slow and wrong. The only input path the reports have. | - |
+| `build_db.py` | Ingests a collected `data/<stamp>/` directory (`--data`) into the archive, through a SQLite staging copy, publishing DuckDB. `--partition-dir` rolls over by size and is what the nightly runs. | `db/*.duckdb` |
 | `verify_roundtrip.py` | Regenerates every snapshot from the database and diffs it against the original JSON. | - |
 
 ## What is collected
@@ -119,9 +120,9 @@ the retired `ci-metrics-data` branch is still around to rebuild from.
 
 ## The database
 
-The database is the only thing the reports read. `report.py --db ci_metrics.db`
-reports on its newest snapshot, `--snapshot <stamp>` picks another, and
-`trends.py --db ci_metrics.db` rolls up every snapshot in it.
+The archive is the only thing the reports read. `report.py --db db` reports on
+its newest snapshot, `--snapshot <stamp>` picks another, and `trends.py --db db`
+rolls up every snapshot in it. Either takes a single file or the directory.
 
 It replaced a branch of committed JSON snapshots, and the switch was made
 provable rather than assumed: for all 82 snapshots that branch held, the
@@ -130,8 +131,8 @@ records read back out of the database compared equal to the JSON, and
 one-time seed, for reference:
 
 ```bash
-python3 build_db.py --repo . --ref <ref holding data/> --out ci_metrics.db
-python3 verify_roundtrip.py --db ci_metrics.db --repo . --ref <same ref>
+python3 build_db.py --repo . --ref <ref holding data/> --partition-dir db
+python3 verify_roundtrip.py --db db --repo . --ref <same ref>
 ```
 
 Two properties the build depends on, both worth a test before changing it:
@@ -169,7 +170,7 @@ to <https://rocm.github.io/xla/ci-metrics/> after every nightly.
 
 ```bash
 git clone --branch ci-metrics-db --depth 1 <repo> /tmp/ci-db
-python3 trends.py --db /tmp/ci-db/ci_metrics.db --out site/trends.json
+python3 trends.py --db /tmp/ci-db/db --out site/trends.json
 python3 -m http.server -d site 8000     # then open localhost:8000
 ```
 

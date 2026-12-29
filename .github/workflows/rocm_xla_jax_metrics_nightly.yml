@@ -71,10 +71,13 @@ jobs:
           echo "stamp=$stamp"      >> "$GITHUB_OUTPUT"
           echo "Collecting ${since_ts}Z .. ${until_ts}Z (stamp $stamp)"
 
-      - name: Install the report renderer
+      - name: Install the report renderer and the database driver
         # collect.py / fetch_attempts.py / sample_logs.py are standard library
-        # only; report.py renders templates/report.md.j2 and needs Jinja2.
-        run: python3 -m pip install --disable-pip-version-check 'jinja2>=3.1'
+        # only; report.py renders templates/report.md.j2 and needs Jinja2, and
+        # the published archive is DuckDB. build_db.py still ingests through a
+        # SQLite staging copy -- DuckDB cannot take row-at-a-time writes at any
+        # useful speed -- so both drivers are needed.
+        run: python3 -m pip install --disable-pip-version-check 'jinja2>=3.1' duckdb
 
       - name: Collect runs, jobs and step timings
         working-directory: ci-metrics

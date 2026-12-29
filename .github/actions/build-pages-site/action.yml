@@ -86,8 +86,9 @@ runs:
       # trends.py imports report.build() so that a figure on the dashboard
       # means what the same figure means in the nightly Markdown report. That
       # makes report.py's own import of Jinja2 a dependency here too, even
-      # though only build() -- which does no rendering -- is called.
-      run: pip install 'jinja2>=3.1'
+      # though only build() -- which does no rendering -- is called. duckdb is
+      # what the published archive is stored in.
+      run: pip install 'jinja2>=3.1' duckdb
 
     - name: Build the trend series
       shell: bash
