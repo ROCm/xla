@@ -11,6 +11,23 @@ import re
 CDT = dt.timezone(dt.timedelta(hours=-5), "CDT")
 
 
+# The fields the report and the dashboard actually read, and nothing else.
+# Culled deliberately, with what each cost in the archive it replaced:
+#   run.name, run.status, run.updated_at   nothing reads them; conclusion is
+#                                          the signal and run_started_at the clock
+#   job.runner_name, job.runner_group_name 321k distinct strings, 30.5 MB, and
+#                                          lane membership comes from labels
+#   job.status                             conclusion is what is read
+#   step.conclusion                        phases use the step name and timings
+#   record.lane                            redundant with (repo, workflow)
+# Adding one back means adding it here and rebuilding; nothing else changes.
+RUN_KEYS = ["id", "path", "event", "head_sha", "head_branch", "run_attempt",
+            "created_at", "run_started_at", "conclusion"]
+JOB_KEYS = ["id", "name", "labels", "conclusion",
+            "created_at", "started_at", "completed_at", "run_attempt"]
+STEP_KEYS = ["number", "name", "started_at", "completed_at"]
+
+
 def load(data_dir):
     with open(os.path.join(data_dir, "jobs.jsonl")) as f:
         for line in f:

@@ -41,7 +41,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'rocm-dev-infra')
     runs-on: ubuntu-latest
     permissions:
-      # Needed to push the data branch back to this repository.
+      # Needed to push the database branch back to this repository.
       contents: write
     env:
       # ci-metrics/*.py and the `gh` CLI both read GH_TOKEN. GITHUB_TOKEN is
@@ -49,7 +49,7 @@ jobs:
       # set a CI_METRICS_TOKEN secret (public-repo read scope) to get the full
       # 5000/hour budget if the window is ever widened.
       GH_TOKEN: ${{ secrets.CI_METRICS_TOKEN || secrets.GITHUB_TOKEN }}
-      DATA_BRANCH: ci-metrics-data
+      DB_BRANCH: ci-metrics-db
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -92,47 +92,78 @@ jobs:
         working-directory: ci-metrics
         run: python3 sample_logs.py --data "$RUNNER_TEMP/data/${{ steps.window.outputs.stamp }}"
 
-      # report.py requires --md, and report.json is what the dashboard's trend
-      # series is built from. The Markdown is no longer published anywhere, so
-      # it stays in RUNNER_TEMP and goes away with the runner.
-      - name: Render the report
-        working-directory: ci-metrics
-        run: |
-          mkdir -p "$RUNNER_TEMP/out"
-          python3 report.py \
-            --data "$RUNNER_TEMP/data/${{ steps.window.outputs.stamp }}" \
-            --since "${{ steps.window.outputs.since }}" \
-            --until "${{ steps.window.outputs.until }}" \
-            --md "$RUNNER_TEMP/out/ci-metrics-${{ steps.window.outputs.stamp }}.md" \
-            --json "$RUNNER_TEMP/data/${{ steps.window.outputs.stamp }}/report.json"
-
-      - name: Push the collected data to the ${{ env.DATA_BRANCH }} branch
+      - name: Check out the ${{ env.DB_BRANCH }} branch
         env:
           PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STAMP: ${{ steps.window.outputs.stamp }}
-          SINCE: ${{ steps.window.outputs.since }}
-          UNTIL: ${{ steps.window.outputs.until }}
         run: |
           set -euo pipefail
-          work="$RUNNER_TEMP/publish-data"
+          work="$RUNNER_TEMP/db-branch"
           rm -rf "$work" && mkdir -p "$work" && cd "$work"
           git init -q
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add origin \
             "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git fetch -q --depth 1 origin "$DATA_BRANCH"; then
-            git checkout -q -b "$DATA_BRANCH" FETCH_HEAD
+          # Shallow: the history of an append-only archive is not needed to
+          # append to it, and the tip is already ~40 MB packed.
+          if git fetch -q --depth 1 origin "$DB_BRANCH"; then
+            git checkout -q -b "$DB_BRANCH" FETCH_HEAD
           else
-            echo "$DATA_BRANCH does not exist yet; creating it"
-            git checkout -q -b "$DATA_BRANCH"
+            echo "$DB_BRANCH does not exist yet; creating it"
+            git checkout -q --orphan "$DB_BRANCH"
+            git rm -rqf . 2>/dev/null || true
+            mkdir -p db
           fi
-          mkdir -p "data/${STAMP}"
-          cp -a "$RUNNER_TEMP/data/${STAMP}/." "data/${STAMP}/"
-          git add -A data
+
+      - name: Ingest the snapshot into the database
+        working-directory: ci-metrics
+        run: |
+          set -euo pipefail
+          python3 build_db.py \
+            --data "$RUNNER_TEMP" \
+            --partition-dir "$RUNNER_TEMP/db-branch/db"
+
+      # The only moment this night's JSON and the database can be compared:
+      # after this step the collected directory is thrown away. A non-zero
+      # exit stops the job before anything is committed.
+      - name: Verify the snapshot round-trips
+        working-directory: ci-metrics
+        run: |
+          set -euo pipefail
+          python3 verify_roundtrip.py \
+            --db "$RUNNER_TEMP/db-branch/db" \
+            --data "$RUNNER_TEMP" \
+            --snapshot "${{ steps.window.outputs.stamp }}"
+
+      # Run for its side effect, not its output: lookup_pr() resolves the PR
+      # behind a fork run and writes it into the database's pr_lookup, which
+      # is where trends.py reads fork PR numbers from without an API call.
+      # The rendered Markdown is not published anywhere and goes away with
+      # the runner; report.py requires --md, so it gets a temporary path.
+      - name: Resolve fork PRs and smoke-test the report
+        working-directory: ci-metrics
+        run: |
+          set -euo pipefail
+          python3 report.py \
+            --db "$RUNNER_TEMP/db-branch/db" \
+            --snapshot "${{ steps.window.outputs.stamp }}" \
+            --since "${{ steps.window.outputs.since }}" \
+            --until "${{ steps.window.outputs.until }}" \
+            --md "$RUNNER_TEMP/report.md"
+
+      - name: Push the database to the ${{ env.DB_BRANCH }} branch
+        env:
+          STAMP: ${{ steps.window.outputs.stamp }}
+          SINCE: ${{ steps.window.outputs.since }}
+          UNTIL: ${{ steps.window.outputs.until }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/db-branch"
+          ls -la db
+          git add -A db
           if git diff --cached --quiet; then
             echo "nothing to commit"
           else
-            git commit -q -m "ci-metrics data ${STAMP} (${SINCE}Z..${UNTIL}Z)"
-            git push -q origin "$DATA_BRANCH"
+            git commit -q -m "ci-metrics db ${STAMP} (${SINCE}Z..${UNTIL}Z)"
+            git push -q origin "$DB_BRANCH"
           fi
