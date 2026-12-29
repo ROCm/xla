@@ -22,7 +22,7 @@ if [ $# -ne 1 ]; then
 fi
 
 HEALTH_NAMESPACE="${HEALTH_NAMESPACE:-rbe-node-health}"
-HEALTH_SELECTOR="${HEALTH_SELECTOR:-app=rbe-node-health}"
+HEALTH_SELECTOR="${HEALTH_SELECTOR:-app in (rbe-node-health,rbe-ih-trace)}"
 WORKER_NAMESPACE="${WORKER_NAMESPACE:-buildbarn}"
 WORKER_POD_PREFIX="${WORKER_POD_PREFIX:-bb-worker-}"
 
@@ -39,7 +39,7 @@ if [ -z "$PODS" ]; then
     echo "error: no running $HEALTH_SELECTOR pod in namespace $HEALTH_NAMESPACE" >&2
     exit 1
 fi
-echo "Reading node health logs of $(wc -l <<< "$PODS") Buildbarn GPU nodes since $SINCE" >&2
+echo "Reading $(wc -l <<< "$PODS") Buildbarn node health logs since $SINCE" >&2
 
 # shellcheck disable=SC2016
 xargs -P 8 -I{} bash -c '
@@ -51,12 +51,13 @@ find "$LOG_DIR" -type f -exec cat {} + | jq -Rnc '
     [inputs | fromjson? | select(type == "object" and has("kind") and has("node"))]
     | group_by(if .kind == "dmesg_log" then [.kind, .node] else [.kind, .node, .pod, .stuck_since] end)[]
     | if .[0].kind == "dmesg_log" then
-        (map(.log_snippet // "" | split("\n")) | add) as $lines
+        (map(.log_snippet // empty | split("\n")) | add // []) as $lines
         | (map(.detail | capture("^(?<n>[0-9]+)").n | tonumber) | add) as $count
-        | .[0] + {
-            detail: "\($count) matching dmesg line(s) (showing up to 50)",
-            log_snippet: ($lines[:50] | join("\n"))
-          }
+        | (map(.ih_events // empty) | join("\n\n")) as $events
+        | .[0]
+        | if $count then .detail = "\($count) matching dmesg line(s) (showing up to 50)" else . end
+        | if $lines != [] then .log_snippet = ($lines[:50] | join("\n")) else . end
+        | if $events != "" then .ih_events = $events else . end
       else .[-1] end'
 
 kubectl get pods -n "$WORKER_NAMESPACE" -o json | jq -c --arg prefix "$WORKER_POD_PREFIX" '
