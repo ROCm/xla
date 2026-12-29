@@ -23,8 +23,9 @@
 #   - stuck_action:       a `docker exec` test action running longer than
 #                         THRESHOLD_STUCK_ACTION_SECONDS.
 #   - stuck_d_state:      a process inside a worker's container stuck in D
-#                         (uninterruptible sleep) - the signature of a hung
-#                         GPU/kernel driver that even SIGKILL can't clear.
+#                         (uninterruptible sleep) for longer than
+#                         THRESHOLD_STUCK_ACTION_SECONDS - the signature of a
+#                         hung GPU/kernel driver that even SIGKILL can't clear.
 #   - wedged_executor:    a slot repeatedly rejecting work with
 #                         BusyExecutorException while nothing is actually
 #                         running on it.
@@ -45,7 +46,8 @@
 # Usage: check_rbe_node_health.sh <cutoff_iso8601> [namespace] [pod_pattern]
 #
 # Env:
-#   THRESHOLD_STUCK_ACTION_SECONDS: see stuck_action above (default: 3600).
+#   THRESHOLD_STUCK_ACTION_SECONDS: see stuck_action and stuck_d_state above
+#                                   (default: 3600).
 #                                   Must stay above the longest --test_timeout
 #                                   a client of this cluster asks for, or a
 #                                   legitimately slow test reads as stuck. No
@@ -128,6 +130,25 @@ emit_finding() {
          + {detail: $detail}
          + (if $log_snippet != "" then {log_snippet: $log_snippet} else {} end)
          + (if $ih_events != "" then {ih_events: $ih_events} else {} end)'
+}
+
+# Converts a ps(1) ELAPSED field ([[DD-]hh:]mm:ss) to whole seconds, or fails
+# if it is not in that form. `docker top` rejects ps' own `etimes` (seconds)
+# column, so the human-readable one has to be parsed back here.
+etime_to_seconds() {
+    local etime="$1" days=0 rest parts
+    [[ "$etime" =~ ^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$ ]] || return 1
+    case "$etime" in
+        *-*) days="${etime%%-*}"; rest="${etime#*-}" ;;
+        *)   rest="$etime" ;;
+    esac
+    IFS=: read -ra parts <<< "$rest"
+    # 10# forces base 10: a zero-padded field like 08 is not valid octal.
+    case "${#parts[@]}" in
+        3) echo $(( 10#$days * 86400 + 10#${parts[0]} * 3600 + 10#${parts[1]} * 60 + 10#${parts[2]} )) ;;
+        2) echo $(( 10#$days * 86400 + 10#${parts[0]} * 60 + 10#${parts[1]} )) ;;
+        *) return 1 ;;
+    esac
 }
 
 # Prints the dmesg lines of a node that match FAILURE_LOG_PATTERN since CUTOFF.
@@ -298,9 +319,15 @@ while IFS='|' read -r name node phase deletion_ts; do
                 [ "$pid" = "PID" ] && continue
                 [ -z "$pid" ] && continue
                 if [[ "$stat" == D* ]]; then
+                    # etime is the process' age, not how long it has been in D,
+                    # so this only filters out the short uninterruptible waits
+                    # every process makes: a wedged one keeps ageing past the
+                    # threshold and is caught on a later run.
+                    etime_secs=$(etime_to_seconds "$etime") || continue
+                    [ "$etime_secs" -gt "$THRESHOLD_STUCK_ACTION_SECONDS" ] || continue
                     echo "  UNHEALTHY: cid=$cid pid=$pid stat=$stat etime=$etime comm=$comm (stuck_d_state)" >&2
                     emit_finding "stuck_d_state" "$node" "$name" "$comm" "" \
-                        "Process stuck in D state for ${etime} (cid=$cid pid=$pid)"
+                        "Process in D state, running ${etime}, exceeds ${THRESHOLD_STUCK_ACTION_SECONDS}s threshold (cid=$cid pid=$pid)"
                 fi
             done <<< "$top_out"
         done
