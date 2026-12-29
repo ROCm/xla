@@ -135,7 +135,7 @@ hlo_eval_tools/
   physics_simulation/
     humanoid/{training,inference}/     # both split 1/2/4/8gpu
     shadow_hand/{training,inference}/  # both split 1/2/4/8gpu
-    barkour/inference/                 # split 1/2/4/8gpu
+    barkour/{training,inference}/      # both split 1/2/4/8gpu
 ```
 
 Each leaf directory holds the `*.hlo` (or `*.txt` / proto) modules dumped from
@@ -367,7 +367,7 @@ use: no module in `science/` carries a non-Shardy custom call.
 | `lgssm_sgd` | 1 / 2 / 4 / 8 | — | dynamax; one SGD step on the LGSSM marginal log-likelihood |
 | `humanoid` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MJX `humanoid`; inference is forward simulation, training is one APG step |
 | `shadow_hand` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MJX `shadow_hand`; inference is forward simulation, training is one APG step |
-| `barkour` | — | 1 / 2 / 4 / 8 | MJX `barkour`; inference is forward simulation |
+| `barkour` | 1 / 2 / 4 / 8 | 1 / 2 / 4 / 8 | MJX `barkour`; inference is forward simulation, training is one APG step |
 
 `‡` marks a `training/1gpu` leaf dumped at reduced batch and/or `bfloat16`
 weights and gradients rather than the corpus defaults, so that it fits a device
@@ -378,8 +378,8 @@ smaller than SPX; see
 `state_space_models/` rows, `—` instead means this
 dynamax *algorithm* has no corresponding workload at all - each directory there
 is a single algorithm, not a model with both a training and an inference form.
-In total the tree holds 269 HLO modules across 32 models and the FP8 variants of three of
-them: 120 training + 149 inference (each summed over its per-device-count leaves).
+In total the tree holds 273 HLO modules across 32 models and the FP8 variants of three of
+them: 124 training + 149 inference (each summed over its per-device-count leaves).
 Each LLM inference leaf holds its `prefill` + `generate` modules
 (mixtral's 1-GPU leaf: 2 prefill buckets + generate); every other inference leaf
 holds one forward module.
@@ -455,8 +455,8 @@ Known gaps and caveats:
 - Multi-GPU sharding for the `state_space_models/` algorithms is over the
   **time** axis (4096 steps), the only axis large enough to split; their small
   model parameters stay replicated.
-- **`barkour` has no training leaf.** Its APG step faults on GPU with
-  `HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION` at the corpus batch size.
+- **`barkour`'s four `training` leaves are checked in but `SKIP`ped**, because
+  they fault on GPU with `HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION`.
 
 ## FP8 training modules
 
@@ -700,35 +700,44 @@ perf_tools/hlo_eval_tools/large_language_models/gemma3_4b/training/1gpu/
     hlo_eval.knobs
 ```
 
-`KEY = value` lines, `#` comments. Three keys are honoured — `XLA_FLAGS`,
-`RUNNER_ARGS` and `SKIP` — and any other warns and is ignored, as does a line
-with no `=`. The file is **parsed, never sourced** — it is corpus data, not a
-script. For the two flag keys the leaf's values are applied first and the
+`KEY = value` lines, `#` comments. Four keys are honoured — `XLA_FLAGS`,
+`RUNNER_ARGS`, `RUNNER_ENV` and `SKIP` — and any other warns and is ignored, as
+does a line with no `=`. The file is **parsed, never sourced** — it is corpus
+data, not a script. For the flag keys the leaf's values are applied first and the
 caller's environment is appended after, so both are last-wins and an explicit
 `XLA_FLAGS=...` on the command line still overrides the file.
 `run_hlo_eval.sh` prints a `knobs:` line whenever it applies one, and
 `rbe_hlo_eval.sh` stages the file alongside the modules so it reaches RBE
 workers too.
 
-`SKIP = <reason>` drops the leaf, for modules that cannot fit the device at
-all. **`RUN_SKIPPED=1` overrides it**, so a skip is a default rather than a
-wall: re-testing on a bigger device, or after a change meant to fix it, needs
-no edit to the corpus. A skipped leaf is `SKIPPED` in `summary.tsv`, distinct
-from the `NO_DATA` of a leaf that tried and failed — but note it still reports
-PASSED to Bazel, so count TSV rows, not Bazel results, when checking coverage.
+`RUNNER_ENV` is for settings that are neither an XLA debug flag nor
+a runner flag (e.g. `XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=128` to size the pinned
+host pool).
 
-Twenty-seven leaves carry knob files today, all under `large_language_models/`
-and all written against DPX/NPS2 workers (~143.99 GiB per device, so the
-runner's 0.75 default gives a 107.99 GiB pool). They are per device count —
-a leaf's 1-GPU knob says nothing about its 8-GPU one, and in several cases the
-two contradict each other outright. Counts: 11 at 1 GPU, 7 at 2, 4 at 4, 5 at 8.
+`SKIP = <reason>` drops the leaf. **`RUN_SKIPPED=1` overrides it**, so a skip
+is a default rather than a wall: re-testing on a bigger device, or after a
+change meant to fix it, needs no edit to the corpus. A skipped leaf is
+`SKIPPED` in `summary.tsv`, distinct from the `NO_DATA` of a leaf that tried
+and failed — but note it still reports PASSED to Bazel, so count TSV rows, not
+Bazel results, when checking coverage.
 
-#### 1 GPU
 
-Six set flags to make a leaf fit (below), and five set `SKIP`. All ten LLM
-training leaves except `flan_t5_large` OOM at the 0.75 default; with these
-knobs the 1-GPU training suite runs 24 of 28 leaves. Each file records the
-ladder behind its value:
+Thirty-one leaves carry knob files today: 27 under `large_language_models/`
+and 4 under `physics_simulation/`. **The two groups skip for unrelated
+reasons** — every LLM knob is about fitting a DPX device, while the four
+`barkour` `training` ones are a illegal-address fault. Knob files are per device
+count: a leaf's 1-GPU knob says nothing about its 8-GPU one, and in several
+cases the two contradict each other outright. Counts: 12 at 1 GPU, 8 at 2,
+5 at 4, 6 at 8.
+
+#### 1 GPU (`large_language_models/`)
+
+All eleven knobs below are about device memory, and all were written against
+DPX/NPS2 workers (~143.99 GiB per device, so the runner's 0.75 default gives a
+107.99 GiB pool). Six set flags to make a leaf fit, and five set `SKIP`. All
+ten LLM training leaves except `flan_t5_large` OOM at the 0.75 default; with
+these knobs the 1-GPU training suite runs 24 of 28 leaves. Each file records
+the ladder behind its value:
 
 | Leaf | Knob | Module | ms |
 | --- | --- | --- | ---: |
@@ -777,7 +786,7 @@ only moved the failure to a 156.89 GiB device request.
 These five need a larger device (SPX rather than DPX) or more than one GPU, and
 are the argument for keeping such a leg in the nightly.
 
-#### 2, 4 and 8 GPUs
+#### 2, 4 and 8 GPUs (`large_language_models/`)
 
 Sharding changes which leaves bind and why, so the knobs do not carry over.
 All measured on Buildbarn `linux_x64_multigpu_8` (MI350X, DPX/NPS2), XLA
