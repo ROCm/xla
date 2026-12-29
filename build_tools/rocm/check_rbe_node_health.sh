@@ -45,7 +45,13 @@
 # Usage: check_rbe_node_health.sh <cutoff_iso8601> [namespace] [pod_pattern]
 #
 # Env:
-#   THRESHOLD_STUCK_ACTION_SECONDS: see stuck_action above (default: 3600)
+#   THRESHOLD_STUCK_ACTION_SECONDS: see stuck_action above (default: 3600).
+#                                   Must stay above the longest --test_timeout
+#                                   a client of this cluster asks for, or a
+#                                   legitimately slow test reads as stuck. No
+#                                   EngFlow client sets --test_timeout, so the
+#                                   longest here is Bazel's own `eternal`,
+#                                   3600s.
 #   LOG_WINDOW_SECONDS:             worker log window used for the wedged-
 #                                   executor check (default: 600)
 #   KMSG_READ_SECONDS:              how long to drain /dev/kmsg per node
