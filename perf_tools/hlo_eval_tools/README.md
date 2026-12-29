@@ -193,18 +193,9 @@ process cannot resolve those handlers and fails outright:
 ```
 NOT_FOUND: No FFI handler registered for hipsolver_potrf_ffi on a platform ROCM
 ```
-A workaround is to, instead of JAX custom calls, use XLA native ops. Do note that this means we are effectively not testing the original workload, and that execution time is in most cases worse when using native ops. The problematic models and slowdowns are shown in table below:
-
-| Module | Slowdown (native-op vs. FFI) |
-  | --- | ---: |
-  | `lgssm_sgd` | 1.49x |
-  | `lgssm_filter_parallel` | 2.30x |
-  | `lgssm_smoother_parallel` | 3.21x |
-
-These were measured against an earlier substitution that expanded LU by hand.
-The current modules use `jnp.linalg.slogdet` / `jnp.linalg.solve` (via a
-native-op Cholesky) instead of the custom calls, which needs about 3.5x fewer
-ops, so the slowdowns should now be smaller; re-measure before quoting them.
+A workaround is to use `jnp.linalg.slogdet` / `jnp.linalg.solve` (via a
+native-op Cholesky) instead of the custom calls. The caveat is that we no
+longer measure the exact original workload.
 
 The Vision-language / multimodal models (plus `vit` and `mlp_mixer`) are drawn
 from Google Research's [`big_vision`](https://github.com/google-research/big_vision)
