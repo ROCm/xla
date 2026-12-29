@@ -191,7 +191,7 @@ Fusions are the largest item in the step, ahead of the grouped GEMMs at 27.5%. S
 
 **`dynamic_slice` buckets.** A two-bucket `lax.switch` under `jax.grad` used 6.25× the masked baseline's peak memory; four and eight buckets ran out of memory.
 
-**`ragged_dot` on this hardware.** At `131bf41a`, `kRaggedDot` lowers to hipBLASLt grouped GEMM for f16 and bf16 on gfx942 but f16 only on gfx950; bf16 on MI355X expands to a dense dot (`RaggedDotRewriter::RaggedToGeneral`). That is why the case study, which is bf16 on MI355X, runs the grouped GEMM as a Transformer Engine custom call today.
+**`ragged_dot` on this hardware.** At `131bf41a`, `kRaggedDot` lowers to hipBLASLt grouped GEMM for f16 and bf16 on gfx942 but f16 only on gfx950. For bf16 on MI355X, XLA falls back to a dense dot over the padded buffer (`RaggedDotRewriter::RaggedToGeneral`). To avoid that fallback, the case study, which is bf16 on MI355X, calls Transformer Engine's grouped GEMM instead of `ragged_dot`.
 
 **What the steps are worth here.** Up to 3.66× on the epilogue kernel. With the static grid kept, guarded clamp (`f32[262144,256]`) and gated-SiLU (`bf16[32768,7168]`) kernels on MI350X measured 2.65× and 2.54× at a quarter live. On an f16 `ragged_dot` expert block on gfx950 at an eighth live, the fusions XLA bounds on its own ran 2.2× to 5.4× faster, bit-identical, and the block 1% faster forward and 2% faster under `jax.grad` of a rematerialized `scan`: grouped GEMMs, which the marker does not touch, are most of its time. In the case study, the 28% in fusions and the zero-fill are the ceiling for the three steps.
 
