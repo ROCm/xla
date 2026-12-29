@@ -83,7 +83,6 @@ on:
       - "build_tools/rocm/check_rbe_node_health.sh"
       - "build_tools/rocm/collect_ih_overflow_events.sh"
       - "build_tools/rocm/collect_bb_node_health.sh"
-      - "build_tools/rocm/detect_node_health_duplicates.sh"
       - "build_tools/rocm/report_node_health_findings.sh"
       - "build_tools/rocm/get_infra_issue_team.sh"
       - "build_tools/rocm/ensure_issue_label.sh"
@@ -224,6 +223,10 @@ jobs:
     # meaningless for cluster health.
     name: Check RBE Node Health
     runs-on: ${{ vars.RBE_METRICS_RUNNER || 'build-only-xla' }}
+    # Each run reads and rewrites the status issues, so runs must not overlap.
+    concurrency:
+      group: rocm-rbe-node-health
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -280,10 +283,12 @@ jobs:
       - name: Check GPU node health
         id: check
         run: |
+          set -o pipefail
           build_tools/rocm/check_rbe_node_health.sh "${{ steps.window.outputs.cutoff }}" \
-            | tee node_health_findings.jsonl
+            | tee engflow_findings.jsonl
 
       - name: Check Buildbarn GPU node health
+        id: check_bb
         if: ${{ !cancelled() }}
         env:
           BB_KUBECONFIG_B64: ${{ secrets.BB_RBE_MONITOR_KUBECONFIG }}
@@ -298,24 +303,26 @@ jobs:
           trap 'rm -f "$KUBECONFIG"' EXIT
           (umask 077; base64 -d --ignore-garbage <<< "$BB_KUBECONFIG_B64" > "$KUBECONFIG")
           build_tools/rocm/collect_bb_node_health.sh "$CUTOFF" \
-            | tee -a node_health_findings.jsonl
+            | tee buildbarn_findings.jsonl
 
-      - name: Detect duplicate node-health issues
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          build_tools/rocm/detect_node_health_duplicates.sh \
-            node_health_findings.jsonl \
-            | tee node_health_findings_resolved.jsonl
-
-      - name: Report findings
+      - name: Update EngFlow node health issue
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           build_tools/rocm/report_node_health_findings.sh \
-            node_health_findings_resolved.jsonl \
+            engflow engflow_findings.jsonl \
+            "${{ steps.check.outcome == 'success' && 'complete' || 'incomplete' }}" \
+            "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Update Buildbarn node health issue
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_tools/rocm/report_node_health_findings.sh \
+            buildbarn buildbarn_findings.jsonl \
+            "${{ steps.check_bb.outcome == 'success' && 'complete' || 'incomplete' }}" \
             "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: Clean up kubeconfig
