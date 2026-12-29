@@ -1,0 +1,3 @@
+# DuckDB files. -text keeps git from ever applying EOL conversion, which would
+# silently corrupt a database on checkout.
+*.duckdb binary -text -diff -merge
