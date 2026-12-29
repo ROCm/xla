@@ -14,6 +14,21 @@
 # limitations under the License.
 # ==============================================================================
 
+# Env:
+#   THRESHOLD_STUCK_ACTION_SECONDS: a stuck_action finding is reported only
+#                                   once the action has been running this
+#                                   long (default: 3600, the same as the
+#                                   EngFlow check in
+#                                   check_rbe_node_health.sh). The in-cluster
+#                                   rbe-node-health DaemonSet applies its own,
+#                                   lower threshold; this only filters what it
+#                                   reports, so it can raise the bar for this
+#                                   cluster but never lower it.
+#   HEALTH_NAMESPACE, HEALTH_SELECTOR: the DaemonSet whose logs carry the
+#                                   findings.
+#   WORKER_NAMESPACE, WORKER_POD_PREFIX: the worker pods checked for
+#                                   stuck_terminating.
+
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
@@ -25,6 +40,12 @@ HEALTH_NAMESPACE="${HEALTH_NAMESPACE:-rbe-node-health}"
 HEALTH_SELECTOR="${HEALTH_SELECTOR:-app in (rbe-node-health,rbe-ih-trace)}"
 WORKER_NAMESPACE="${WORKER_NAMESPACE:-buildbarn}"
 WORKER_POD_PREFIX="${WORKER_POD_PREFIX:-bb-worker-}"
+THRESHOLD_STUCK_ACTION_SECONDS="${THRESHOLD_STUCK_ACTION_SECONDS:-3600}"
+
+if ! [[ "$THRESHOLD_STUCK_ACTION_SECONDS" =~ ^[0-9]+$ ]]; then
+    echo "error: THRESHOLD_STUCK_ACTION_SECONDS must be a whole number of seconds, got '$THRESHOLD_STUCK_ACTION_SECONDS'" >&2
+    exit 1
+fi
 
 SINCE=$(date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ)
 export HEALTH_NAMESPACE SINCE
@@ -47,7 +68,14 @@ xargs -P 8 -I{} bash -c '
         || echo "warning: could not read the log of $1" >&2
 ' _ {} <<< "$PODS"
 
-find "$LOG_DIR" -type f -exec cat {} + | jq -Rnc '
+# keep_stuck_action measures from the action's start to now, which is a
+# little past what the DaemonSet last saw, so a borderline action is kept
+# rather than dropped. A finding with no parsable stuck_since is always kept.
+find "$LOG_DIR" -type f -exec cat {} + | jq -Rnc \
+    --argjson stuck_action_seconds "$THRESHOLD_STUCK_ACTION_SECONDS" '
+    def keep_stuck_action:
+        (.stuck_since // "" | try fromdateiso8601 catch null) as $since
+        | $since == null or (now - $since) > $stuck_action_seconds;
     [inputs | fromjson? | select(type == "object" and has("kind") and has("node"))]
     | group_by(if .kind == "dmesg_log" then [.kind, .node] else [.kind, .node, .pod, .stuck_since] end)[]
     | if .[0].kind == "dmesg_log" then
@@ -58,7 +86,8 @@ find "$LOG_DIR" -type f -exec cat {} + | jq -Rnc '
         | if $count then .detail = "\($count) matching dmesg line(s) (showing up to 50)" else . end
         | if $lines != [] then .log_snippet = ($lines[:50] | join("\n")) else . end
         | if $events != "" then .ih_events = $events else . end
-      else .[-1] end'
+      else .[-1] end
+    | select(.kind != "stuck_action" or keep_stuck_action)'
 
 kubectl get pods -n "$WORKER_NAMESPACE" -o json | jq -c --arg prefix "$WORKER_POD_PREFIX" '
     .items[]

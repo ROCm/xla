@@ -293,6 +293,12 @@ jobs:
         env:
           BB_KUBECONFIG_B64: ${{ secrets.BB_RBE_MONITOR_KUBECONFIG }}
           CUTOFF: ${{ steps.window.outputs.cutoff }}
+          # Higher than the 1h the EngFlow check above uses: the sanitizer
+          # pipeline runs here (--config=rocm_rbe_dev) and asks for up to
+          # 21600s per test (its `eternal` bucket), so a 6h asan/tsan shard
+          # is slow, not stuck. The extra hour covers container start, input
+          # fetch and output upload around the test itself.
+          THRESHOLD_STUCK_ACTION_SECONDS: "25200"
         run: |
           set -o pipefail
           if [ -z "$BB_KUBECONFIG_B64" ]; then
