@@ -66,6 +66,7 @@ jobs:
         --config=rocm_rbe_dev
         --config=rocm_rbe_dynamic
         --remote_upload_local_results=false
+        --keep_going
         --local_test_jobs=4
         --jobs=30
         --test_timeout=1800,7200,14400,21600
