@@ -1,0 +1,15 @@
+# Device memory is not the problem here -- this leaf fails on the **pinned host**
+# pool during a device-to-host transfer, the same way gpt_j_6b does at 2 and 4
+# GPUs:
+#   "Failed to allocate a ...-byte pinned host staging buffer ... The pinned host
+#    pool may be exhausted or fragmented (see XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB)"
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 8 devices, DPX/NPS2),
+# XLA 033c5976d6, stock runner defaults: host pool Limit 64 GB, InUse 64 GB,
+# failing an 896 MiB staging allocation. The pool is simply full.
+#
+# Note this is an 8-GPU-only failure: 1gpu needs a 0.95 *device* pool (see
+# training/1gpu) and 2/4gpu pass stock. Conversely gpt_j_6b, which needs this
+# very knob at 2 and 4 GPUs, passes unknobbed at 8.
+#
+# With the knob: PASS, 3421 ms, iqr 1.39%.
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=128

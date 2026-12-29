@@ -1,0 +1,20 @@
+# Does not fit one DPX device. Skipped by default; run it on an SPX worker or
+# at >1 GPU with RUN_SKIPPED=1 to re-test.
+#
+# This leaf grows its resident set to fill whatever pool it is handed, so a
+# larger pool never closes the gap. Measured on Buildbarn linux_x64_multigpu_8
+# (MI350X, DPX/NPS2), XLA 033c5976d6 -- resident / request:
+#   0.75 (107.99 GiB) -> 102.84 / 11.87      0.90 (129.59) -> 127.77 / 11.87
+#   0.95 (136.79 GiB) -> 127.77 / 11.87      0.97 (139.67) -> 139.67 / 4.22 MiB
+# At 0.97 it took the entire pool and died on a 4 MiB crumb. slop 80-95,
+# per_device_batch_size 12->1 and max_target_length 2048->512 all left the
+# request at 11.87 GiB. bf16 weight/grad makes it far worse: resident falls to
+# 116.87 but the request explodes to 123.98 GiB (240.85 total).
+#
+# optimizer_memory_host_offload does fix the device side -- resident 127.77 ->
+# 36.79 GiB -- but it is not a usable benchmark: XLA's host_offloader converted
+# 1222 instructions to **host compute** ("likely to have a very slow execution
+# time"), so the step would no longer measure GPU execution. Raising
+# XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB to 256 then produced a 156.89 GiB device
+# request. Do not adopt that configuration to make this leaf green.
+SKIP = resident grows to fill any pool; host offload would move compute to CPU and stop measuring the GPU

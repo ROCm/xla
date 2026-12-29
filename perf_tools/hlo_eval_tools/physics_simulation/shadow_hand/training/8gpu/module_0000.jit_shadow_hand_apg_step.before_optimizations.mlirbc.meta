@@ -1,0 +1,5 @@
+num_partitions=8
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_0000.jit_shadow_hand_apg_step.before_optimizations.txt
+source_sha256=daae97e9c97184c5ff25cb6a5fb4e5d66e0ff65293a0e5f1f68441897fcdbcd4

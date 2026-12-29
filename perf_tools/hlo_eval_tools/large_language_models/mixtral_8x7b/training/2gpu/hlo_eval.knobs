@@ -1,0 +1,28 @@
+# Does not fit two DPX devices. Skipped by default; run it at >2 GPUs, or on
+# SPX workers, with RUN_SKIPPED=1 to re-test.
+#
+# This leaf's demand follows the pool it is given, so no fraction reaches it.
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 2 devices, DPX/NPS2),
+# XLA 033c5976d6 -- resident + request per device:
+#
+#   stock fp32 module
+#     0.75 (107.99 GiB) ->  86.99 + 28.00 = 114.99
+#     0.95 (136.79 GiB) -> 114.99 + 28.00 = 142.99   (resident ate the headroom)
+#   bf16 weight/grad re-dump
+#     0.75 (107.99 GiB) -> 100.99 + 14.00 = 114.99   (closest: 7.0 GiB short)
+#     0.80 (115.19 GiB) -> 114.99 + 14.00 = 128.99
+#     0.95 (136.79 GiB) -> 130.49 + 91.09 = 221.58
+#
+# bf16 halves the binding buffer (28.00 -> 14.00 GiB) -- the only lever that
+# ever moved it -- but resident rises by exactly the same 14 GiB, leaving the
+# total unchanged to the byte. Four pool sizes give four different totals, which
+# is a model whose demand tracks available memory, not one sitting above a fixed
+# threshold.
+#
+# Input shape is irrelevant here: at batch 2 / seq 512 (a 24x token cut from the
+# corpus default) resident AND request are byte-identical to the full shape.
+# MaxText already defaults to remat_policy 'full', so activations are
+# checkpointed away before they reach the allocator; what remains is weights,
+# optimizer state and an MoE buffer sized by expert count and hidden dims.
+# slop 80-95 also gave byte-identical requests, as on every leaf but gemma3_4b.
+SKIP = demand scales with the pool; bf16 and a 24x token cut both leave it 7 GiB short at best

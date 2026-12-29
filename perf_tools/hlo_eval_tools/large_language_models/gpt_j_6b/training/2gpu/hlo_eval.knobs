@@ -1,0 +1,26 @@
+# This leaf needs two unrelated things, and both are set here.
+#
+# 1. A bigger BFC pool than the runner's 0.75 default gives on a DPX worker
+#    (107.99 GiB per device of ~143.99). At 1 GPU this leaf is unreachable --
+#    its fp32 weight/grad/adam state fills any pool, so training/1gpu is
+#    SKIPped. Sharding across two devices halves that state:
+#      0.75 (107.99 GiB) -> OOM, resident 107.99 GiB + a 32 MiB request
+#      0.95 (136.79 GiB) -> fits; resident settles at ~64 GiB, half the pool
+#
+# 2. A bigger **pinned host** pool. With the device side fixed it still failed
+#    intermittently on the host:
+#      "Failed to allocate a <N>-byte pinned host staging buffer for a
+#       device-to-host transfer. The pinned host pool may be exhausted or
+#       fragmented (see XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB)"
+#    The runner defaults that pool to 64 GB. Raising it to 128 fixes it:
+#      default 64 GB  -> passed 3 of 7 attempts (failed alone once, in-suite 3x)
+#      128 GB         -> passed 4 of 4, 189.9-192.2 ms, iqr 0.03-0.12%
+#
+#    Two things that do NOT fix it, both measured: --jobs=8 instead of 200 gave
+#    a byte-identical failure (resident 63.97 vs 64.00 GiB), and FIRST=gpt_j_6b
+#    (its own bazel invocation) usually passed but failed that way too. Neither
+#    changes the size of the pool, which is why neither worked.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 2 devices), XLA 033c5976d6.
+RUNNER_ARGS = --gpu_client_mem_fraction=0.95
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=128

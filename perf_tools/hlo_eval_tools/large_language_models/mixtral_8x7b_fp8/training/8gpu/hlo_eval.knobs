@@ -1,0 +1,9 @@
+# SKIPped at 1, 2 and 4 GPUs for the same reason as the mixtral_8x7b leaf, and
+# recoverable at 8 GPUs for the same reason -- see that file for the mechanism.
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6,
+# resident + failing request per device:
+#   2 GPUs, 0.75 (107.99 GiB) ->  87.00 + 28.00 = 115.00   OOM
+#   4 GPUs, 0.75 (107.99 GiB) -> 101.00 + 14.00 = 115.00   OOM
+#   8 GPUs, 0.75 (107.99 GiB) ->  65.00 + 56.71 = 121.71   OOM, 13.7 short
+#   8 GPUs, 0.95 (136.79 GiB) ->  PASS, 11850 ms, iqr 0.72%
+RUNNER_ARGS = --gpu_client_mem_fraction=0.95

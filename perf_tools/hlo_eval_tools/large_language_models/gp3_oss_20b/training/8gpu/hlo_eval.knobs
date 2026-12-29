@@ -1,0 +1,12 @@
+# This leaf is SKIPped at 1, 2 and 4 GPUs -- at those counts every lever made it
+# worse, and a bigger pool was the worst of them (the request grew to absorb it).
+# **At 8 GPUs that reverses**: sharding finally cuts real demand, and a 0.95 pool
+# is enough. Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2),
+# XLA 033c5976d6, resident + failing request per device:
+#   4 GPUs, 0.75 (107.99 GiB) ->  58.49 + 112.49 = 170.98   OOM
+#   8 GPUs, 0.75 (107.99 GiB) ->  29.00 +  99.86 = 128.86   OOM, 20.9 short
+#   8 GPUs, 0.95 (136.79 GiB) ->  PASS, 12170 ms, iqr 1.05%
+#
+# So do not copy the "more memory makes it worse" conclusion from the 1/2/4gpu
+# knob files to this one; it was measured there and does not hold here.
+RUNNER_ARGS = --gpu_client_mem_fraction=0.95

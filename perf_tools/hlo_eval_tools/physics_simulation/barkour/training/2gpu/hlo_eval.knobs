@@ -1,0 +1,14 @@
+# This leaf dies with an illegal-address fault:
+#
+#   Queue error: HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION:
+#     The agent attempted to access memory beyond the largest legal address.
+#
+# All four barkour/training leaves (1/2/4/8gpu) fault identically, so this file
+# is the same in all four.
+#
+# Tested with different batch sizes under JAX, each size twice
+# in a fresh process: 64 OK, 256 OK, 512 FAULT, 768 OK, 1024 FAULT, 4096 FAULT.
+# Deterministic per shape, so the leaf is not flaky: a given batch either always works or always faults.
+#
+# Re-test with RUN_SKIPPED=1; removing the skip means deleting these four files.
+SKIP = illegal-address fault in generated code (MEMORY_APERTURE_VIOLATION), not an OOM -- it dies under 2 GB; cause not isolated

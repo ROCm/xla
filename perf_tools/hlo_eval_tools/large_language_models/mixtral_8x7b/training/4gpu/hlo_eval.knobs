@@ -1,0 +1,17 @@
+# Does not fit four DPX devices. Skipped by default; run it on SPX workers, or
+# at >4 GPUs, with RUN_SKIPPED=1 to re-test.
+#
+# Sharding is not the lever here. The binding buffer halves perfectly with each
+# doubling of devices -- 56.02 GiB at 1 GPU, 28.00 at 2, 14.00 at 4 -- but
+# resident rises to absorb exactly what sharding frees, so the per-device total
+# does not move. Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2),
+# XLA 033c5976d6, stock 0.75 pool (107.99 GiB per device):
+#   2 GPUs -> resident  86.99 + 28.00 = 114.99
+#   4 GPUs -> resident 100.99 + 14.00 = 114.99   (identical total, 7.0 short)
+#
+# See training/2gpu for the rest of the evidence: four pool fractions give four
+# different totals, bf16 weight/grad halves the buffer and resident takes the
+# saving back, and a 24x token cut (batch 2 / seq 512) is byte-identical. The
+# MoE buffer is sized by expert count and hidden dims, not by tokens, devices or
+# available memory.
+SKIP = sharding halves the buffer but resident absorbs the saving; 114.99 GiB per device at 2 and 4 GPUs alike

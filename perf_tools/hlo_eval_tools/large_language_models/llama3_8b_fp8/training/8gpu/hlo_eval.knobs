@@ -1,0 +1,10 @@
+# Pinned host pool exhaustion, identical to the llama3_8b leaf beside it -- see
+# that file for the full reasoning. fp8 does not change it: the staging buffers
+# are transfer-sized, not matmul-sized.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 8 devices, DPX/NPS2),
+# XLA 033c5976d6, stock runner defaults: host pool Limit 64 GB, InUse 63 GB,
+# failing an 896 MiB staging allocation. Device memory is fine.
+#
+# With the knob: PASS, 2800 ms, iqr 0.89%.
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=128

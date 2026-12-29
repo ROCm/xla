@@ -1,0 +1,17 @@
+# Does not fit one DPX device (~143.99 GiB). Skipped by default; run it on an
+# SPX worker or at >1 GPU with RUN_SKIPPED=1 to re-test.
+#
+# A larger pool makes this leaf worse, not better -- measured on Buildbarn
+# linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6, resident / request:
+#   0.75 (107.99 GiB) ->  56.00 / 56.00 = 112 GiB
+#   0.95 (136.79 GiB) -> 112.00 / 56.00 = 168 GiB
+# The extra pool is absorbed into resident rather than covering the request.
+#
+# It is not the three modules (two prefill buckets + generate) competing in one
+# runner process: with the other two removed, the single module_0036 prefill
+# still shows 112.00 resident + a 56.00 GiB request. One prefill module alone
+# needs ~168 GiB, so no fraction reaches it.
+#
+# This leaf has failed since before any knob work (it was NO_DATA on the first
+# run of 2026-12-15); it is not a regression from the training-leaf changes.
+SKIP = one prefill module alone needs ~168 GiB; a larger pool is absorbed into resident

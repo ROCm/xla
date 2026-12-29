@@ -1,0 +1,17 @@
+# Does not fit four DPX devices. Skipped by default; run it on SPX workers, or
+# at >4 GPUs, with RUN_SKIPPED=1 to re-test.
+#
+# Sharding lowers this leaf's resident set but XLA spends the freed space on a
+# far larger allocation, so the total gets worse, not better. Measured on
+# Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6, stock 0.75
+# pool (107.99 GiB per device) -- resident + request:
+#   2 GPUs -> 102.88 +   5.93 = 108.81   (0.8 GiB short)
+#   4 GPUs ->  58.49 + 112.49 = 170.98   (resident halved, request 19x larger)
+#
+# This is the same behaviour every other lever triggers on this model: a 0.95
+# pool took the request from 5.93 to 127.62 GiB, and bf16 weight/grad took it to
+# 119.44 GiB. **Do not try to fix this leaf by giving it more memory, more
+# devices, or bf16 state** -- all three are measured and all three are worse.
+# Batch and sequence are irrelevant: at batch 2 / seq 512 (a 24x token cut) its
+# resident and request are byte-identical to the full shape.
+SKIP = more devices make it worse: resident halves but the request grows 19x, to 170.98 GiB per device

@@ -85,7 +85,19 @@ def summarize(run, noisy_pct):
                 if best is None or worst < best[0]:
                     best = (worst, a, host, samples)
         if best is None:
-            rows.append([model, leaf, "-", "0"] + ["-"] * 6 + ["NO_DATA"])
+            # A leaf its hlo_eval.knobs skipped produces no samples, exactly like
+            # one that OOMed. Tell them apart: NO_DATA means something went
+            # wrong, SKIPPED means the corpus says not to run it here.
+            status = "NO_DATA"
+            for a in attempts:
+                try:
+                    with open(os.path.join(a, "test.log"), errors="replace") as fh:
+                        if any("skip (hlo_eval.knobs)" in line for line in fh):
+                            status = "SKIPPED"
+                            break
+                except OSError:
+                    pass
+            rows.append([model, leaf, "-", "0"] + ["-"] * 6 + [status])
             continue
         worst, a, host, samples = best
         devices.add(device_kind(os.path.join(a, "test.log")))

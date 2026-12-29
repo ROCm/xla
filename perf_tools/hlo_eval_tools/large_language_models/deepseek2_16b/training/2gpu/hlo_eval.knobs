@@ -1,0 +1,25 @@
+# No knob is set here -- this file exists to record what the module is, because
+# the leaf would otherwise look like stock MaxText and silently differ from its
+# own 4/8-GPU siblings.
+#
+# module_0040 is a **reduced-memory re-dump**: weight_dtype and grad_dtype
+# bfloat16, lowered at 2 devices. Batch and sequence are MaxText's defaults.
+# The stock fp32 module does not fit two DPX devices at any pool fraction --
+# measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6,
+# resident + request per device:
+#   fp32, 0.75 (107.99 GiB) -> 87.77 + 72.24 = 160.01
+#   fp32, 0.95 (136.79 GiB) -> 87.77 + 72.24 = 160.01   (a bigger pool is no help)
+# With bf16 weight/grad it fits the **stock** pool, so no RUNNER_ARGS is needed:
+#   bf16, 0.75 (107.99 GiB) -> OK, 379.2 ms
+#
+# Its 4/8-GPU siblings are still the stock fp32 configuration, so this leaf is
+# not comparable with them, and a perf history spanning the switch steps for a
+# configuration reason rather than a performance one.
+#
+# The .mlirbc/.mlirbc.meta beside this module were regenerated for it with
+# convert_hlo_to_stablehlo.py (target v1.13.1, round-trip verified), using
+# xla-translate / mlir-hlo-opt / stablehlo-translate built **locally** in
+# /home/hahavanu/xla. Note the RBE build of those tools fails while Buildbarn
+# has evicted the libvhlo_ops.so blob (digest ee4262f79fc9...): the stale entry
+# sits in Bazel's local action cache, so neither --noremote_accept_cached nor
+# deleting the dangling output clears it. Build them locally if that recurs.

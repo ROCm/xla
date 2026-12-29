@@ -1,0 +1,5 @@
+num_partitions=8
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_0000.jit_humanoid_step.before_optimizations.txt
+source_sha256=c6cee5976c061f312db5a3e4e10aaa6fb5cbe0db2ed7b7eed815067f156f096d
