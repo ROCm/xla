@@ -1,0 +1,16 @@
+# SIGKILLed at execution start ("Killed", right after "Argument buffers are
+# ready") at the stock 64 GB pinned host pool: the test's cgroup on
+# linux_x64_multigpu_8 caps memory at 256 GiB (the worker has ~2 TB), and the
+# runner's total footprint crosses it. A kill, so there is no allocator error
+# and no stack to read.
+#
+# As for the non-fp8 leaf beside it there was no inflated knob to lower -- the
+# stock default is already over the cap -- so the pool goes *below* it to leave
+# the rest of the process room. fp8 takes the same value: the extra quantized
+# train state is device-side, and the staging buffers are transfer-sized.
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 6881b76f9a:
+#   48 -> PASS, 5419 ms, iqr 0.27%
+#   64 -> Killed (over the cgroup cap)
+# See ../../../qwen3_14b/training/4gpu for the fully bracketed window; size any
+# new value against the cgroup cap, not the worker's RAM.
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=48

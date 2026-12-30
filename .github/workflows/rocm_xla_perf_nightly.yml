@@ -203,10 +203,10 @@ jobs:
       - name: Build and run multihost_hlo_runner [${{ matrix.mode.name }}]
         working-directory: xla-src
         env:
-          # 5, not the script's default 20: the suite is 80 leaves over four
-          # device counts, and the extra 15 executions per module cost hours of
+          # 10, not the script's default 20: the suite is 80 leaves over four
+          # device counts, and the extra executions per module cost hours of
           # wall clock for a tighter median than a nightly trend line needs.
-          HLO_EVAL_REPEATS: 5
+          HLO_EVAL_REPEATS: 10
         run: |
           mkdir -p "$RUNNER_TEMP/raw"
           # Tests, not `bazel run`: that runs the binary on this runner, which
@@ -216,9 +216,9 @@ jobs:
           fail=0
           echo "::group::hlo_eval 1/2/4/8gpu [$MODE]"
           # RETRY_NOISY=0: a rerun is a whole extra bazel round over every leaf
-          # that missed NOISY_PCT, and at 5 repeats more of them will, so the
-          # retry would cost more than the repeats just saved. Noisy leaves are
-          # still reported as NOISY in the summary, just not re-measured.
+          # that missed NOISY_PCT, which costs more than the repeats above save.
+          # Noisy leaves are still reported as NOISY in the summary, just not
+          # re-measured.
           MAX_GPUS=8 REPEATS="$HLO_EVAL_REPEATS" RETRY_NOISY=0 RBE=rocm_rbe_dev \
           RESULTS_DIR="$RUNNER_TEMP/raw/hlo_eval" \
           "$TOOLS/rbe_hlo_eval.sh" --xla . all \
@@ -238,6 +238,12 @@ jobs:
           exit "$fail"
 
       - name: Build and run rocm_latency_check_tool [${{ matrix.mode.name }}]
+        # Runs even when the HLO eval above went red: the two measure different
+        # things, and a leaf that fails there says nothing about the ROCm
+        # dispatch overhead timed here. `always()` rather than
+        # continue-on-error on the step above, so the HLO eval's failure still
+        # fails the job -- this only stops it from skipping the rest.
+        if: always()
         # Measured on *every* stack in the matrix, not just the newest. These
         # numbers characterise the ROCm runtime rather than the XLA tree, which
         # is exactly why each stack has to measure them itself: the dispatch and
