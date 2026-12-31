@@ -57,6 +57,10 @@ class ZeroCopySendAckTable {
   // Called when this is the last message of the batch.
   uint32_t Seal(absl::AnyInvocable<void() &&> on_done);
 
+  // Called instead of Seal when the last message of the batch was sent without
+  // MSG_ZEROCOPY: the kernel acks none of it, so it takes no ack id.
+  void SealCopied(absl::AnyInvocable<void() &&> on_done);
+
   // acks ids must be tracked separately, but start at zero and must
   // match calls to Send() or Seal(). May ack out of order.
   void HandleAck(uint32_t v);
