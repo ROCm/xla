@@ -1,0 +1,22 @@
+# Pinned host pool exhaustion, identical to the llama3_8b leaf beside it -- see
+# that file for the full reasoning. fp8 does not change it: the staging buffers
+# are transfer-sized, not matmul-sized.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 8 devices, DPX/NPS2),
+# XLA 033c5976d6, stock runner defaults: host pool Limit 64 GB, InUse 63 GB,
+# failing an 896 MiB staging allocation. Device memory is fine.
+#
+# With the knob: PASS, 2800 ms, iqr 0.89%.
+#
+# 128 was the original value and no longer survives: the test's cgroup on that
+# pool caps memory at 256 GiB (the worker itself has ~2 TB), and at a 128 GB
+# pinned pool the runner crosses it and is SIGKILLed the moment execution
+# starts, right after "Argument buffers are ready". A kill, so no allocator
+# error and no stack -- just "Killed" in the leaf's output.
+#
+# So the usable window is bounded on both sides: >64 GB or the pool is
+# exhausted, enough under 128 to leave the rest of the process inside the
+# cgroup. 96 sits between them. Re-measured on XLA 6881b76f9a, same pool and
+# DPX/NPS2 mode: PASS, 2845 ms, iqr 0.64% -- no cost against the 128 GB figure
+# above. Raise this only against the cgroup cap, not the worker's RAM.
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=96

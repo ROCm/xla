@@ -1,0 +1,1690 @@
+HloModule jit_train_step, entry_computation_layout={(f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, f32[16,0]{1,0}, /*index=5*/f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, f32[8,8]{1,0}, /*index=10*/s32[], f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, /*index=15*/f32[16,0]{1,0}, f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, /*index=20*/f32[8,8]{1,0}, f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, /*index=25*/f32[16,0]{1,0}, f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, /*index=30*/f32[8,8]{1,0}, f32[4,1024,8]{2,1,0})->(f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, f32[16,0]{1,0}, /*index=5*/f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, f32[8,8]{1,0}, /*index=10*/s32[], f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, /*index=15*/f32[16,0]{1,0}, f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, /*index=20*/f32[8,8]{1,0}, f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, /*index=25*/f32[16,0]{1,0}, f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, /*index=30*/f32[8,8]{1,0}, f32[])}, frontend_attributes={xla.sdy.meshes={mesh = #sdy.mesh<["fsdp"=8]>}}, num_partitions=8
+
+cholesky.1 {
+  iota.21 = s32[8]{0} iota(), iota_dimension=0
+  iota.22 = s32[8,8]{1,0} broadcast(iota.21), dimensions={0}
+  iota.23 = s32[8]{0} iota(), iota_dimension=0
+  iota.24 = s32[8,8]{1,0} broadcast(iota.23), dimensions={1}
+  ge.4 = pred[8,8]{1,0} compare(iota.22, iota.24), direction=GE
+  iota.25 = s32[8]{0} iota(), iota_dimension=0
+  iota.26 = s32[8,8]{1,0} broadcast(iota.25), dimensions={0}
+  iota.27 = s32[8]{0} iota(), iota_dimension=0
+  iota.28 = s32[8,8]{1,0} broadcast(iota.27), dimensions={1}
+  eq.1 = pred[8,8]{1,0} compare(iota.26, iota.28), direction=EQ
+  convert_element_type.1 = f32[8,8]{1,0} convert(eq.1)
+  constant.60 = f32[] constant(1)
+  add.4 = f32[8,8]{1,0} broadcast(constant.60), dimensions={}
+  add.5 = f32[8,8]{1,0} add(convert_element_type.1, add.4)
+  iota.29 = s32[8]{0} iota(), iota_dimension=0
+  iota.30 = s32[8,8]{1,0} broadcast(iota.29), dimensions={0}
+  iota.31 = s32[8]{0} iota(), iota_dimension=0
+  iota.32 = s32[8,8]{1,0} broadcast(iota.31), dimensions={1}
+  ge.5 = pred[8,8]{1,0} compare(iota.30, iota.32), direction=GE
+  constant.61 = f32[] constant(0)
+  broadcast.30 = f32[8,8]{1,0} broadcast(constant.61), dimensions={}
+  iota.17 = s32[8]{0} iota(), iota_dimension=0
+  iota.18 = s32[8,8]{1,0} broadcast(iota.17), dimensions={0}
+  iota.19 = s32[8]{0} iota(), iota_dimension=0
+  iota.20 = s32[8,8]{1,0} broadcast(iota.19), dimensions={1}
+  ge.3 = pred[8,8]{1,0} compare(iota.18, iota.20), direction=GE
+  ROOT tuple.1 = (pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=5*/f32[8,8]{1,0}) tuple(ge.4, add.5, ge.5, broadcast.30, ge.3, broadcast.30)
+}
+
+tril.2 {
+  iota.37 = s32[8]{0} iota(), iota_dimension=0
+  iota.38 = s32[8,8]{1,0} broadcast(iota.37), dimensions={0}
+  iota.39 = s32[8]{0} iota(), iota_dimension=0
+  iota.40 = s32[8,8]{1,0} broadcast(iota.39), dimensions={1}
+  ge.7 = pred[8,8]{1,0} compare(iota.38, iota.40), direction=GE
+  constant.63 = f32[] constant(0)
+  broadcast_in_dim.9 = f32[8,8]{1,0} broadcast(constant.63), dimensions={}
+  ROOT tuple.3 = (pred[8,8]{1,0}, f32[8,8]{1,0}) tuple(ge.7, broadcast_in_dim.9)
+}
+
+_solve_triangular.3 {
+  iota.45 = s32[8]{0} iota(), iota_dimension=0
+  iota.46 = s32[8,8]{1,0} broadcast(iota.45), dimensions={0}
+  iota.47 = s32[8]{0} iota(), iota_dimension=0
+  iota.48 = s32[8,8]{1,0} broadcast(iota.47), dimensions={1}
+  ROOT ge.9 = pred[8,8]{1,0} compare(iota.46, iota.48), direction=GE
+}
+
+diagonal.4 {
+  constant.71 = s32[] constant(1)
+  constant.68 = f32[] constant(0)
+  broadcast.34 = f32[8,8]{1,0} broadcast(constant.68), dimensions={}
+  iota.51 = s32[8]{0} iota(), iota_dimension=0
+  constant.70 = s32[] constant(0)
+  broadcast.36 = s32[8]{0} broadcast(constant.70), dimensions={}
+  lt.2 = pred[8]{0} compare(iota.51, broadcast.36), direction=LT
+  constant.69 = s32[] constant(8)
+  broadcast.35 = s32[8]{0} broadcast(constant.69), dimensions={}
+  add.8 = s32[8]{0} add(iota.51, broadcast.35)
+  select_n.2 = s32[8]{0} select(lt.2, add.8, iota.51)
+  broadcast_in_dim.12 = s32[8,1]{1,0} reshape(select_n.2)
+  iota.52 = s32[8]{0} iota(), iota_dimension=0
+  lt.3 = pred[8]{0} compare(iota.52, broadcast.36), direction=LT
+  add.9 = s32[8]{0} add(iota.52, broadcast.35)
+  select_n.3 = s32[8]{0} select(lt.3, add.9, iota.52)
+  broadcast_in_dim.13 = s32[8,1]{1,0} reshape(select_n.3)
+  concatenate.1 = s32[8,2]{1,0} concatenate(broadcast_in_dim.12, broadcast_in_dim.13), dimensions={1}
+  ROOT tuple.5 = (s32[], f32[8,8]{1,0}, s32[8,2]{1,0}, f32[8,8]{1,0}, s32[8,2]{1,0}) tuple(constant.71, broadcast.34, concatenate.1, broadcast.34, concatenate.1)
+}
+
+region_0.5 {
+  reduce_sum.3 = f32[] parameter(0)
+  reduce_sum.4 = f32[] parameter(1)
+  ROOT reduce_sum.5 = f32[] add(reduce_sum.3, reduce_sum.4)
+}
+
+_cholesky.6 {
+  iota.77 = s32[8]{0} iota(), iota_dimension=0
+  iota.78 = s32[8,8]{1,0} broadcast(iota.77), dimensions={0}
+  iota.79 = s32[8]{0} iota(), iota_dimension=0
+  iota.80 = s32[8,8]{1,0} broadcast(iota.79), dimensions={1}
+  ge.14 = pred[8,8]{1,0} compare(iota.78, iota.80), direction=GE
+  iota.81 = s32[8]{0} iota(), iota_dimension=0
+  iota.82 = s32[8,8]{1,0} broadcast(iota.81), dimensions={0}
+  iota.83 = s32[8]{0} iota(), iota_dimension=0
+  iota.84 = s32[8,8]{1,0} broadcast(iota.83), dimensions={1}
+  eq.4 = pred[8,8]{1,0} compare(iota.82, iota.84), direction=EQ
+  convert_element_type.4 = f32[8,8]{1,0} convert(eq.4)
+  constant.74 = f32[] constant(1)
+  add.12 = f32[8,8]{1,0} broadcast(constant.74), dimensions={}
+  add.13 = f32[8,8]{1,0} add(convert_element_type.4, add.12)
+  iota.85 = s32[8]{0} iota(), iota_dimension=0
+  iota.86 = s32[8,8]{1,0} broadcast(iota.85), dimensions={0}
+  iota.87 = s32[8]{0} iota(), iota_dimension=0
+  iota.88 = s32[8,8]{1,0} broadcast(iota.87), dimensions={1}
+  ge.15 = pred[8,8]{1,0} compare(iota.86, iota.88), direction=GE
+  constant.75 = f32[] constant(0)
+  broadcast.38 = f32[8,8]{1,0} broadcast(constant.75), dimensions={}
+  iota.73 = s32[8]{0} iota(), iota_dimension=0
+  iota.74 = s32[8,8]{1,0} broadcast(iota.73), dimensions={0}
+  iota.75 = s32[8]{0} iota(), iota_dimension=0
+  iota.76 = s32[8,8]{1,0} broadcast(iota.75), dimensions={1}
+  ge.13 = pred[8,8]{1,0} compare(iota.74, iota.76), direction=GE
+  ROOT tuple.7 = (pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=5*/f32[8,8]{1,0}) tuple(ge.14, add.13, ge.15, broadcast.38, ge.13, broadcast.38)
+}
+
+_cho_solve.7 {
+  iota.97 = s32[8]{0} iota(), iota_dimension=0
+  iota.98 = s32[8,8]{1,0} broadcast(iota.97), dimensions={0}
+  iota.99 = s32[8]{0} iota(), iota_dimension=0
+  iota.100 = s32[8,8]{1,0} broadcast(iota.99), dimensions={1}
+  ge.18 = pred[8,8]{1,0} compare(iota.98, iota.100), direction=GE
+  iota.101 = s32[8]{0} iota(), iota_dimension=0
+  iota.102 = s32[8,8]{1,0} broadcast(iota.101), dimensions={0}
+  iota.103 = s32[8]{0} iota(), iota_dimension=0
+  iota.104 = s32[8,8]{1,0} broadcast(iota.103), dimensions={1}
+  ge.19 = pred[8,8]{1,0} compare(iota.102, iota.104), direction=GE
+  ROOT tuple.9 = (pred[8,8]{1,0}, pred[8,8]{1,0}) tuple(ge.18, ge.19)
+}
+
+dynamic_index_in_dim.8 {
+  Arg_0.1 = s32[1024]{0} parameter(0)
+  Arg_1.1 = s32[] parameter(1)
+  dynamic_slice.1 = s32[1]{0} dynamic-slice(Arg_0.1, Arg_1.1), dynamic_slice_sizes={1}
+  ROOT squeeze.1 = s32[] reshape(dynamic_slice.1)
+}
+
+cholesky_0.9 {
+  Arg_1.4 = pred[8,8]{1,0} parameter(1)
+  Arg_3.2 = pred[8,8]{1,0} parameter(3)
+  Arg_0.4 = f32[8,8]{1,0} parameter(0)
+  transpose.5 = f32[8,8]{0,1} transpose(Arg_0.4), dimensions={1,0}
+  add.25 = f32[8,8]{1,0} add(Arg_0.4, transpose.5)
+  constant.97 = f32[] constant(2)
+  div.3 = f32[8,8]{1,0} broadcast(constant.97), dimensions={}
+  div.4 = f32[8,8]{1,0} divide(add.25, div.3)
+  cholesky.1 = f32[8,8]{1,0} cholesky(div.4), lower=true
+  Arg_4.2 = f32[8,8]{1,0} parameter(4)
+  select_n.7 = f32[8,8]{1,0} select(Arg_3.2, cholesky.1, Arg_4.2)
+  Arg_2.2 = f32[8,8]{1,0} parameter(2)
+  select_n.8 = f32[8,8]{1,0} select(Arg_1.4, select_n.7, Arg_2.2)
+  ROOT tuple.11 = (f32[8,8]{1,0}, f32[8,8]{1,0}) tuple(select_n.8, select_n.7)
+}
+
+tril_1.10 {
+  Arg_1.6 = pred[8,8]{1,0} parameter(1)
+  Arg_0.6 = f32[8,8]{1,0} parameter(0)
+  Arg_2.4 = f32[8,8]{1,0} parameter(2)
+  ROOT select_n.10 = f32[8,8]{1,0} select(Arg_1.6, Arg_0.6, Arg_2.4)
+}
+
+_solve_triangular_2.11 {
+  Arg_0.8 = f32[8,8]{1,0} parameter(0)
+  Arg_1.8 = f32[4,8,1]{2,1,0} parameter(1)
+  transpose.7 = f32[8,1,4]{1,0,2} transpose(Arg_1.8), dimensions={1,2,0}
+  reshape.2 = f32[8,4]{1,0} reshape(transpose.7)
+  triangular_solve.1 = f32[8,4]{1,0} triangular-solve(Arg_0.8, reshape.2), left_side=true, lower=true, transpose_a=NO_TRANSPOSE
+  reshape.3 = f32[8,1,4]{2,1,0} reshape(triangular_solve.1)
+  ROOT tuple.13 = (f32[8,1,4]{2,1,0}, f32[8,4]{1,0}) tuple(reshape.3, triangular_solve.1)
+}
+
+region_2.12 {
+  reduce_sum.10 = f32[] parameter(0)
+  reduce_sum.11 = f32[] parameter(1)
+  ROOT reduce_sum.12 = f32[] add(reduce_sum.10, reduce_sum.11)
+}
+
+region_3.13 {
+  arg_empty_tuple.1 = () parameter(0)
+  ROOT constant.99 = s32[] constant(0)
+}
+
+region_4.14 {
+  arg_empty_tuple.3 = () parameter(0)
+  ROOT constant.101 = s32[] constant(0)
+}
+
+region_5.15 {
+  arg_tuple.2 = (f32[8,8]{1,0}, s32[8,2]{1,0}) parameter(0)
+  get-tuple-element.55 = f32[8,8]{1,0} get-tuple-element(arg_tuple.2), index=0
+  get-tuple-element.56 = s32[8,2]{1,0} get-tuple-element(arg_tuple.2), index=1
+  ROOT gather.2 = f32[8]{0} gather(get-tuple-element.55, get-tuple-element.56), offset_dims={}, collapsed_slice_dims={0,1}, start_index_map={0,1}, index_vector_dim=1, slice_sizes={1,1}
+}
+
+diagonal_3.16 {
+  Arg_2.6 = f32[8,8]{1,0} parameter(2)
+  Arg_1.10 = s32[] parameter(1)
+  cond.5 = () tuple()
+  cond.6 = () tuple()
+  cond.7 = s32[] conditional(Arg_1.10, cond.5, cond.6), branch_computations={region_3.13, region_4.14}
+  Arg_0.10 = f32[8,8]{1,0} parameter(0)
+  Arg_3.4 = s32[8,2]{1,0} parameter(3)
+  cond.8 = (f32[8,8]{1,0}, s32[8,2]{1,0}) tuple(Arg_0.10, Arg_3.4)
+  ROOT cond.9 = f32[8]{0} conditional(cond.7, cond.8), branch_computations={region_5.15}
+}
+
+region_6.17 {
+  reduce_sum.17 = f32[] parameter(0)
+  reduce_sum.18 = f32[] parameter(1)
+  ROOT reduce_sum.19 = f32[] add(reduce_sum.17, reduce_sum.18)
+}
+
+_cholesky_4.18 {
+  Arg_1.12 = pred[8,8]{1,0} parameter(1)
+  Arg_3.6 = pred[8,8]{1,0} parameter(3)
+  Arg_0.12 = f32[8,8]{1,0} parameter(0)
+  cholesky.3 = f32[8,8]{1,0} cholesky(Arg_0.12), lower=true
+  Arg_4.4 = f32[8,8]{1,0} parameter(4)
+  select_n.13 = f32[8,8]{1,0} select(Arg_3.6, cholesky.3, Arg_4.4)
+  Arg_2.8 = f32[8,8]{1,0} parameter(2)
+  select_n.14 = f32[8,8]{1,0} select(Arg_1.12, select_n.13, Arg_2.8)
+  ROOT tuple.15 = (f32[8,8]{1,0}, f32[8,8]{1,0}) tuple(select_n.14, select_n.13)
+}
+
+_cho_solve_5.19 {
+  Arg_0.14 = f32[8,8]{1,0} parameter(0)
+  Arg_1.14 = f32[8,16]{1,0} parameter(1)
+  triangular_solve.4 = f32[8,16]{1,0} triangular-solve(Arg_0.14, Arg_1.14), left_side=true, lower=true, transpose_a=NO_TRANSPOSE
+  triangular_solve.5 = f32[8,16]{1,0} triangular-solve(Arg_0.14, triangular_solve.4), left_side=true, lower=true, transpose_a=TRANSPOSE
+  ROOT tuple.17 = (f32[8,16]{1,0}, f32[8,16]{1,0}) tuple(triangular_solve.5, triangular_solve.4)
+}
+
+closed_call.20 {
+  Arg_11.1 = f32[8,0]{1,0} parameter(11)
+  Arg_12.1 = f32[1024,0]{1,0} parameter(12)
+  Arg_13.1 = s32[] parameter(13)
+  Arg_29.1 = f32[16,0]{1,0} parameter(29)
+  Arg_30.1 = s32[] parameter(30)
+  Arg_34.1 = f32[4]{0} parameter(34)
+  Arg_0.15 = f32[8,8]{1,0} parameter(0)
+  Arg_1.15 = f32[8,16]{1,0} parameter(1)
+  Arg_36.1 = f32[16,16]{1,0} parameter(36)
+  dot_general.18 = f32[8,16]{1,0} dot(Arg_1.15, Arg_36.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  Arg_2.9 = f32[16,8]{1,0} parameter(2)
+  dot_general.19 = f32[8,8]{1,0} dot(dot_general.18, Arg_2.9), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add.51 = f32[8,8]{1,0} add(Arg_0.15, dot_general.19)
+  Arg_3.7 = pred[8,8]{1,0} parameter(3)
+  Arg_4.5 = f32[8,8]{1,0} parameter(4)
+  Arg_5.1 = pred[8,8]{1,0} parameter(5)
+  Arg_6.1 = f32[8,8]{1,0} parameter(6)
+  jit_cholesky_.10 = (f32[8,8]{1,0}, f32[8,8]{1,0}) call(add.51, Arg_3.7, Arg_4.5, Arg_5.1, Arg_6.1), to_apply=cholesky_0.9
+  jit_cholesky_.11 = f32[8,8]{1,0} get-tuple-element(jit_cholesky_.10), index=0
+  Arg_7.1 = pred[8,8]{1,0} parameter(7)
+  Arg_8.1 = f32[8,8]{1,0} parameter(8)
+  jit_tril_.4 = f32[8,8]{1,0} call(jit_cholesky_.11, Arg_7.1, Arg_8.1), to_apply=tril_1.10
+  Arg_9.1 = f32[4,1024,8]{2,1,0} parameter(9)
+  Arg_37.1 = s32[] parameter(37)
+  constant.112 = s32[] constant(0)
+  lt.5 = pred[] compare(Arg_37.1, constant.112), direction=LT
+  constant.111 = s32[] constant(1024)
+  add.42 = s32[] add(Arg_37.1, constant.111)
+  select_n.15 = s32[] select(lt.5, add.42, Arg_37.1)
+  broadcast_in_dim.21 = s32[1]{0} reshape(select_n.15)
+  Arg_10.1 = s32[1]{0} parameter(10)
+  concatenate.3 = s32[2]{0} concatenate(broadcast_in_dim.21, Arg_10.1), dimensions={0}
+  gather.3 = f32[4,1,8]{2,1,0} gather(Arg_9.1, concatenate.3), offset_dims={0,1,2}, collapsed_slice_dims={}, start_index_map={1,2}, index_vector_dim=0, slice_sizes={4,1,8}, indices_are_sorted=true
+  squeeze.4 = f32[4,8]{1,0} reshape(gather.3)
+  Arg_35.1 = f32[4,16]{1,0} parameter(35)
+  dot_general.16 = f32[8,4]{1,0} dot(Arg_1.15, Arg_35.1), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  transpose.15 = f32[4,8]{0,1} transpose(dot_general.16), dimensions={1,0}
+  constant.109 = f32[8,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {} })
+  constant.113 = f32[0]{0} constant({})
+  dot_general.17 = f32[8]{0} dot(constant.109, constant.113), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  broadcast_in_dim.22 = f32[1,8]{1,0} reshape(dot_general.17)
+  add.43 = f32[1,8]{1,0} broadcast(broadcast_in_dim.22), dimensions={0,1}
+  add.44 = f32[8]{0} reshape(add.43)
+  add.45 = f32[4,8]{1,0} broadcast(add.44), dimensions={1}
+  add.46 = f32[4,8]{0,1} add(transpose.15, add.45)
+  Arg_14.1 = f32[1,8]{1,0} parameter(14)
+  add.47 = f32[1,8]{1,0} broadcast(Arg_14.1), dimensions={0,1}
+  add.48 = f32[8]{0} reshape(add.47)
+  add.49 = f32[4,8]{1,0} broadcast(add.48), dimensions={1}
+  add.50 = f32[4,8]{0,1} add(add.46, add.49)
+  sub.17 = f32[4,8]{1,0} subtract(squeeze.4, add.50)
+  broadcast_in_dim.23 = f32[4,8,1]{2,1,0} reshape(sub.17)
+  jit__solve_triangular_.4 = (f32[8,1,4]{2,1,0}, f32[8,4]{1,0}) call(jit_tril_.4, broadcast_in_dim.23), to_apply=_solve_triangular_2.11
+  jit__solve_triangular_.5 = f32[8,1,4]{2,1,0} get-tuple-element(jit__solve_triangular_.4), index=0
+  transpose.16 = f32[4,8,1]{0,2,1} transpose(jit__solve_triangular_.5), dimensions={2,0,1}
+  squeeze.5 = f32[4,8]{1,0} reshape(transpose.16)
+  constant.108 = f32[] constant(1)
+  div.6 = f32[4,8]{1,0} broadcast(constant.108), dimensions={}
+  div.7 = f32[4,8]{1,0} divide(squeeze.5, div.6)
+  Arg_15.1 = f32[] parameter(15)
+  sub.18 = f32[4,8]{1,0} broadcast(Arg_15.1), dimensions={}
+  sub.19 = f32[4,8]{1,0} subtract(div.7, sub.18)
+  square.1 = f32[4,8]{1,0} multiply(sub.19, sub.19)
+  constant.106 = f32[] constant(-0.5)
+  mul.22 = f32[4,8]{1,0} broadcast(constant.106), dimensions={}
+  mul.25 = f32[4,8]{1,0} multiply(square.1, mul.22)
+  Arg_16.1 = f32[] parameter(16)
+  sub.20 = f32[4,8]{1,0} broadcast(Arg_16.1), dimensions={}
+  sub.21 = f32[4,8]{1,0} subtract(mul.25, sub.20)
+  constant.110 = f32[] constant(0)
+  reduce_sum.21 = f32[4]{0} reduce(sub.21, constant.110), dimensions={1}, to_apply=region_2.12
+  Arg_17.1 = s32[] parameter(17)
+  Arg_18.1 = f32[8,8]{1,0} parameter(18)
+  Arg_19.1 = s32[8,2]{1,0} parameter(19)
+  jit_diagonal_.7 = f32[8]{0} call(jit_cholesky_.11, Arg_17.1, Arg_18.1, Arg_19.1), to_apply=diagonal_3.16
+  abs.1 = f32[8]{0} abs(jit_diagonal_.7)
+  log.1 = f32[8]{0} log(abs.1)
+  reduce_sum.22 = f32[] reduce(log.1, constant.110), dimensions={0}, to_apply=region_6.17
+  neg.2 = f32[] negate(reduce_sum.22)
+  neg.3 = f32[] negate(neg.2)
+  Arg_20.1 = f32[] parameter(20)
+  add.52 = f32[] add(neg.3, Arg_20.1)
+  sub.22 = f32[4]{0} broadcast(add.52), dimensions={}
+  sub.23 = f32[4]{0} subtract(reduce_sum.21, sub.22)
+  add.53 = f32[4]{0} add(Arg_34.1, sub.23)
+  Arg_21.1 = f32[16,16]{1,0} parameter(21)
+  dot_general.20 = f32[8,16]{1,0} dot(Arg_1.15, Arg_36.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  Arg_22.1 = f32[16,8]{1,0} parameter(22)
+  dot_general.21 = f32[8,8]{1,0} dot(dot_general.20, Arg_22.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add.54 = f32[8,8]{1,0} add(Arg_0.15, dot_general.21)
+  transpose.17 = f32[8,8]{0,1} transpose(add.54), dimensions={1,0}
+  add.55 = f32[8,8]{1,0} add(add.54, transpose.17)
+  constant.104 = f32[] constant(0.5)
+  mul.21 = f32[8,8]{1,0} broadcast(constant.104), dimensions={}
+  mul.26 = f32[8,8]{1,0} multiply(add.55, mul.21)
+  Arg_23.1 = f32[8,8]{1,0} parameter(23)
+  add.56 = f32[8,8]{1,0} add(mul.26, Arg_23.1)
+  Arg_24.1 = pred[8,8]{1,0} parameter(24)
+  Arg_25.1 = f32[8,8]{1,0} parameter(25)
+  Arg_26.1 = pred[8,8]{1,0} parameter(26)
+  Arg_27.1 = f32[8,8]{1,0} parameter(27)
+  jit__cholesky_.10 = (f32[8,8]{1,0}, f32[8,8]{1,0}) call(add.56, Arg_24.1, Arg_25.1, Arg_26.1, Arg_27.1), to_apply=_cholesky_4.18
+  jit__cholesky_.11 = f32[8,8]{1,0} get-tuple-element(jit__cholesky_.10), index=0
+  dot_general.22 = f32[8,16]{1,0} dot(Arg_1.15, Arg_36.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  jit__cho_solve_.6 = (f32[8,16]{1,0}, f32[8,16]{1,0}) call(jit__cholesky_.11, dot_general.22), to_apply=_cho_solve_5.19
+  jit__cho_solve_.7 = f32[8,16]{1,0} get-tuple-element(jit__cho_solve_.6), index=0
+  transpose.18 = f32[16,8]{0,1} transpose(jit__cho_solve_.7), dimensions={1,0}
+  dot_general.23 = f32[8]{0} dot(constant.109, constant.113), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  broadcast_in_dim.24 = f32[1,8]{1,0} reshape(dot_general.23)
+  sub.24 = f32[1,8]{1,0} broadcast(broadcast_in_dim.24), dimensions={0,1}
+  sub.25 = f32[8]{0} reshape(sub.24)
+  sub.26 = f32[4,8]{1,0} broadcast(sub.25), dimensions={1}
+  sub.27 = f32[4,8]{1,0} subtract(squeeze.4, sub.26)
+  Arg_28.1 = f32[1,8]{1,0} parameter(28)
+  sub.28 = f32[1,8]{1,0} broadcast(Arg_28.1), dimensions={0,1}
+  sub.29 = f32[8]{0} reshape(sub.28)
+  sub.30 = f32[4,8]{1,0} broadcast(sub.29), dimensions={1}
+  sub.31 = f32[4,8]{1,0} subtract(sub.27, sub.30)
+  dot_general.24 = f32[8,4]{1,0} dot(Arg_1.15, Arg_35.1), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  transpose.19 = f32[4,8]{0,1} transpose(dot_general.24), dimensions={1,0}
+  sub.32 = f32[4,8]{1,0} subtract(sub.31, transpose.19)
+  dot_general.25 = f32[16,4]{1,0} dot(transpose.18, sub.32), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  transpose.20 = f32[4,16]{0,1} transpose(dot_general.25), dimensions={1,0}
+  add.57 = f32[4,16]{1,0} add(Arg_35.1, transpose.20)
+  dot_general.28 = f32[16,4]{1,0} dot(Arg_21.1, add.57), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  transpose.22 = f32[4,16]{0,1} transpose(dot_general.28), dimensions={1,0}
+  constant.102 = f32[16,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+  dot_general.29 = f32[16]{0} dot(constant.102, constant.113), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  broadcast_in_dim.25 = f32[1,16]{1,0} reshape(dot_general.29)
+  add.59 = f32[1,16]{1,0} broadcast(broadcast_in_dim.25), dimensions={0,1}
+  add.60 = f32[16]{0} reshape(add.59)
+  add.61 = f32[4,16]{1,0} broadcast(add.60), dimensions={1}
+  add.62 = f32[4,16]{0,1} add(transpose.22, add.61)
+  Arg_31.1 = f32[1,16]{1,0} parameter(31)
+  add.63 = f32[1,16]{1,0} broadcast(Arg_31.1), dimensions={0,1}
+  add.64 = f32[16]{0} reshape(add.63)
+  add.65 = f32[4,16]{1,0} broadcast(add.64), dimensions={1}
+  add.66 = f32[4,16]{0,1} add(add.62, add.65)
+  dot_general.26 = f32[16,8]{1,0} dot(transpose.18, add.54), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  dot_general.27 = f32[16,16]{1,0} dot(dot_general.26, jit__cho_solve_.7), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  sub.33 = f32[16,16]{1,0} subtract(Arg_36.1, dot_general.27)
+  transpose.21 = f32[16,16]{0,1} transpose(sub.33), dimensions={1,0}
+  add.58 = f32[16,16]{1,0} add(sub.33, transpose.21)
+  constant.103 = f32[] constant(0.5)
+  mul.20 = f32[16,16]{1,0} broadcast(constant.103), dimensions={}
+  mul.27 = f32[16,16]{1,0} multiply(add.58, mul.20)
+  dot_general.30 = f32[16,16]{1,0} dot(Arg_21.1, mul.27), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  Arg_32.1 = f32[16,16]{1,0} parameter(32)
+  dot_general.31 = f32[16,16]{1,0} dot(dot_general.30, Arg_32.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  Arg_33.1 = f32[16,16]{1,0} parameter(33)
+  add.67 = f32[16,16]{1,0} add(dot_general.31, Arg_33.1)
+  jit_cholesky_.12 = f32[8,8]{1,0} get-tuple-element(jit_cholesky_.10), index=1
+  jit__solve_triangular_.6 = f32[8,4]{1,0} get-tuple-element(jit__solve_triangular_.4), index=1
+  constant.107 = f32[] constant(2)
+  mul.23 = f32[4,8]{1,0} broadcast(constant.107), dimensions={}
+  mul.24 = f32[4,8]{1,0} multiply(sub.19, mul.23)
+  constant.105 = f32[] constant(0)
+  broadcast.40 = f32[8]{0} broadcast(constant.105), dimensions={}
+  ge.21 = pred[8]{0} compare(jit_diagonal_.7, broadcast.40), direction=GE
+  jit__cholesky_.12 = f32[8,8]{1,0} get-tuple-element(jit__cholesky_.10), index=1
+  jit__cho_solve_.8 = f32[8,16]{1,0} get-tuple-element(jit__cho_solve_.6), index=1
+  ROOT tuple.19 = (f32[4]{0}, f32[4,16]{0,1}, f32[16,16]{1,0}, f32[4,16]{1,0}, f32[0]{0}, /*index=5*/f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8,8]{1,0}, f32[8,4]{1,0}, f32[8,8]{1,0}, /*index=10*/f32[4,8]{1,0}, pred[8]{0}, f32[8]{0}, f32[8,16]{1,0}, f32[8,8]{1,0}, /*index=15*/f32[8,8]{1,0}, f32[8,16]{1,0}, f32[8,16]{1,0}, f32[4,8]{1,0}, f32[16,8]{0,1}, /*index=20*/f32[8,8]{1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, f32[4,16]{1,0}, f32[0]{0}, /*index=25*/f32[16,16]{1,0}, f32[16,16]{1,0}) tuple(add.53, add.66, add.67, Arg_35.1, constant.113, Arg_36.1, dot_general.18, jit_cholesky_.12, jit__solve_triangular_.6, jit_tril_.4, mul.24, ge.21, abs.1, dot_general.20, jit__cholesky_.12, jit__cholesky_.11, jit__cho_solve_.8, jit__cho_solve_.7, sub.32, transpose.18, add.54, jit__cho_solve_.7, dot_general.26, add.57, constant.113, mul.27, dot_general.30)
+}
+
+dynamic_update_index_in_dim.21 {
+  Arg_0.17 = f32[1024,4,16]{2,1,0} parameter(0)
+  Arg_1.17 = f32[4,16]{1,0} parameter(1)
+  broadcast_in_dim.27 = f32[1,4,16]{2,1,0} reshape(Arg_1.17)
+  Arg_2.11 = s32[] parameter(2)
+  constant.115 = s32[] constant(0)
+  ROOT dynamic_update_slice.1 = f32[1024,4,16]{2,1,0} dynamic-update-slice(Arg_0.17, broadcast_in_dim.27, Arg_2.11, constant.115, constant.115)
+}
+
+dynamic_update_index_in_dim_6.22 {
+  Arg_0.19 = f32[1024,0]{1,0} parameter(0)
+  Arg_1.19 = f32[0]{0} parameter(1)
+  Arg_2.13 = s32[] parameter(2)
+  ROOT constant.117 = f32[1024,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+}
+
+dynamic_update_index_in_dim_7.23 {
+  Arg_0.21 = f32[1024,16,16]{2,1,0} parameter(0)
+  Arg_1.21 = f32[16,16]{1,0} parameter(1)
+  broadcast_in_dim.29 = f32[1,16,16]{2,1,0} reshape(Arg_1.21)
+  Arg_2.15 = s32[] parameter(2)
+  constant.119 = s32[] constant(0)
+  ROOT dynamic_update_slice.3 = f32[1024,16,16]{2,1,0} dynamic-update-slice(Arg_0.21, broadcast_in_dim.29, Arg_2.15, constant.119, constant.119)
+}
+
+dynamic_update_index_in_dim_8.24 {
+  Arg_0.23 = f32[1024,8,16]{2,1,0} parameter(0)
+  Arg_1.23 = f32[8,16]{1,0} parameter(1)
+  broadcast_in_dim.31 = f32[1,8,16]{2,1,0} reshape(Arg_1.23)
+  Arg_2.17 = s32[] parameter(2)
+  constant.121 = s32[] constant(0)
+  ROOT dynamic_update_slice.5 = f32[1024,8,16]{2,1,0} dynamic-update-slice(Arg_0.23, broadcast_in_dim.31, Arg_2.17, constant.121, constant.121)
+}
+
+dynamic_update_index_in_dim_9.25 {
+  Arg_0.25 = f32[1024,8,8]{2,1,0} parameter(0)
+  Arg_1.25 = f32[8,8]{1,0} parameter(1)
+  broadcast_in_dim.33 = f32[1,8,8]{2,1,0} reshape(Arg_1.25)
+  Arg_2.19 = s32[] parameter(2)
+  constant.123 = s32[] constant(0)
+  ROOT dynamic_update_slice.7 = f32[1024,8,8]{2,1,0} dynamic-update-slice(Arg_0.25, broadcast_in_dim.33, Arg_2.19, constant.123, constant.123)
+}
+
+dynamic_update_index_in_dim_10.26 {
+  Arg_0.27 = f32[1024,8,4]{2,1,0} parameter(0)
+  Arg_1.27 = f32[8,4]{1,0} parameter(1)
+  broadcast_in_dim.35 = f32[1,8,4]{2,1,0} reshape(Arg_1.27)
+  Arg_2.21 = s32[] parameter(2)
+  constant.125 = s32[] constant(0)
+  ROOT dynamic_update_slice.9 = f32[1024,8,4]{2,1,0} dynamic-update-slice(Arg_0.27, broadcast_in_dim.35, Arg_2.21, constant.125, constant.125)
+}
+
+dynamic_update_index_in_dim_11.27 {
+  Arg_0.29 = f32[1024,4,8]{2,1,0} parameter(0)
+  Arg_1.29 = f32[4,8]{1,0} parameter(1)
+  broadcast_in_dim.37 = f32[1,4,8]{2,1,0} reshape(Arg_1.29)
+  Arg_2.23 = s32[] parameter(2)
+  constant.127 = s32[] constant(0)
+  ROOT dynamic_update_slice.11 = f32[1024,4,8]{2,1,0} dynamic-update-slice(Arg_0.29, broadcast_in_dim.37, Arg_2.23, constant.127, constant.127)
+}
+
+dynamic_update_index_in_dim_12.28 {
+  Arg_0.31 = pred[1024,8]{1,0} parameter(0)
+  Arg_1.31 = pred[8]{0} parameter(1)
+  broadcast_in_dim.39 = pred[1,8]{1,0} reshape(Arg_1.31)
+  Arg_2.25 = s32[] parameter(2)
+  constant.129 = s32[] constant(0)
+  ROOT dynamic_update_slice.13 = pred[1024,8]{1,0} dynamic-update-slice(Arg_0.31, broadcast_in_dim.39, Arg_2.25, constant.129)
+}
+
+dynamic_update_index_in_dim_13.29 {
+  Arg_0.33 = f32[1024,8]{1,0} parameter(0)
+  Arg_1.33 = f32[8]{0} parameter(1)
+  broadcast_in_dim.41 = f32[1,8]{1,0} reshape(Arg_1.33)
+  Arg_2.27 = s32[] parameter(2)
+  constant.131 = s32[] constant(0)
+  ROOT dynamic_update_slice.15 = f32[1024,8]{1,0} dynamic-update-slice(Arg_0.33, broadcast_in_dim.41, Arg_2.27, constant.131)
+}
+
+dynamic_update_index_in_dim_14.30 {
+  Arg_0.35 = f32[1024,16,8]{2,1,0} parameter(0)
+  Arg_1.35 = f32[16,8]{1,0} parameter(1)
+  broadcast_in_dim.43 = f32[1,16,8]{2,1,0} reshape(Arg_1.35)
+  Arg_2.29 = s32[] parameter(2)
+  constant.133 = s32[] constant(0)
+  ROOT dynamic_update_slice.17 = f32[1024,16,8]{2,1,0} dynamic-update-slice(Arg_0.35, broadcast_in_dim.43, Arg_2.29, constant.133, constant.133)
+}
+
+region_1.31 {
+  constant.139 = f32[1024,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+  arg_tuple.3 = (s32[], f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, f32[1024,4,16]{2,1,0}, /*index=5*/f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=10*/f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, f32[1024,16,8]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, /*index=25*/f32[1024,16,16]{2,1,0}, s32[1024]{0}, f32[8,8]{1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, /*index=30*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, f32[4,1024,8]{2,1,0}, f32[1,8]{1,0}, s32[], f32[8,8]{1,0}, /*index=40*/s32[8,2]{1,0}, f32[], f32[16,16]{1,0}, f32[16,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, f32[1,8]{1,0}, /*index=50*/f32[1,16]{1,0}, f32[16,16]{1,0}, f32[16,16]{1,0}) parameter(0)
+  get-tuple-element.84 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=27
+  get-tuple-element.85 = f32[8,16]{1,0} get-tuple-element(arg_tuple.3), index=28
+  get-tuple-element.86 = f32[16,8]{1,0} get-tuple-element(arg_tuple.3), index=29
+  get-tuple-element.87 = pred[8,8]{1,0} get-tuple-element(arg_tuple.3), index=30
+  get-tuple-element.88 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=31
+  get-tuple-element.89 = pred[8,8]{1,0} get-tuple-element(arg_tuple.3), index=32
+  get-tuple-element.90 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=33
+  get-tuple-element.91 = pred[8,8]{1,0} get-tuple-element(arg_tuple.3), index=34
+  get-tuple-element.92 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=35
+  get-tuple-element.93 = f32[4,1024,8]{2,1,0} get-tuple-element(arg_tuple.3), index=36
+  constant.141 = s32[1]{0} constant({0})
+  constant.140 = f32[8,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {} })
+  constant.138 = s32[] constant(0)
+  get-tuple-element.94 = f32[1,8]{1,0} get-tuple-element(arg_tuple.3), index=37
+  constant.137 = f32[] constant(0)
+  constant.136 = f32[] constant(0.918938518)
+  get-tuple-element.95 = s32[] get-tuple-element(arg_tuple.3), index=38
+  get-tuple-element.96 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=39
+  get-tuple-element.97 = s32[8,2]{1,0} get-tuple-element(arg_tuple.3), index=40
+  get-tuple-element.98 = f32[] get-tuple-element(arg_tuple.3), index=41
+  get-tuple-element.99 = f32[16,16]{1,0} get-tuple-element(arg_tuple.3), index=42
+  get-tuple-element.100 = f32[16,8]{1,0} get-tuple-element(arg_tuple.3), index=43
+  get-tuple-element.101 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=44
+  get-tuple-element.102 = pred[8,8]{1,0} get-tuple-element(arg_tuple.3), index=45
+  get-tuple-element.103 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=46
+  get-tuple-element.104 = pred[8,8]{1,0} get-tuple-element(arg_tuple.3), index=47
+  get-tuple-element.105 = f32[8,8]{1,0} get-tuple-element(arg_tuple.3), index=48
+  get-tuple-element.106 = f32[1,8]{1,0} get-tuple-element(arg_tuple.3), index=49
+  constant.135 = f32[16,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+  get-tuple-element.107 = f32[1,16]{1,0} get-tuple-element(arg_tuple.3), index=50
+  get-tuple-element.108 = f32[16,16]{1,0} get-tuple-element(arg_tuple.3), index=51
+  get-tuple-element.109 = f32[16,16]{1,0} get-tuple-element(arg_tuple.3), index=52
+  get-tuple-element.58 = f32[4]{0} get-tuple-element(arg_tuple.3), index=1
+  get-tuple-element.59 = f32[4,16]{1,0} get-tuple-element(arg_tuple.3), index=2
+  get-tuple-element.60 = f32[16,16]{1,0} get-tuple-element(arg_tuple.3), index=3
+  get-tuple-element.83 = s32[1024]{0} get-tuple-element(arg_tuple.3), index=26
+  get-tuple-element.57 = s32[] get-tuple-element(arg_tuple.3), index=0
+  jit_dynamic_index_in_dim_.1 = s32[] call(get-tuple-element.83, get-tuple-element.57), to_apply=dynamic_index_in_dim.8
+  closed_call.28 = (f32[4]{0}, f32[4,16]{0,1}, f32[16,16]{1,0}, f32[4,16]{1,0}, f32[0]{0}, /*index=5*/f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8,8]{1,0}, f32[8,4]{1,0}, f32[8,8]{1,0}, /*index=10*/f32[4,8]{1,0}, pred[8]{0}, f32[8]{0}, f32[8,16]{1,0}, f32[8,8]{1,0}, /*index=15*/f32[8,8]{1,0}, f32[8,16]{1,0}, f32[8,16]{1,0}, f32[4,8]{1,0}, f32[16,8]{0,1}, /*index=20*/f32[8,8]{1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, f32[4,16]{1,0}, f32[0]{0}, /*index=25*/f32[16,16]{1,0}, f32[16,16]{1,0}) call(get-tuple-element.84, get-tuple-element.85, get-tuple-element.86, get-tuple-element.87, get-tuple-element.88, get-tuple-element.89, get-tuple-element.90, get-tuple-element.91, get-tuple-element.92, get-tuple-element.93, constant.141, constant.140, constant.139, constant.138, get-tuple-element.94, constant.137, constant.136, get-tuple-element.95, get-tuple-element.96, get-tuple-element.97, get-tuple-element.98, get-tuple-element.99, get-tuple-element.100, get-tuple-element.101, get-tuple-element.102, get-tuple-element.103, get-tuple-element.104, get-tuple-element.105, get-tuple-element.106, constant.135, constant.138, get-tuple-element.107, get-tuple-element.108, get-tuple-element.109, get-tuple-element.58, get-tuple-element.59, get-tuple-element.60, jit_dynamic_index_in_dim_.1), to_apply=closed_call.20
+  closed_call.33 = f32[0]{0} get-tuple-element(closed_call.28), index=4
+  jit_dynamic_update_index_in_dim_.25 = f32[1024,0]{1,0} call(constant.139, closed_call.33, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_6.22
+  closed_call.53 = f32[0]{0} get-tuple-element(closed_call.28), index=24
+  jit_dynamic_update_index_in_dim_.45 = f32[1024,0]{1,0} call(constant.139, closed_call.53, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_6.22
+  constant.134 = s32[] constant(1)
+  add.69 = s32[] add(get-tuple-element.57, constant.134)
+  closed_call.29 = f32[4]{0} get-tuple-element(closed_call.28), index=0
+  closed_call.30 = f32[4,16]{0,1} get-tuple-element(closed_call.28), index=1
+  closed_call.31 = f32[16,16]{1,0} get-tuple-element(closed_call.28), index=2
+  get-tuple-element.61 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.3), index=4
+  closed_call.32 = f32[4,16]{1,0} get-tuple-element(closed_call.28), index=3
+  jit_dynamic_update_index_in_dim_.24 = f32[1024,4,16]{2,1,0} call(get-tuple-element.61, closed_call.32, get-tuple-element.57), to_apply=dynamic_update_index_in_dim.21
+  get-tuple-element.62 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.3), index=5
+  closed_call.34 = f32[16,16]{1,0} get-tuple-element(closed_call.28), index=5
+  jit_dynamic_update_index_in_dim_.26 = f32[1024,16,16]{2,1,0} call(get-tuple-element.62, closed_call.34, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_7.23
+  get-tuple-element.63 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.3), index=6
+  closed_call.35 = f32[8,16]{1,0} get-tuple-element(closed_call.28), index=6
+  jit_dynamic_update_index_in_dim_.27 = f32[1024,8,16]{2,1,0} call(get-tuple-element.63, closed_call.35, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_8.24
+  get-tuple-element.64 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.3), index=7
+  closed_call.36 = f32[8,8]{1,0} get-tuple-element(closed_call.28), index=7
+  jit_dynamic_update_index_in_dim_.28 = f32[1024,8,8]{2,1,0} call(get-tuple-element.64, closed_call.36, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_9.25
+  get-tuple-element.65 = f32[1024,8,4]{2,1,0} get-tuple-element(arg_tuple.3), index=8
+  closed_call.37 = f32[8,4]{1,0} get-tuple-element(closed_call.28), index=8
+  jit_dynamic_update_index_in_dim_.29 = f32[1024,8,4]{2,1,0} call(get-tuple-element.65, closed_call.37, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_10.26
+  get-tuple-element.66 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.3), index=9
+  closed_call.38 = f32[8,8]{1,0} get-tuple-element(closed_call.28), index=9
+  jit_dynamic_update_index_in_dim_.30 = f32[1024,8,8]{2,1,0} call(get-tuple-element.66, closed_call.38, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_9.25
+  get-tuple-element.67 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.3), index=10
+  closed_call.39 = f32[4,8]{1,0} get-tuple-element(closed_call.28), index=10
+  jit_dynamic_update_index_in_dim_.31 = f32[1024,4,8]{2,1,0} call(get-tuple-element.67, closed_call.39, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_11.27
+  get-tuple-element.68 = pred[1024,8]{1,0} get-tuple-element(arg_tuple.3), index=11
+  closed_call.40 = pred[8]{0} get-tuple-element(closed_call.28), index=11
+  jit_dynamic_update_index_in_dim_.32 = pred[1024,8]{1,0} call(get-tuple-element.68, closed_call.40, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_12.28
+  get-tuple-element.69 = f32[1024,8]{1,0} get-tuple-element(arg_tuple.3), index=12
+  closed_call.41 = f32[8]{0} get-tuple-element(closed_call.28), index=12
+  jit_dynamic_update_index_in_dim_.33 = f32[1024,8]{1,0} call(get-tuple-element.69, closed_call.41, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_13.29
+  get-tuple-element.70 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.3), index=13
+  closed_call.42 = f32[8,16]{1,0} get-tuple-element(closed_call.28), index=13
+  jit_dynamic_update_index_in_dim_.34 = f32[1024,8,16]{2,1,0} call(get-tuple-element.70, closed_call.42, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_8.24
+  get-tuple-element.71 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.3), index=14
+  closed_call.43 = f32[8,8]{1,0} get-tuple-element(closed_call.28), index=14
+  jit_dynamic_update_index_in_dim_.35 = f32[1024,8,8]{2,1,0} call(get-tuple-element.71, closed_call.43, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_9.25
+  get-tuple-element.72 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.3), index=15
+  closed_call.44 = f32[8,8]{1,0} get-tuple-element(closed_call.28), index=15
+  jit_dynamic_update_index_in_dim_.36 = f32[1024,8,8]{2,1,0} call(get-tuple-element.72, closed_call.44, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_9.25
+  get-tuple-element.73 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.3), index=16
+  closed_call.45 = f32[8,16]{1,0} get-tuple-element(closed_call.28), index=16
+  jit_dynamic_update_index_in_dim_.37 = f32[1024,8,16]{2,1,0} call(get-tuple-element.73, closed_call.45, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_8.24
+  get-tuple-element.74 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.3), index=17
+  closed_call.46 = f32[8,16]{1,0} get-tuple-element(closed_call.28), index=17
+  jit_dynamic_update_index_in_dim_.38 = f32[1024,8,16]{2,1,0} call(get-tuple-element.74, closed_call.46, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_8.24
+  get-tuple-element.75 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.3), index=18
+  closed_call.47 = f32[4,8]{1,0} get-tuple-element(closed_call.28), index=18
+  jit_dynamic_update_index_in_dim_.39 = f32[1024,4,8]{2,1,0} call(get-tuple-element.75, closed_call.47, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_11.27
+  get-tuple-element.76 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.3), index=19
+  closed_call.48 = f32[16,8]{0,1} get-tuple-element(closed_call.28), index=19
+  jit_dynamic_update_index_in_dim_.40 = f32[1024,16,8]{2,1,0} call(get-tuple-element.76, closed_call.48, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_14.30
+  get-tuple-element.77 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.3), index=20
+  closed_call.49 = f32[8,8]{1,0} get-tuple-element(closed_call.28), index=20
+  jit_dynamic_update_index_in_dim_.41 = f32[1024,8,8]{2,1,0} call(get-tuple-element.77, closed_call.49, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_9.25
+  get-tuple-element.78 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.3), index=21
+  closed_call.50 = f32[8,16]{1,0} get-tuple-element(closed_call.28), index=21
+  jit_dynamic_update_index_in_dim_.42 = f32[1024,8,16]{2,1,0} call(get-tuple-element.78, closed_call.50, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_8.24
+  get-tuple-element.79 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.3), index=22
+  closed_call.51 = f32[16,8]{1,0} get-tuple-element(closed_call.28), index=22
+  jit_dynamic_update_index_in_dim_.43 = f32[1024,16,8]{2,1,0} call(get-tuple-element.79, closed_call.51, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_14.30
+  get-tuple-element.80 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.3), index=23
+  closed_call.52 = f32[4,16]{1,0} get-tuple-element(closed_call.28), index=23
+  jit_dynamic_update_index_in_dim_.44 = f32[1024,4,16]{2,1,0} call(get-tuple-element.80, closed_call.52, get-tuple-element.57), to_apply=dynamic_update_index_in_dim.21
+  get-tuple-element.81 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.3), index=24
+  closed_call.54 = f32[16,16]{1,0} get-tuple-element(closed_call.28), index=25
+  jit_dynamic_update_index_in_dim_.46 = f32[1024,16,16]{2,1,0} call(get-tuple-element.81, closed_call.54, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_7.23
+  get-tuple-element.82 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.3), index=25
+  closed_call.55 = f32[16,16]{1,0} get-tuple-element(closed_call.28), index=26
+  jit_dynamic_update_index_in_dim_.47 = f32[1024,16,16]{2,1,0} call(get-tuple-element.82, closed_call.55, get-tuple-element.57), to_apply=dynamic_update_index_in_dim_7.23
+  ROOT tuple.21 = (s32[], f32[4]{0}, f32[4,16]{0,1}, f32[16,16]{1,0}, f32[1024,4,16]{2,1,0}, /*index=5*/f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=10*/f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, f32[1024,16,8]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, /*index=25*/f32[1024,16,16]{2,1,0}, s32[1024]{0}, f32[8,8]{1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, /*index=30*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, f32[4,1024,8]{2,1,0}, f32[1,8]{1,0}, s32[], f32[8,8]{1,0}, /*index=40*/s32[8,2]{1,0}, f32[], f32[16,16]{1,0}, f32[16,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, f32[1,8]{1,0}, /*index=50*/f32[1,16]{1,0}, f32[16,16]{1,0}, f32[16,16]{1,0}) tuple(add.69, closed_call.29, closed_call.30, closed_call.31, jit_dynamic_update_index_in_dim_.24, jit_dynamic_update_index_in_dim_.26, jit_dynamic_update_index_in_dim_.27, jit_dynamic_update_index_in_dim_.28, jit_dynamic_update_index_in_dim_.29, jit_dynamic_update_index_in_dim_.30, jit_dynamic_update_index_in_dim_.31, jit_dynamic_update_index_in_dim_.32, jit_dynamic_update_index_in_dim_.33, jit_dynamic_update_index_in_dim_.34, jit_dynamic_update_index_in_dim_.35, jit_dynamic_update_index_in_dim_.36, jit_dynamic_update_index_in_dim_.37, jit_dynamic_update_index_in_dim_.38, jit_dynamic_update_index_in_dim_.39, jit_dynamic_update_index_in_dim_.40, jit_dynamic_update_index_in_dim_.41, jit_dynamic_update_index_in_dim_.42, jit_dynamic_update_index_in_dim_.43, jit_dynamic_update_index_in_dim_.44, jit_dynamic_update_index_in_dim_.46, jit_dynamic_update_index_in_dim_.47, get-tuple-element.83, get-tuple-element.84, get-tuple-element.85, get-tuple-element.86, get-tuple-element.87, get-tuple-element.88, get-tuple-element.89, get-tuple-element.90, get-tuple-element.91, get-tuple-element.92, get-tuple-element.93, get-tuple-element.94, get-tuple-element.95, get-tuple-element.96, get-tuple-element.97, get-tuple-element.98, get-tuple-element.99, get-tuple-element.100, get-tuple-element.101, get-tuple-element.102, get-tuple-element.103, get-tuple-element.104, get-tuple-element.105, get-tuple-element.106, get-tuple-element.107, get-tuple-element.108, get-tuple-element.109)
+}
+
+region_7.32 {
+  arg_tuple.5 = (s32[], f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, f32[1024,4,16]{2,1,0}, /*index=5*/f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=10*/f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, f32[1024,16,8]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, /*index=25*/f32[1024,16,16]{2,1,0}, s32[1024]{0}, f32[8,8]{1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, /*index=30*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, f32[4,1024,8]{2,1,0}, f32[1,8]{1,0}, s32[], f32[8,8]{1,0}, /*index=40*/s32[8,2]{1,0}, f32[], f32[16,16]{1,0}, f32[16,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, f32[1,8]{1,0}, /*index=50*/f32[1,16]{1,0}, f32[16,16]{1,0}, f32[16,16]{1,0}) parameter(0)
+  get-tuple-element.164 = f32[4]{0} get-tuple-element(arg_tuple.5), index=1
+  get-tuple-element.165 = f32[4,16]{1,0} get-tuple-element(arg_tuple.5), index=2
+  get-tuple-element.166 = f32[16,16]{1,0} get-tuple-element(arg_tuple.5), index=3
+  get-tuple-element.167 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.5), index=4
+  get-tuple-element.168 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.5), index=5
+  get-tuple-element.169 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.5), index=6
+  get-tuple-element.170 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.5), index=7
+  get-tuple-element.171 = f32[1024,8,4]{2,1,0} get-tuple-element(arg_tuple.5), index=8
+  get-tuple-element.172 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.5), index=9
+  get-tuple-element.173 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.5), index=10
+  get-tuple-element.174 = pred[1024,8]{1,0} get-tuple-element(arg_tuple.5), index=11
+  get-tuple-element.175 = f32[1024,8]{1,0} get-tuple-element(arg_tuple.5), index=12
+  get-tuple-element.176 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.5), index=13
+  get-tuple-element.177 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.5), index=14
+  get-tuple-element.178 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.5), index=15
+  get-tuple-element.179 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.5), index=16
+  get-tuple-element.180 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.5), index=17
+  get-tuple-element.181 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.5), index=18
+  get-tuple-element.182 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.5), index=19
+  get-tuple-element.183 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.5), index=20
+  get-tuple-element.184 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.5), index=21
+  get-tuple-element.185 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.5), index=22
+  get-tuple-element.186 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.5), index=23
+  get-tuple-element.187 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.5), index=24
+  get-tuple-element.188 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.5), index=25
+  get-tuple-element.189 = s32[1024]{0} get-tuple-element(arg_tuple.5), index=26
+  get-tuple-element.190 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=27
+  get-tuple-element.191 = f32[8,16]{1,0} get-tuple-element(arg_tuple.5), index=28
+  get-tuple-element.192 = f32[16,8]{1,0} get-tuple-element(arg_tuple.5), index=29
+  get-tuple-element.193 = pred[8,8]{1,0} get-tuple-element(arg_tuple.5), index=30
+  get-tuple-element.194 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=31
+  get-tuple-element.195 = pred[8,8]{1,0} get-tuple-element(arg_tuple.5), index=32
+  get-tuple-element.196 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=33
+  get-tuple-element.197 = pred[8,8]{1,0} get-tuple-element(arg_tuple.5), index=34
+  get-tuple-element.198 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=35
+  get-tuple-element.199 = f32[4,1024,8]{2,1,0} get-tuple-element(arg_tuple.5), index=36
+  get-tuple-element.200 = f32[1,8]{1,0} get-tuple-element(arg_tuple.5), index=37
+  get-tuple-element.201 = s32[] get-tuple-element(arg_tuple.5), index=38
+  get-tuple-element.202 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=39
+  get-tuple-element.203 = s32[8,2]{1,0} get-tuple-element(arg_tuple.5), index=40
+  get-tuple-element.204 = f32[] get-tuple-element(arg_tuple.5), index=41
+  get-tuple-element.205 = f32[16,16]{1,0} get-tuple-element(arg_tuple.5), index=42
+  get-tuple-element.206 = f32[16,8]{1,0} get-tuple-element(arg_tuple.5), index=43
+  get-tuple-element.207 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=44
+  get-tuple-element.208 = pred[8,8]{1,0} get-tuple-element(arg_tuple.5), index=45
+  get-tuple-element.209 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=46
+  get-tuple-element.210 = pred[8,8]{1,0} get-tuple-element(arg_tuple.5), index=47
+  get-tuple-element.211 = f32[8,8]{1,0} get-tuple-element(arg_tuple.5), index=48
+  get-tuple-element.212 = f32[1,8]{1,0} get-tuple-element(arg_tuple.5), index=49
+  get-tuple-element.213 = f32[1,16]{1,0} get-tuple-element(arg_tuple.5), index=50
+  get-tuple-element.214 = f32[16,16]{1,0} get-tuple-element(arg_tuple.5), index=51
+  get-tuple-element.215 = f32[16,16]{1,0} get-tuple-element(arg_tuple.5), index=52
+  get-tuple-element.163 = s32[] get-tuple-element(arg_tuple.5), index=0
+  constant.143 = s32[] constant(1024)
+  ROOT lt.7 = pred[] compare(get-tuple-element.163, constant.143), direction=LT
+}
+
+region_8.33 {
+  reduce_sum.26 = f32[] parameter(0)
+  reduce_sum.27 = f32[] parameter(1)
+  ROOT reduce_sum.28 = f32[] add(reduce_sum.26, reduce_sum.27)
+}
+
+dynamic_index_in_dim_15.34 {
+  Arg_0.37 = f32[1024,4,16]{2,1,0} parameter(0)
+  Arg_1.37 = s32[] parameter(1)
+  constant.150 = s32[] constant(0)
+  dynamic_slice.3 = f32[1,4,16]{2,1,0} dynamic-slice(Arg_0.37, Arg_1.37, constant.150, constant.150), dynamic_slice_sizes={1,4,16}
+  ROOT squeeze.7 = f32[4,16]{1,0} reshape(dynamic_slice.3)
+}
+
+dynamic_index_in_dim_16.35 {
+  Arg_0.39 = f32[1024,0]{1,0} parameter(0)
+  Arg_1.39 = s32[] parameter(1)
+  ROOT constant.152 = f32[0]{0} constant({})
+}
+
+dynamic_index_in_dim_17.36 {
+  Arg_0.41 = f32[1024,16,16]{2,1,0} parameter(0)
+  Arg_1.41 = s32[] parameter(1)
+  constant.154 = s32[] constant(0)
+  dynamic_slice.5 = f32[1,16,16]{2,1,0} dynamic-slice(Arg_0.41, Arg_1.41, constant.154, constant.154), dynamic_slice_sizes={1,16,16}
+  ROOT squeeze.9 = f32[16,16]{1,0} reshape(dynamic_slice.5)
+}
+
+dynamic_index_in_dim_18.37 {
+  Arg_0.43 = f32[1024,8,16]{2,1,0} parameter(0)
+  Arg_1.43 = s32[] parameter(1)
+  constant.156 = s32[] constant(0)
+  dynamic_slice.7 = f32[1,8,16]{2,1,0} dynamic-slice(Arg_0.43, Arg_1.43, constant.156, constant.156), dynamic_slice_sizes={1,8,16}
+  ROOT squeeze.11 = f32[8,16]{1,0} reshape(dynamic_slice.7)
+}
+
+dynamic_index_in_dim_19.38 {
+  Arg_0.45 = f32[1024,8,8]{2,1,0} parameter(0)
+  Arg_1.45 = s32[] parameter(1)
+  constant.158 = s32[] constant(0)
+  dynamic_slice.9 = f32[1,8,8]{2,1,0} dynamic-slice(Arg_0.45, Arg_1.45, constant.158, constant.158), dynamic_slice_sizes={1,8,8}
+  ROOT squeeze.13 = f32[8,8]{1,0} reshape(dynamic_slice.9)
+}
+
+dynamic_index_in_dim_20.39 {
+  Arg_0.47 = f32[1024,8,4]{2,1,0} parameter(0)
+  Arg_1.47 = s32[] parameter(1)
+  constant.160 = s32[] constant(0)
+  dynamic_slice.11 = f32[1,8,4]{2,1,0} dynamic-slice(Arg_0.47, Arg_1.47, constant.160, constant.160), dynamic_slice_sizes={1,8,4}
+  ROOT squeeze.15 = f32[8,4]{1,0} reshape(dynamic_slice.11)
+}
+
+dynamic_index_in_dim_21.40 {
+  Arg_0.49 = f32[1024,4,8]{2,1,0} parameter(0)
+  Arg_1.49 = s32[] parameter(1)
+  constant.162 = s32[] constant(0)
+  dynamic_slice.13 = f32[1,4,8]{2,1,0} dynamic-slice(Arg_0.49, Arg_1.49, constant.162, constant.162), dynamic_slice_sizes={1,4,8}
+  ROOT squeeze.17 = f32[4,8]{1,0} reshape(dynamic_slice.13)
+}
+
+dynamic_index_in_dim_22.41 {
+  Arg_0.51 = pred[1024,8]{1,0} parameter(0)
+  Arg_1.51 = s32[] parameter(1)
+  constant.164 = s32[] constant(0)
+  dynamic_slice.15 = pred[1,8]{1,0} dynamic-slice(Arg_0.51, Arg_1.51, constant.164), dynamic_slice_sizes={1,8}
+  ROOT squeeze.19 = pred[8]{0} reshape(dynamic_slice.15)
+}
+
+dynamic_index_in_dim_23.42 {
+  Arg_0.53 = f32[1024,8]{1,0} parameter(0)
+  Arg_1.53 = s32[] parameter(1)
+  constant.166 = s32[] constant(0)
+  dynamic_slice.17 = f32[1,8]{1,0} dynamic-slice(Arg_0.53, Arg_1.53, constant.166), dynamic_slice_sizes={1,8}
+  ROOT squeeze.21 = f32[8]{0} reshape(dynamic_slice.17)
+}
+
+dynamic_index_in_dim_24.43 {
+  Arg_0.55 = f32[1024,16,8]{2,1,0} parameter(0)
+  Arg_1.55 = s32[] parameter(1)
+  constant.168 = s32[] constant(0)
+  dynamic_slice.19 = f32[1,16,8]{2,1,0} dynamic-slice(Arg_0.55, Arg_1.55, constant.168, constant.168), dynamic_slice_sizes={1,16,8}
+  ROOT squeeze.23 = f32[16,8]{1,0} reshape(dynamic_slice.19)
+}
+
+region_10.44 {
+  reduce_sum.33 = f32[] parameter(0)
+  reduce_sum.34 = f32[] parameter(1)
+  ROOT reduce_sum.35 = f32[] add(reduce_sum.33, reduce_sum.34)
+}
+
+region_11.45 {
+  reduce_sum.40 = f32[] parameter(0)
+  reduce_sum.41 = f32[] parameter(1)
+  ROOT reduce_sum.42 = f32[] add(reduce_sum.40, reduce_sum.41)
+}
+
+region_12.46 {
+  reduce_sum.47 = f32[] parameter(0)
+  reduce_sum.48 = f32[] parameter(1)
+  ROOT reduce_sum.49 = f32[] add(reduce_sum.47, reduce_sum.48)
+}
+
+region_13.47 {
+  reduce_sum.54 = f32[] parameter(0)
+  reduce_sum.55 = f32[] parameter(1)
+  ROOT reduce_sum.56 = f32[] add(reduce_sum.54, reduce_sum.55)
+}
+
+_cho_solve_26.48 {
+  Arg_3.10 = pred[8,8]{1,0} parameter(3)
+  Arg_1.58 = f32[8,8]{1,0} parameter(1)
+  Arg_5.4 = f32[8,16]{1,0} parameter(5)
+  Arg_4.8 = f32[8,16]{1,0} parameter(4)
+  dot_general.48 = f32[8,8]{1,0} dot(Arg_5.4, Arg_4.8), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  triangular_solve.11 = f32[8,8]{1,0} triangular-solve(Arg_1.58, dot_general.48), left_side=true, lower=true, transpose_a=NO_TRANSPOSE
+  transpose.31 = f32[8,8]{0,1} transpose(triangular_solve.11), dimensions={1,0}
+  neg.10 = f32[8,8]{0,1} negate(transpose.31)
+  constant.178 = f32[] constant(0)
+  broadcast.43 = f32[8,8]{1,0} broadcast(constant.178), dimensions={}
+  select_n.18 = f32[8,8]{1,0} select(Arg_3.10, neg.10, broadcast.43)
+  Arg_0.58 = pred[8,8]{1,0} parameter(0)
+  triangular_solve.10 = f32[8,16]{1,0} triangular-solve(Arg_1.58, Arg_5.4), left_side=true, lower=true, transpose_a=NO_TRANSPOSE
+  Arg_2.32 = f32[8,16]{1,0} parameter(2)
+  dot_general.49 = f32[8,8]{1,0} dot(triangular_solve.10, Arg_2.32), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  triangular_solve.13 = f32[8,8]{1,0} triangular-solve(Arg_1.58, dot_general.49), left_side=true, lower=true, transpose_a=TRANSPOSE
+  neg.11 = f32[8,8]{1,0} negate(triangular_solve.13)
+  select_n.19 = f32[8,8]{1,0} select(Arg_0.58, neg.11, broadcast.43)
+  add_any.12 = f32[8,8]{1,0} add(select_n.18, select_n.19)
+  triangular_solve.12 = f32[8,16]{1,0} triangular-solve(Arg_1.58, triangular_solve.10), left_side=true, lower=true, transpose_a=TRANSPOSE
+  ROOT tuple.23 = (f32[8,8]{1,0}, f32[8,16]{1,0}) tuple(add_any.12, triangular_solve.12)
+}
+
+_cholesky_27.49 {
+  Arg_0.60 = f32[8,8]{1,0} parameter(0)
+  Arg_1.60 = pred[8,8]{1,0} parameter(1)
+  Arg_3.12 = pred[8,8]{1,0} parameter(3)
+  Arg_4.10 = f32[8,8]{1,0} parameter(4)
+  constant.180 = f32[] constant(0)
+  broadcast.45 = f32[8,8]{1,0} broadcast(constant.180), dimensions={}
+  select_n.22 = f32[8,8]{1,0} select(Arg_3.12, Arg_4.10, broadcast.45)
+  dot_general.51 = f32[8,8]{1,0} dot(select_n.22, Arg_0.60), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.33 = f32[8,8]{0,1} transpose(dot_general.51), dimensions={1,0}
+  Arg_2.34 = f32[8,8]{1,0} parameter(2)
+  div.11 = f32[8,8]{0,1} divide(transpose.33, Arg_2.34)
+  select_n.23 = f32[8,8]{1,0} select(Arg_1.60, div.11, broadcast.45)
+  triangular_solve.16 = f32[8,8]{1,0} triangular-solve(Arg_0.60, select_n.23), left_side=true, lower=true, transpose_a=TRANSPOSE
+  ROOT triangular_solve.17 = f32[8,8]{1,0} triangular-solve(Arg_0.60, triangular_solve.16), lower=true, transpose_a=NO_TRANSPOSE
+}
+
+region_14.50 {
+  reduce_sum.61 = f32[] parameter(0)
+  reduce_sum.62 = f32[] parameter(1)
+  ROOT reduce_sum.63 = f32[] add(reduce_sum.61, reduce_sum.62)
+}
+
+region_15.51 {
+  arg_empty_tuple.5 = () parameter(0)
+  ROOT constant.182 = s32[] constant(0)
+}
+
+region_16.52 {
+  arg_empty_tuple.7 = () parameter(0)
+  ROOT constant.184 = s32[] constant(0)
+}
+
+region_18.53 {
+  scatter-add.2 = f32[] parameter(0)
+  scatter-add.3 = f32[] parameter(1)
+  ROOT add.71 = f32[] add(scatter-add.2, scatter-add.3)
+}
+
+region_17.54 {
+  constant.186 = f32[] constant(0)
+  broadcast.47 = f32[8,8]{1,0} broadcast(constant.186), dimensions={}
+  arg_tuple.8 = (s32[8,2]{1,0}, f32[8]{0}) parameter(0)
+  get-tuple-element.268 = s32[8,2]{1,0} get-tuple-element(arg_tuple.8), index=0
+  get-tuple-element.269 = f32[8]{0} get-tuple-element(arg_tuple.8), index=1
+  ROOT scatter-add.5 = f32[8,8]{1,0} scatter(broadcast.47, get-tuple-element.268, get-tuple-element.269), update_window_dims={}, inserted_window_dims={0,1}, scatter_dims_to_operand_dims={0,1}, index_vector_dim=1, to_apply=region_18.53
+}
+
+diagonal_28.55 {
+  Arg_1.62 = f32[8,8]{1,0} parameter(1)
+  Arg_0.62 = s32[] parameter(0)
+  cond.15 = () tuple()
+  cond.16 = () tuple()
+  cond.17 = s32[] conditional(Arg_0.62, cond.15, cond.16), branch_computations={region_15.51, region_16.52}
+  Arg_2.36 = s32[8,2]{1,0} parameter(2)
+  Arg_3.14 = f32[8]{0} parameter(3)
+  cond.18 = (s32[8,2]{1,0}, f32[8]{0}) tuple(Arg_2.36, Arg_3.14)
+  ROOT cond.19 = f32[8,8]{1,0} conditional(cond.17, cond.18), branch_computations={region_17.54}
+}
+
+_solve_triangular_29.56 {
+  Arg_0.64 = pred[8,8]{1,0} parameter(0)
+  Arg_2.38 = f32[8,8]{1,0} parameter(2)
+  Arg_3.16 = f32[8,1,4]{2,1,0} parameter(3)
+  reshape.8 = f32[8,4]{1,0} reshape(Arg_3.16)
+  triangular_solve.21 = f32[8,4]{1,0} triangular-solve(Arg_2.38, reshape.8), left_side=true, lower=true, transpose_a=TRANSPOSE
+  Arg_1.64 = f32[8,4]{1,0} parameter(1)
+  dot_general.59 = f32[8,8]{1,0} dot(triangular_solve.21, Arg_1.64), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  neg.17 = f32[8,8]{1,0} negate(dot_general.59)
+  constant.188 = f32[] constant(0)
+  broadcast_in_dim.48 = f32[8,8]{1,0} broadcast(constant.188), dimensions={}
+  select_n.27 = f32[8,8]{1,0} select(Arg_0.64, neg.17, broadcast_in_dim.48)
+  triangular_solve.20 = f32[8,4]{1,0} triangular-solve(Arg_2.38, reshape.8), left_side=true, lower=true, transpose_a=TRANSPOSE
+  reshape.9 = f32[8,1,4]{2,1,0} reshape(triangular_solve.20)
+  transpose.39 = f32[4,8,1]{0,2,1} transpose(reshape.9), dimensions={2,0,1}
+  ROOT tuple.25 = (f32[8,8]{1,0}, f32[4,8,1]{0,2,1}) tuple(select_n.27, transpose.39)
+}
+
+tril_30.57 {
+  Arg_0.66 = pred[8,8]{1,0} parameter(0)
+  Arg_1.66 = f32[8,8]{1,0} parameter(1)
+  constant.190 = f32[] constant(0)
+  broadcast_in_dim.50 = f32[8,8]{1,0} broadcast(constant.190), dimensions={}
+  ROOT select_n.29 = f32[8,8]{1,0} select(Arg_0.66, Arg_1.66, broadcast_in_dim.50)
+}
+
+region_19.58 {
+  reduce_sum.68 = f32[] parameter(0)
+  reduce_sum.69 = f32[] parameter(1)
+  ROOT reduce_sum.70 = f32[] add(reduce_sum.68, reduce_sum.69)
+}
+
+cholesky_31.59 {
+  Arg_0.68 = f32[8,8]{1,0} parameter(0)
+  Arg_1.68 = pred[8,8]{1,0} parameter(1)
+  Arg_3.18 = pred[8,8]{1,0} parameter(3)
+  Arg_4.12 = f32[8,8]{1,0} parameter(4)
+  constant.194 = f32[] constant(0)
+  broadcast.49 = f32[8,8]{1,0} broadcast(constant.194), dimensions={}
+  select_n.32 = f32[8,8]{1,0} select(Arg_3.18, Arg_4.12, broadcast.49)
+  dot_general.61 = f32[8,8]{1,0} dot(select_n.32, Arg_0.68), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.42 = f32[8,8]{0,1} transpose(dot_general.61), dimensions={1,0}
+  Arg_2.40 = f32[8,8]{1,0} parameter(2)
+  div.18 = f32[8,8]{0,1} divide(transpose.42, Arg_2.40)
+  select_n.33 = f32[8,8]{1,0} select(Arg_1.68, div.18, broadcast.49)
+  triangular_solve.24 = f32[8,8]{1,0} triangular-solve(Arg_0.68, select_n.33), left_side=true, lower=true, transpose_a=TRANSPOSE
+  triangular_solve.25 = f32[8,8]{1,0} triangular-solve(Arg_0.68, triangular_solve.24), lower=true, transpose_a=NO_TRANSPOSE
+  constant.193 = f32[] constant(2)
+  div.17 = f32[8,8]{1,0} broadcast(constant.193), dimensions={}
+  div.19 = f32[8,8]{1,0} divide(triangular_solve.25, div.17)
+  transpose.43 = f32[8,8]{0,1} transpose(div.19), dimensions={1,0}
+  ROOT add_any.24 = f32[8,8]{1,0} add(div.19, transpose.43)
+}
+
+region_20.60 {
+  reduce_sum.75 = f32[] parameter(0)
+  reduce_sum.76 = f32[] parameter(1)
+  ROOT reduce_sum.77 = f32[] add(reduce_sum.75, reduce_sum.76)
+}
+
+region_21.61 {
+  reduce_sum.82 = f32[] parameter(0)
+  reduce_sum.83 = f32[] parameter(1)
+  ROOT reduce_sum.84 = f32[] add(reduce_sum.82, reduce_sum.83)
+}
+
+closed_call_25.62 {
+  Arg_19.3 = f32[8,0]{1,0} parameter(19)
+  Arg_23.3 = f32[16,0]{1,0} parameter(23)
+  Arg_30.3 = f32[0]{0} parameter(30)
+  Arg_50.1 = f32[0]{0} parameter(50)
+  Arg_18.3 = f32[8,16]{1,0} parameter(18)
+  Arg_27.3 = f32[4,16]{1,0} parameter(27)
+  transpose.47 = f32[16,4]{0,1} transpose(Arg_27.3), dimensions={1,0}
+  Arg_16.3 = f32[16,16]{1,0} parameter(16)
+  dot_general.72 = f32[4,16]{1,0} dot(transpose.47, Arg_16.3), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.50 = f32[16,4]{0,1} transpose(dot_general.72), dimensions={1,0}
+  Arg_45.1 = f32[16,8]{1,0} parameter(45)
+  dot_general.78 = f32[4,8]{1,0} dot(transpose.50, Arg_45.1), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  neg.20 = f32[4,8]{1,0} negate(dot_general.78)
+  transpose.51 = f32[8,4]{0,1} transpose(neg.20), dimensions={1,0}
+  Arg_29.3 = f32[4,16]{1,0} parameter(29)
+  dot_general.81 = f32[8,16]{1,0} dot(transpose.51, Arg_29.3), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.41 = f32[8,16]{1,0} add(Arg_18.3, dot_general.81)
+  Arg_14.3 = pred[8,8]{1,0} parameter(14)
+  Arg_41.1 = f32[8,8]{1,0} parameter(41)
+  Arg_42.1 = f32[8,16]{1,0} parameter(42)
+  Arg_15.3 = pred[8,8]{1,0} parameter(15)
+  Arg_43.1 = f32[8,16]{1,0} parameter(43)
+  Arg_28.3 = f32[16,16]{1,0} parameter(28)
+  Arg_17.3 = f32[16,16]{1,0} parameter(17)
+  dot_general.69 = f32[16,16]{1,0} dot(Arg_28.3, Arg_17.3), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  dot_general.70 = f32[16,16]{1,0} dot(dot_general.69, Arg_16.3), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.46 = f32[16,16]{0,1} transpose(dot_general.70), dimensions={1,0}
+  constant.200 = f32[] constant(0.5)
+  mul.37 = f32[16,16]{1,0} broadcast(constant.200), dimensions={}
+  mul.38 = f32[16,16]{0,1} multiply(transpose.46, mul.37)
+  transpose.48 = f32[16,16]{1,0} transpose(mul.38), dimensions={1,0}
+  add_any.37 = f32[16,16]{0,1} add(mul.38, transpose.48)
+  neg.19 = f32[16,16]{0,1} negate(add_any.37)
+  Arg_48.1 = f32[16,8]{1,0} parameter(48)
+  dot_general.74 = f32[16,8]{1,0} dot(neg.19, Arg_48.1), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  Arg_47.1 = f32[8,16]{1,0} parameter(47)
+  dot_general.75 = f32[16,8]{1,0} dot(neg.19, Arg_47.1), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  Arg_46.1 = f32[8,8]{1,0} parameter(46)
+  dot_general.77 = f32[16,8]{1,0} dot(dot_general.75, Arg_46.1), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  add_any.38 = f32[16,8]{1,0} add(dot_general.74, dot_general.77)
+  Arg_44.1 = f32[4,8]{1,0} parameter(44)
+  dot_general.79 = f32[16,8]{1,0} dot(transpose.50, Arg_44.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.39 = f32[16,8]{1,0} add(add_any.38, dot_general.79)
+  transpose.52 = f32[8,16]{0,1} transpose(add_any.39), dimensions={1,0}
+  jit__cho_solve_.12 = (f32[8,8]{1,0}, f32[8,16]{1,0}) call(Arg_14.3, Arg_41.1, Arg_42.1, Arg_15.3, Arg_43.1, transpose.52), to_apply=_cho_solve_26.48
+  jit__cho_solve_.14 = f32[8,16]{1,0} get-tuple-element(jit__cho_solve_.12), index=1
+  Arg_31.3 = f32[16,16]{1,0} parameter(31)
+  dot_general.83 = f32[8,16]{1,0} dot(jit__cho_solve_.14, Arg_31.3), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  add_any.46 = f32[8,16]{1,0} add(add_any.41, dot_general.83)
+  dot_general.76 = f32[8,8]{1,0} dot(dot_general.75, Arg_45.1), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.49 = f32[8,8]{0,1} transpose(dot_general.76), dimensions={1,0}
+  Arg_40.1 = f32[8,8]{1,0} parameter(40)
+  Arg_11.3 = pred[8,8]{1,0} parameter(11)
+  Arg_12.3 = f32[8,8]{1,0} parameter(12)
+  Arg_13.3 = pred[8,8]{1,0} parameter(13)
+  jit__cho_solve_.13 = f32[8,8]{1,0} get-tuple-element(jit__cho_solve_.12), index=0
+  jit__cholesky_.14 = f32[8,8]{1,0} call(Arg_40.1, Arg_11.3, Arg_12.3, Arg_13.3, jit__cho_solve_.13), to_apply=_cholesky_27.49
+  constant.199 = f32[] constant(0.5)
+  mul.36 = f32[8,8]{1,0} broadcast(constant.199), dimensions={}
+  mul.39 = f32[8,8]{1,0} multiply(jit__cholesky_.14, mul.36)
+  add_any.43 = f32[8,8]{0,1} add(transpose.49, mul.39)
+  transpose.53 = f32[8,8]{0,1} transpose(mul.39), dimensions={1,0}
+  add_any.44 = f32[8,8]{0,1} add(add_any.43, transpose.53)
+  Arg_39.1 = f32[8,16]{1,0} parameter(39)
+  dot_general.84 = f32[8,16]{1,0} dot(add_any.44, Arg_39.1), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.48 = f32[8,16]{1,0} add(add_any.46, dot_general.84)
+  Arg_10.3 = f32[16,8]{1,0} parameter(10)
+  dot_general.85 = f32[8,16]{1,0} dot(add_any.44, Arg_10.3), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  dot_general.87 = f32[8,16]{1,0} dot(dot_general.85, Arg_31.3), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  add_any.50 = f32[8,16]{1,0} add(add_any.48, dot_general.87)
+  Arg_33.3 = f32[8,8]{1,0} parameter(33)
+  Arg_2.41 = pred[8,8]{1,0} parameter(2)
+  Arg_3.19 = f32[8,8]{1,0} parameter(3)
+  Arg_4.13 = pred[8,8]{1,0} parameter(4)
+  Arg_7.3 = s32[] parameter(7)
+  Arg_8.3 = f32[8,8]{1,0} parameter(8)
+  Arg_9.3 = s32[8,2]{1,0} parameter(9)
+  Arg_37.3 = pred[8]{0} parameter(37)
+  Arg_26.3 = f32[4]{0} parameter(26)
+  neg.22 = f32[4]{0} negate(Arg_26.3)
+  constant.202 = f32[] constant(0)
+  reduce_sum.90 = f32[] reduce(neg.22, constant.202), dimensions={0}, to_apply=region_14.50
+  neg.23 = f32[] negate(reduce_sum.90)
+  neg.24 = f32[] negate(neg.23)
+  broadcast_in_dim.51 = f32[8]{0} broadcast(neg.24), dimensions={}
+  Arg_38.1 = f32[8]{0} parameter(38)
+  div.21 = f32[8]{0} divide(broadcast_in_dim.51, Arg_38.1)
+  constant.198 = f32[] constant(0)
+  broadcast.50 = f32[8]{0} broadcast(constant.198), dimensions={}
+  select_n.35 = f32[8]{0} select(Arg_37.3, div.21, broadcast.50)
+  select_n.34 = f32[8]{0} select(Arg_37.3, broadcast.50, div.21)
+  neg.25 = f32[8]{0} negate(select_n.34)
+  add_any.51 = f32[8]{0} add(select_n.35, neg.25)
+  jit_diagonal_.9 = f32[8,8]{1,0} call(Arg_7.3, Arg_8.3, Arg_9.3, add_any.51), to_apply=diagonal_28.55
+  Arg_5.5 = pred[8,8]{1,0} parameter(5)
+  Arg_6.3 = pred[8,8]{1,0} parameter(6)
+  Arg_34.3 = f32[8,4]{1,0} parameter(34)
+  Arg_35.3 = f32[8,8]{1,0} parameter(35)
+  broadcast_in_dim.52 = f32[4,8]{1,0} broadcast(Arg_26.3), dimensions={0}
+  constant.197 = f32[] constant(-0.5)
+  mul.35 = f32[4,8]{1,0} broadcast(constant.197), dimensions={}
+  mul.40 = f32[4,8]{1,0} multiply(broadcast_in_dim.52, mul.35)
+  Arg_36.3 = f32[4,8]{1,0} parameter(36)
+  mul.41 = f32[4,8]{1,0} multiply(mul.40, Arg_36.3)
+  constant.196 = f32[] constant(1)
+  div.20 = f32[4,8]{1,0} broadcast(constant.196), dimensions={}
+  div.22 = f32[4,8]{1,0} divide(mul.41, div.20)
+  broadcast_in_dim.53 = f32[4,8,1]{2,1,0} reshape(div.22)
+  transpose.56 = f32[8,1,4]{1,0,2} transpose(broadcast_in_dim.53), dimensions={1,2,0}
+  jit__solve_triangular_.10 = (f32[8,8]{1,0}, f32[4,8,1]{0,2,1}) call(Arg_6.3, Arg_34.3, Arg_35.3, transpose.56), to_apply=_solve_triangular_29.56
+  jit__solve_triangular_.11 = f32[8,8]{1,0} get-tuple-element(jit__solve_triangular_.10), index=0
+  jit_tril_.6 = f32[8,8]{1,0} call(Arg_5.5, jit__solve_triangular_.11), to_apply=tril_30.57
+  add_any.52 = f32[8,8]{1,0} add(jit_diagonal_.9, jit_tril_.6)
+  jit_cholesky_.14 = f32[8,8]{1,0} call(Arg_33.3, Arg_2.41, Arg_3.19, Arg_4.13, add_any.52), to_apply=cholesky_31.59
+  Arg_32.3 = f32[8,16]{1,0} parameter(32)
+  dot_general.88 = f32[8,16]{1,0} dot(jit_cholesky_.14, Arg_32.3), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.54 = f32[8,16]{1,0} add(add_any.50, dot_general.88)
+  Arg_1.69 = f32[16,8]{1,0} parameter(1)
+  dot_general.89 = f32[8,16]{1,0} dot(jit_cholesky_.14, Arg_1.69), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  dot_general.91 = f32[8,16]{1,0} dot(dot_general.89, Arg_31.3), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  add_any.56 = f32[8,16]{1,0} add(add_any.54, dot_general.91)
+  jit__solve_triangular_.12 = f32[4,8,1]{0,2,1} get-tuple-element(jit__solve_triangular_.10), index=1
+  reduce_sum.91 = f32[4,8]{1,0} reduce(jit__solve_triangular_.12, constant.202), dimensions={2}, to_apply=region_19.58
+  neg.26 = f32[4,8]{1,0} negate(reduce_sum.91)
+  transpose.58 = f32[8,4]{0,1} transpose(neg.26), dimensions={1,0}
+  dot_general.93 = f32[8,16]{1,0} dot(transpose.58, Arg_29.3), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.59 = f32[8,16]{1,0} add(add_any.56, dot_general.93)
+  constant.195 = f32[8,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {} })
+  Arg_20.3 = f32[8]{0} parameter(20)
+  neg.21 = f32[4,8]{1,0} negate(dot_general.78)
+  reduce_sum.88 = f32[8]{0} reduce(neg.21, constant.202), dimensions={0}, to_apply=region_12.46
+  reshape.12 = f32[1,8]{1,0} reshape(reduce_sum.88)
+  reduce_sum.89 = f32[8]{0} reduce(reshape.12, constant.202), dimensions={0}, to_apply=region_13.47
+  add_any.42 = f32[8]{0} add(Arg_20.3, reduce_sum.89)
+  reduce_sum.92 = f32[8]{0} reduce(neg.26, constant.202), dimensions={0}, to_apply=region_20.60
+  reshape.13 = f32[1,8]{1,0} reshape(reduce_sum.92)
+  reduce_sum.93 = f32[8]{0} reduce(reshape.13, constant.202), dimensions={0}, to_apply=region_21.61
+  add_any.57 = f32[8]{0} add(add_any.42, reduce_sum.93)
+  Arg_21.3 = f32[8,8]{1,0} parameter(21)
+  add_any.47 = f32[8,8]{1,0} add(Arg_21.3, add_any.44)
+  add_any.53 = f32[8,8]{1,0} add(add_any.47, jit_cholesky_.14)
+  Arg_22.3 = f32[16,16]{1,0} parameter(22)
+  Arg_52.1 = f32[16,16]{1,0} parameter(52)
+  dot_general.68 = f32[16,16]{1,0} dot(Arg_28.3, Arg_52.1), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.33 = f32[16,16]{1,0} add(Arg_22.3, dot_general.68)
+  Arg_51.1 = f32[16,16]{1,0} parameter(51)
+  dot_general.71 = f32[16,16]{1,0} dot(dot_general.69, Arg_51.1), lhs_contracting_dims={1}, rhs_contracting_dims={1}, operand_precision={highest,highest}
+  add_any.34 = f32[16,16]{1,0} add(add_any.33, dot_general.71)
+  Arg_49.1 = f32[4,16]{1,0} parameter(49)
+  dot_general.73 = f32[16,16]{1,0} dot(transpose.47, Arg_49.1), lhs_contracting_dims={1}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.36 = f32[16,16]{1,0} add(add_any.34, dot_general.73)
+  constant.201 = f32[16,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+  Arg_24.3 = f32[16]{0} parameter(24)
+  reduce_sum.86 = f32[16]{0} reduce(Arg_27.3, constant.202), dimensions={0}, to_apply=region_10.44
+  reshape.11 = f32[1,16]{1,0} reshape(reduce_sum.86)
+  reduce_sum.87 = f32[16]{0} reduce(reshape.11, constant.202), dimensions={0}, to_apply=region_11.45
+  add_any.35 = f32[16]{0} add(Arg_24.3, reduce_sum.87)
+  Arg_25.3 = f32[16,16]{1,0} parameter(25)
+  add_any.32 = f32[16,16]{1,0} add(Arg_25.3, Arg_28.3)
+  Arg_0.69 = f32[8,16]{1,0} parameter(0)
+  dot_general.80 = f32[4,16]{1,0} dot(transpose.51, Arg_0.69), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.40 = f32[4,16]{1,0} add(dot_general.72, dot_general.80)
+  dot_general.92 = f32[4,16]{1,0} dot(transpose.58, Arg_0.69), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  add_any.58 = f32[4,16]{1,0} add(add_any.40, dot_general.92)
+  dot_general.82 = f32[16,16]{1,0} dot(jit__cho_solve_.14, Arg_0.69), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.54 = f32[16,16]{0,1} transpose(dot_general.82), dimensions={1,0}
+  add_any.45 = f32[16,16]{0,1} add(add_any.37, transpose.54)
+  dot_general.86 = f32[16,16]{1,0} dot(dot_general.85, Arg_0.69), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.55 = f32[16,16]{0,1} transpose(dot_general.86), dimensions={1,0}
+  add_any.49 = f32[16,16]{0,1} add(add_any.45, transpose.55)
+  dot_general.90 = f32[16,16]{1,0} dot(dot_general.89, Arg_0.69), lhs_contracting_dims={0}, rhs_contracting_dims={0}, operand_precision={highest,highest}
+  transpose.57 = f32[16,16]{0,1} transpose(dot_general.90), dimensions={1,0}
+  add_any.55 = f32[16,16]{0,1} add(add_any.49, transpose.57)
+  ROOT tuple.27 = (f32[8,16]{1,0}, f32[8,0]{1,0}, f32[8]{0}, f32[8,8]{1,0}, f32[16,16]{1,0}, /*index=5*/f32[16,0]{1,0}, f32[16]{0}, f32[16,16]{1,0}, f32[4]{0}, f32[4,16]{1,0}, /*index=10*/f32[16,16]{0,1}) tuple(add_any.59, constant.195, add_any.57, add_any.53, add_any.36, constant.201, add_any.35, add_any.32, Arg_26.3, add_any.58, add_any.55)
+}
+
+region_9.63 {
+  arg_tuple.9 = (s32[], f32[8,16]{1,0}, f32[8]{0}, f32[8,8]{1,0}, f32[16,16]{1,0}, /*index=5*/f32[16]{0}, f32[16,16]{1,0}, f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, /*index=10*/f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, /*index=25*/f32[1024,16,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, /*index=30*/f32[1024,16,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, s32[], /*index=40*/f32[8,8]{1,0}, s32[8,2]{1,0}, f32[16,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, f32[16,16]{1,0}, f32[16,16]{1,0}) parameter(0)
+  get-tuple-element.302 = f32[8,16]{1,0} get-tuple-element(arg_tuple.9), index=32
+  get-tuple-element.303 = f32[16,8]{1,0} get-tuple-element(arg_tuple.9), index=33
+  get-tuple-element.304 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=34
+  get-tuple-element.305 = f32[8,8]{1,0} get-tuple-element(arg_tuple.9), index=35
+  get-tuple-element.306 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=36
+  get-tuple-element.307 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=37
+  get-tuple-element.308 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=38
+  get-tuple-element.309 = s32[] get-tuple-element(arg_tuple.9), index=39
+  get-tuple-element.310 = f32[8,8]{1,0} get-tuple-element(arg_tuple.9), index=40
+  get-tuple-element.311 = s32[8,2]{1,0} get-tuple-element(arg_tuple.9), index=41
+  get-tuple-element.312 = f32[16,8]{1,0} get-tuple-element(arg_tuple.9), index=42
+  get-tuple-element.313 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=43
+  get-tuple-element.314 = f32[8,8]{1,0} get-tuple-element(arg_tuple.9), index=44
+  get-tuple-element.315 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=45
+  get-tuple-element.316 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=46
+  get-tuple-element.317 = pred[8,8]{1,0} get-tuple-element(arg_tuple.9), index=47
+  get-tuple-element.318 = f32[16,16]{1,0} get-tuple-element(arg_tuple.9), index=48
+  get-tuple-element.319 = f32[16,16]{1,0} get-tuple-element(arg_tuple.9), index=49
+  get-tuple-element.271 = f32[8,16]{1,0} get-tuple-element(arg_tuple.9), index=1
+  constant.204 = f32[8,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {} })
+  get-tuple-element.272 = f32[8]{0} get-tuple-element(arg_tuple.9), index=2
+  get-tuple-element.273 = f32[8,8]{1,0} get-tuple-element(arg_tuple.9), index=3
+  get-tuple-element.274 = f32[16,16]{1,0} get-tuple-element(arg_tuple.9), index=4
+  constant.203 = f32[16,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+  get-tuple-element.275 = f32[16]{0} get-tuple-element(arg_tuple.9), index=5
+  get-tuple-element.276 = f32[16,16]{1,0} get-tuple-element(arg_tuple.9), index=6
+  get-tuple-element.277 = f32[4]{0} get-tuple-element(arg_tuple.9), index=7
+  get-tuple-element.278 = f32[4,16]{1,0} get-tuple-element(arg_tuple.9), index=8
+  get-tuple-element.279 = f32[16,16]{1,0} get-tuple-element(arg_tuple.9), index=9
+  get-tuple-element.280 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.9), index=10
+  constant.207 = s32[] constant(1024)
+  get-tuple-element.270 = s32[] get-tuple-element(arg_tuple.9), index=0
+  sub.36 = s32[] subtract(constant.207, get-tuple-element.270)
+  constant.206 = s32[] constant(1)
+  sub.37 = s32[] subtract(sub.36, constant.206)
+  jit_dynamic_index_in_dim_.26 = f32[4,16]{1,0} call(get-tuple-element.280, sub.37), to_apply=dynamic_index_in_dim_15.34
+  constant.205 = f32[1024,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+  jit_dynamic_index_in_dim_.27 = f32[0]{0} call(constant.205, sub.37), to_apply=dynamic_index_in_dim_16.35
+  get-tuple-element.281 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.9), index=11
+  jit_dynamic_index_in_dim_.28 = f32[16,16]{1,0} call(get-tuple-element.281, sub.37), to_apply=dynamic_index_in_dim_17.36
+  get-tuple-element.282 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.9), index=12
+  jit_dynamic_index_in_dim_.29 = f32[8,16]{1,0} call(get-tuple-element.282, sub.37), to_apply=dynamic_index_in_dim_18.37
+  get-tuple-element.283 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.9), index=13
+  jit_dynamic_index_in_dim_.30 = f32[8,8]{1,0} call(get-tuple-element.283, sub.37), to_apply=dynamic_index_in_dim_19.38
+  get-tuple-element.284 = f32[1024,8,4]{2,1,0} get-tuple-element(arg_tuple.9), index=14
+  jit_dynamic_index_in_dim_.31 = f32[8,4]{1,0} call(get-tuple-element.284, sub.37), to_apply=dynamic_index_in_dim_20.39
+  get-tuple-element.285 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.9), index=15
+  jit_dynamic_index_in_dim_.32 = f32[8,8]{1,0} call(get-tuple-element.285, sub.37), to_apply=dynamic_index_in_dim_19.38
+  get-tuple-element.286 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.9), index=16
+  jit_dynamic_index_in_dim_.33 = f32[4,8]{1,0} call(get-tuple-element.286, sub.37), to_apply=dynamic_index_in_dim_21.40
+  get-tuple-element.287 = pred[1024,8]{1,0} get-tuple-element(arg_tuple.9), index=17
+  jit_dynamic_index_in_dim_.34 = pred[8]{0} call(get-tuple-element.287, sub.37), to_apply=dynamic_index_in_dim_22.41
+  get-tuple-element.288 = f32[1024,8]{1,0} get-tuple-element(arg_tuple.9), index=18
+  jit_dynamic_index_in_dim_.35 = f32[8]{0} call(get-tuple-element.288, sub.37), to_apply=dynamic_index_in_dim_23.42
+  get-tuple-element.289 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.9), index=19
+  jit_dynamic_index_in_dim_.36 = f32[8,16]{1,0} call(get-tuple-element.289, sub.37), to_apply=dynamic_index_in_dim_18.37
+  get-tuple-element.290 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.9), index=20
+  jit_dynamic_index_in_dim_.37 = f32[8,8]{1,0} call(get-tuple-element.290, sub.37), to_apply=dynamic_index_in_dim_19.38
+  get-tuple-element.291 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.9), index=21
+  jit_dynamic_index_in_dim_.38 = f32[8,8]{1,0} call(get-tuple-element.291, sub.37), to_apply=dynamic_index_in_dim_19.38
+  get-tuple-element.292 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.9), index=22
+  jit_dynamic_index_in_dim_.39 = f32[8,16]{1,0} call(get-tuple-element.292, sub.37), to_apply=dynamic_index_in_dim_18.37
+  get-tuple-element.293 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.9), index=23
+  jit_dynamic_index_in_dim_.40 = f32[8,16]{1,0} call(get-tuple-element.293, sub.37), to_apply=dynamic_index_in_dim_18.37
+  get-tuple-element.294 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.9), index=24
+  jit_dynamic_index_in_dim_.41 = f32[4,8]{1,0} call(get-tuple-element.294, sub.37), to_apply=dynamic_index_in_dim_21.40
+  get-tuple-element.295 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.9), index=25
+  jit_dynamic_index_in_dim_.42 = f32[16,8]{1,0} call(get-tuple-element.295, sub.37), to_apply=dynamic_index_in_dim_24.43
+  get-tuple-element.296 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.9), index=26
+  jit_dynamic_index_in_dim_.43 = f32[8,8]{1,0} call(get-tuple-element.296, sub.37), to_apply=dynamic_index_in_dim_19.38
+  get-tuple-element.297 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.9), index=27
+  jit_dynamic_index_in_dim_.44 = f32[8,16]{1,0} call(get-tuple-element.297, sub.37), to_apply=dynamic_index_in_dim_18.37
+  get-tuple-element.298 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.9), index=28
+  jit_dynamic_index_in_dim_.45 = f32[16,8]{1,0} call(get-tuple-element.298, sub.37), to_apply=dynamic_index_in_dim_24.43
+  get-tuple-element.299 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.9), index=29
+  jit_dynamic_index_in_dim_.46 = f32[4,16]{1,0} call(get-tuple-element.299, sub.37), to_apply=dynamic_index_in_dim_15.34
+  jit_dynamic_index_in_dim_.47 = f32[0]{0} call(constant.205, sub.37), to_apply=dynamic_index_in_dim_16.35
+  get-tuple-element.300 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.9), index=30
+  jit_dynamic_index_in_dim_.48 = f32[16,16]{1,0} call(get-tuple-element.300, sub.37), to_apply=dynamic_index_in_dim_17.36
+  get-tuple-element.301 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.9), index=31
+  jit_dynamic_index_in_dim_.49 = f32[16,16]{1,0} call(get-tuple-element.301, sub.37), to_apply=dynamic_index_in_dim_17.36
+  closed_call.68 = (f32[8,16]{1,0}, f32[8,0]{1,0}, f32[8]{0}, f32[8,8]{1,0}, f32[16,16]{1,0}, /*index=5*/f32[16,0]{1,0}, f32[16]{0}, f32[16,16]{1,0}, f32[4]{0}, f32[4,16]{1,0}, /*index=10*/f32[16,16]{0,1}) call(get-tuple-element.302, get-tuple-element.303, get-tuple-element.304, get-tuple-element.305, get-tuple-element.306, get-tuple-element.307, get-tuple-element.308, get-tuple-element.309, get-tuple-element.310, get-tuple-element.311, get-tuple-element.312, get-tuple-element.313, get-tuple-element.314, get-tuple-element.315, get-tuple-element.316, get-tuple-element.317, get-tuple-element.318, get-tuple-element.319, get-tuple-element.271, constant.204, get-tuple-element.272, get-tuple-element.273, get-tuple-element.274, constant.203, get-tuple-element.275, get-tuple-element.276, get-tuple-element.277, get-tuple-element.278, get-tuple-element.279, jit_dynamic_index_in_dim_.26, jit_dynamic_index_in_dim_.27, jit_dynamic_index_in_dim_.28, jit_dynamic_index_in_dim_.29, jit_dynamic_index_in_dim_.30, jit_dynamic_index_in_dim_.31, jit_dynamic_index_in_dim_.32, jit_dynamic_index_in_dim_.33, jit_dynamic_index_in_dim_.34, jit_dynamic_index_in_dim_.35, jit_dynamic_index_in_dim_.36, jit_dynamic_index_in_dim_.37, jit_dynamic_index_in_dim_.38, jit_dynamic_index_in_dim_.39, jit_dynamic_index_in_dim_.40, jit_dynamic_index_in_dim_.41, jit_dynamic_index_in_dim_.42, jit_dynamic_index_in_dim_.43, jit_dynamic_index_in_dim_.44, jit_dynamic_index_in_dim_.45, jit_dynamic_index_in_dim_.46, jit_dynamic_index_in_dim_.47, jit_dynamic_index_in_dim_.48, jit_dynamic_index_in_dim_.49), to_apply=closed_call_25.62
+  closed_call.70 = f32[8,0]{1,0} get-tuple-element(closed_call.68), index=1
+  closed_call.74 = f32[16,0]{1,0} get-tuple-element(closed_call.68), index=5
+  add.73 = s32[] add(get-tuple-element.270, constant.206)
+  closed_call.69 = f32[8,16]{1,0} get-tuple-element(closed_call.68), index=0
+  closed_call.71 = f32[8]{0} get-tuple-element(closed_call.68), index=2
+  closed_call.72 = f32[8,8]{1,0} get-tuple-element(closed_call.68), index=3
+  closed_call.73 = f32[16,16]{1,0} get-tuple-element(closed_call.68), index=4
+  closed_call.75 = f32[16]{0} get-tuple-element(closed_call.68), index=6
+  closed_call.76 = f32[16,16]{1,0} get-tuple-element(closed_call.68), index=7
+  closed_call.77 = f32[4]{0} get-tuple-element(closed_call.68), index=8
+  closed_call.78 = f32[4,16]{1,0} get-tuple-element(closed_call.68), index=9
+  closed_call.79 = f32[16,16]{0,1} get-tuple-element(closed_call.68), index=10
+  ROOT tuple.29 = (s32[], f32[8,16]{1,0}, f32[8]{0}, f32[8,8]{1,0}, f32[16,16]{1,0}, /*index=5*/f32[16]{0}, f32[16,16]{1,0}, f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{0,1}, /*index=10*/f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, /*index=25*/f32[1024,16,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, /*index=30*/f32[1024,16,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, s32[], /*index=40*/f32[8,8]{1,0}, s32[8,2]{1,0}, f32[16,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, f32[16,16]{1,0}, f32[16,16]{1,0}) tuple(add.73, closed_call.69, closed_call.71, closed_call.72, closed_call.73, closed_call.75, closed_call.76, closed_call.77, closed_call.78, closed_call.79, get-tuple-element.280, get-tuple-element.281, get-tuple-element.282, get-tuple-element.283, get-tuple-element.284, get-tuple-element.285, get-tuple-element.286, get-tuple-element.287, get-tuple-element.288, get-tuple-element.289, get-tuple-element.290, get-tuple-element.291, get-tuple-element.292, get-tuple-element.293, get-tuple-element.294, get-tuple-element.295, get-tuple-element.296, get-tuple-element.297, get-tuple-element.298, get-tuple-element.299, get-tuple-element.300, get-tuple-element.301, get-tuple-element.302, get-tuple-element.303, get-tuple-element.304, get-tuple-element.305, get-tuple-element.306, get-tuple-element.307, get-tuple-element.308, get-tuple-element.309, get-tuple-element.310, get-tuple-element.311, get-tuple-element.312, get-tuple-element.313, get-tuple-element.314, get-tuple-element.315, get-tuple-element.316, get-tuple-element.317, get-tuple-element.318, get-tuple-element.319)
+}
+
+region_22.64 {
+  arg_tuple.11 = (s32[], f32[8,16]{1,0}, f32[8]{0}, f32[8,8]{1,0}, f32[16,16]{1,0}, /*index=5*/f32[16]{0}, f32[16,16]{1,0}, f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, /*index=10*/f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, /*index=25*/f32[1024,16,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, /*index=30*/f32[1024,16,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[8,16]{1,0}, f32[16,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, s32[], /*index=40*/f32[8,8]{1,0}, s32[8,2]{1,0}, f32[16,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, f32[16,16]{1,0}, f32[16,16]{1,0}) parameter(0)
+  get-tuple-element.371 = f32[8,16]{1,0} get-tuple-element(arg_tuple.11), index=1
+  get-tuple-element.372 = f32[8]{0} get-tuple-element(arg_tuple.11), index=2
+  get-tuple-element.373 = f32[8,8]{1,0} get-tuple-element(arg_tuple.11), index=3
+  get-tuple-element.374 = f32[16,16]{1,0} get-tuple-element(arg_tuple.11), index=4
+  get-tuple-element.375 = f32[16]{0} get-tuple-element(arg_tuple.11), index=5
+  get-tuple-element.376 = f32[16,16]{1,0} get-tuple-element(arg_tuple.11), index=6
+  get-tuple-element.377 = f32[4]{0} get-tuple-element(arg_tuple.11), index=7
+  get-tuple-element.378 = f32[4,16]{1,0} get-tuple-element(arg_tuple.11), index=8
+  get-tuple-element.379 = f32[16,16]{1,0} get-tuple-element(arg_tuple.11), index=9
+  get-tuple-element.380 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.11), index=10
+  get-tuple-element.381 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.11), index=11
+  get-tuple-element.382 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.11), index=12
+  get-tuple-element.383 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.11), index=13
+  get-tuple-element.384 = f32[1024,8,4]{2,1,0} get-tuple-element(arg_tuple.11), index=14
+  get-tuple-element.385 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.11), index=15
+  get-tuple-element.386 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.11), index=16
+  get-tuple-element.387 = pred[1024,8]{1,0} get-tuple-element(arg_tuple.11), index=17
+  get-tuple-element.388 = f32[1024,8]{1,0} get-tuple-element(arg_tuple.11), index=18
+  get-tuple-element.389 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.11), index=19
+  get-tuple-element.390 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.11), index=20
+  get-tuple-element.391 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.11), index=21
+  get-tuple-element.392 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.11), index=22
+  get-tuple-element.393 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.11), index=23
+  get-tuple-element.394 = f32[1024,4,8]{2,1,0} get-tuple-element(arg_tuple.11), index=24
+  get-tuple-element.395 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.11), index=25
+  get-tuple-element.396 = f32[1024,8,8]{2,1,0} get-tuple-element(arg_tuple.11), index=26
+  get-tuple-element.397 = f32[1024,8,16]{2,1,0} get-tuple-element(arg_tuple.11), index=27
+  get-tuple-element.398 = f32[1024,16,8]{2,1,0} get-tuple-element(arg_tuple.11), index=28
+  get-tuple-element.399 = f32[1024,4,16]{2,1,0} get-tuple-element(arg_tuple.11), index=29
+  get-tuple-element.400 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.11), index=30
+  get-tuple-element.401 = f32[1024,16,16]{2,1,0} get-tuple-element(arg_tuple.11), index=31
+  get-tuple-element.402 = f32[8,16]{1,0} get-tuple-element(arg_tuple.11), index=32
+  get-tuple-element.403 = f32[16,8]{1,0} get-tuple-element(arg_tuple.11), index=33
+  get-tuple-element.404 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=34
+  get-tuple-element.405 = f32[8,8]{1,0} get-tuple-element(arg_tuple.11), index=35
+  get-tuple-element.406 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=36
+  get-tuple-element.407 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=37
+  get-tuple-element.408 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=38
+  get-tuple-element.409 = s32[] get-tuple-element(arg_tuple.11), index=39
+  get-tuple-element.410 = f32[8,8]{1,0} get-tuple-element(arg_tuple.11), index=40
+  get-tuple-element.411 = s32[8,2]{1,0} get-tuple-element(arg_tuple.11), index=41
+  get-tuple-element.412 = f32[16,8]{1,0} get-tuple-element(arg_tuple.11), index=42
+  get-tuple-element.413 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=43
+  get-tuple-element.414 = f32[8,8]{1,0} get-tuple-element(arg_tuple.11), index=44
+  get-tuple-element.415 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=45
+  get-tuple-element.416 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=46
+  get-tuple-element.417 = pred[8,8]{1,0} get-tuple-element(arg_tuple.11), index=47
+  get-tuple-element.418 = f32[16,16]{1,0} get-tuple-element(arg_tuple.11), index=48
+  get-tuple-element.419 = f32[16,16]{1,0} get-tuple-element(arg_tuple.11), index=49
+  get-tuple-element.370 = s32[] get-tuple-element(arg_tuple.11), index=0
+  constant.209 = s32[] constant(1024)
+  ROOT lt.9 = pred[] compare(get-tuple-element.370, constant.209), direction=LT
+}
+
+region_23.65 {
+  reduce_sum.97 = f32[] parameter(0)
+  reduce_sum.98 = f32[] parameter(1)
+  ROOT reduce_sum.99 = f32[] add(reduce_sum.97, reduce_sum.98)
+}
+
+_where.66 {
+  Arg_0.71 = pred[] parameter(0)
+  Arg_1.71 = s32[] parameter(1)
+  Arg_2.43 = s32[] parameter(2)
+  ROOT select_n.37 = s32[] select(Arg_0.71, Arg_1.71, Arg_2.43)
+}
+
+ENTRY main.67 {
+  params_dynamics_input_weights.1 = f32[16,0]{1,0} parameter(4), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  params_emissions_input_weights.1 = f32[8,0]{1,0} parameter(8), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  opt_state_0__mu_dynamics_input_weights.1 = f32[16,0]{1,0} parameter(15), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  opt_state_0__mu_emissions_input_weights.1 = f32[8,0]{1,0} parameter(19), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  opt_state_0__nu_dynamics_input_weights.1 = f32[16,0]{1,0} parameter(25), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  opt_state_0__nu_emissions_input_weights.1 = f32[8,0]{1,0} parameter(29), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.266 = s32[] constant(0)
+  constant.259 = f32[] constant(0)
+  broadcast.79 = f32[4]{0} broadcast(constant.259), dimensions={}
+  params_initial_mean.1 = f32[16]{0} parameter(0), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  broadcast_in_dim.60 = f32[4,16]{1,0} broadcast(params_initial_mean.1), dimensions={1}
+  params_initial_cov.1 = f32[16,16]{1,0} parameter(1), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.256 = f32[] constant(0)
+  broadcast.77 = f32[1024,4,16]{2,1,0} broadcast(constant.256), dimensions={}
+  constant.255 = f32[] constant(0)
+  broadcast.76 = f32[1024,16,16]{2,1,0} broadcast(constant.255), dimensions={}
+  constant.254 = f32[] constant(0)
+  broadcast.75 = f32[1024,8,16]{2,1,0} broadcast(constant.254), dimensions={}
+  constant.253 = f32[] constant(0)
+  broadcast.74 = f32[1024,8,8]{2,1,0} broadcast(constant.253), dimensions={}
+  constant.252 = f32[] constant(0)
+  broadcast_in_dim.59 = f32[1024,8,4]{2,1,0} broadcast(constant.252), dimensions={}
+  constant.251 = f32[] constant(0)
+  broadcast.73 = f32[1024,4,8]{2,1,0} broadcast(constant.251), dimensions={}
+  constant.250 = pred[] constant(false)
+  broadcast_in_dim.58 = pred[1024,8]{1,0} broadcast(constant.250), dimensions={}
+  constant.249 = f32[] constant(0)
+  broadcast_in_dim.57 = f32[1024,8]{1,0} broadcast(constant.249), dimensions={}
+  constant.248 = f32[] constant(0)
+  broadcast.72 = f32[1024,16,8]{2,1,0} broadcast(constant.248), dimensions={}
+  iota.105 = s32[1024]{0} iota(), iota_dimension=0
+  params_emissions_cov.1 = f32[8,8]{1,0} parameter(9), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  params_emissions_weights.1 = f32[8,16]{1,0} parameter(6), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  transpose.59 = f32[16,8]{0,1} transpose(params_emissions_weights.1), dimensions={1,0}
+  jit_cholesky_.15 = (pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=5*/f32[8,8]{1,0}) call(), to_apply=cholesky.1
+  jit_cholesky_.18 = pred[8,8]{1,0} get-tuple-element(jit_cholesky_.15), index=2
+  jit_cholesky_.19 = f32[8,8]{1,0} get-tuple-element(jit_cholesky_.15), index=3
+  jit_cholesky_.20 = pred[8,8]{1,0} get-tuple-element(jit_cholesky_.15), index=4
+  jit_cholesky_.21 = f32[8,8]{1,0} get-tuple-element(jit_cholesky_.15), index=5
+  jit_tril_.7 = (pred[8,8]{1,0}, f32[8,8]{1,0}) call(), to_apply=tril.2
+  jit_tril_.8 = pred[8,8]{1,0} get-tuple-element(jit_tril_.7), index=0
+  jit_tril_.9 = f32[8,8]{1,0} get-tuple-element(jit_tril_.7), index=1
+  batch_emissions.1 = f32[4,1024,8]{2,1,0} parameter(31), sharding={replicated}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{}, {}, {}]>"}
+  params_emissions_bias.1 = f32[8]{0} parameter(7), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  broadcast_in_dim.61 = f32[1,8]{1,0} reshape(params_emissions_bias.1)
+  jit_diagonal_.10 = (s32[], f32[8,8]{1,0}, s32[8,2]{1,0}, f32[8,8]{1,0}, s32[8,2]{1,0}) call(), to_apply=diagonal.4
+  jit_diagonal_.11 = s32[] get-tuple-element(jit_diagonal_.10), index=0
+  jit_diagonal_.14 = f32[8,8]{1,0} get-tuple-element(jit_diagonal_.10), index=3
+  jit_diagonal_.15 = s32[8,2]{1,0} get-tuple-element(jit_diagonal_.10), index=4
+  constant.258 = f32[] constant(0)
+  broadcast.78 = f32[8]{0} broadcast(constant.258), dimensions={}
+  constant.267 = f32[] constant(0)
+  reduce_sum.101 = f32[] reduce(broadcast.78, constant.267), dimensions={0}, to_apply=region_0.5
+  params_dynamics_weights.1 = f32[16,16]{1,0} parameter(2), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  transpose.60 = f32[16,8]{0,1} transpose(params_emissions_weights.1), dimensions={1,0}
+  iota.106 = s32[8]{0} iota(), iota_dimension=0
+  iota.107 = s32[8,8]{1,0} broadcast(iota.106), dimensions={0}
+  iota.108 = s32[8]{0} iota(), iota_dimension=0
+  iota.109 = s32[8,8]{1,0} broadcast(iota.108), dimensions={1}
+  eq.5 = pred[8,8]{1,0} compare(iota.107, iota.109), direction=EQ
+  convert_element_type.5 = f32[8,8]{1,0} convert(eq.5)
+  constant.257 = f32[] constant(1e-09)
+  mul.92 = f32[8,8]{1,0} broadcast(constant.257), dimensions={}
+  mul.93 = f32[8,8]{1,0} multiply(convert_element_type.5, mul.92)
+  jit__cholesky_.15 = (pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=5*/f32[8,8]{1,0}) call(), to_apply=_cholesky.6
+  jit__cholesky_.18 = pred[8,8]{1,0} get-tuple-element(jit__cholesky_.15), index=2
+  jit__cholesky_.19 = f32[8,8]{1,0} get-tuple-element(jit__cholesky_.15), index=3
+  jit__cholesky_.20 = pred[8,8]{1,0} get-tuple-element(jit__cholesky_.15), index=4
+  jit__cholesky_.21 = f32[8,8]{1,0} get-tuple-element(jit__cholesky_.15), index=5
+  broadcast_in_dim.62 = f32[1,8]{1,0} reshape(params_emissions_bias.1)
+  params_dynamics_bias.1 = f32[16]{0} parameter(3), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  broadcast_in_dim.63 = f32[1,16]{1,0} reshape(params_dynamics_bias.1)
+  transpose.61 = f32[16,16]{0,1} transpose(params_dynamics_weights.1), dimensions={1,0}
+  params_dynamics_cov.1 = f32[16,16]{1,0} parameter(5), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  while.40 = (s32[], f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, f32[1024,4,16]{2,1,0}, /*index=5*/f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=10*/f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, f32[1024,16,8]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, /*index=25*/f32[1024,16,16]{2,1,0}, s32[1024]{0}, f32[8,8]{1,0}, f32[8,16]{1,0}, f32[16,8]{0,1}, /*index=30*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, f32[4,1024,8]{2,1,0}, f32[1,8]{1,0}, s32[], f32[8,8]{1,0}, /*index=40*/s32[8,2]{1,0}, f32[], f32[16,16]{1,0}, f32[16,8]{0,1}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, f32[1,8]{1,0}, /*index=50*/f32[1,16]{1,0}, f32[16,16]{0,1}, f32[16,16]{1,0}) tuple(constant.266, broadcast.79, broadcast_in_dim.60, params_initial_cov.1, broadcast.77, broadcast.76, broadcast.75, broadcast.74, broadcast_in_dim.59, broadcast.74, broadcast.73, broadcast_in_dim.58, broadcast_in_dim.57, broadcast.75, broadcast.74, broadcast.74, broadcast.75, broadcast.75, broadcast.73, broadcast.72, broadcast.74, broadcast.75, broadcast.72, broadcast.77, broadcast.76, broadcast.76, iota.105, params_emissions_cov.1, params_emissions_weights.1, transpose.59, jit_cholesky_.18, jit_cholesky_.19, jit_cholesky_.20, jit_cholesky_.21, jit_tril_.8, jit_tril_.9, batch_emissions.1, broadcast_in_dim.61, jit_diagonal_.11, jit_diagonal_.14, jit_diagonal_.15, reduce_sum.101, params_dynamics_weights.1, transpose.60, mul.93, jit__cholesky_.18, jit__cholesky_.19, jit__cholesky_.20, jit__cholesky_.21, broadcast_in_dim.62, broadcast_in_dim.63, transpose.61, params_dynamics_cov.1)
+  while.41 = (s32[], f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, f32[1024,4,16]{2,1,0}, /*index=5*/f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=10*/f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, f32[1024,16,8]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, /*index=25*/f32[1024,16,16]{2,1,0}, s32[1024]{0}, f32[8,8]{1,0}, f32[8,16]{1,0}, f32[16,8]{0,1}, /*index=30*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, f32[4,1024,8]{2,1,0}, f32[1,8]{1,0}, s32[], f32[8,8]{1,0}, /*index=40*/s32[8,2]{1,0}, f32[], f32[16,16]{1,0}, f32[16,8]{0,1}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, f32[8,8]{1,0}, pred[8,8]{1,0}, f32[8,8]{1,0}, f32[1,8]{1,0}, /*index=50*/f32[1,16]{1,0}, f32[16,16]{0,1}, f32[16,16]{1,0}) while(while.40), condition=region_7.32, body=region_1.31
+  while.42 = s32[] get-tuple-element(while.41), index=0
+  while.44 = f32[4,16]{1,0} get-tuple-element(while.41), index=2
+  while.45 = f32[16,16]{1,0} get-tuple-element(while.41), index=3
+  constant.242 = f32[] constant(0)
+  broadcast_in_dim.55 = f32[8,16]{1,0} broadcast(constant.242), dimensions={}
+  constant.241 = f32[] constant(0)
+  broadcast_in_dim.54 = f32[8,8]{1,0} broadcast(constant.241), dimensions={}
+  constant.243 = f32[] constant(0)
+  broadcast.70 = f32[16,16]{1,0} broadcast(constant.243), dimensions={}
+  constant.240 = f32[] constant(0)
+  broadcast.69 = f32[16]{0} broadcast(constant.240), dimensions={}
+  constant.245 = f32[] constant(-0.000244140625)
+  broadcast.71 = f32[4]{0} broadcast(constant.245), dimensions={}
+  constant.244 = f32[] constant(0)
+  broadcast_in_dim.56 = f32[4,16]{1,0} broadcast(constant.244), dimensions={}
+  while.46 = f32[1024,4,16]{2,1,0} get-tuple-element(while.41), index=4
+  while.47 = f32[1024,16,16]{2,1,0} get-tuple-element(while.41), index=5
+  while.48 = f32[1024,8,16]{2,1,0} get-tuple-element(while.41), index=6
+  while.49 = f32[1024,8,8]{2,1,0} get-tuple-element(while.41), index=7
+  while.50 = f32[1024,8,4]{2,1,0} get-tuple-element(while.41), index=8
+  while.51 = f32[1024,8,8]{2,1,0} get-tuple-element(while.41), index=9
+  while.52 = f32[1024,4,8]{2,1,0} get-tuple-element(while.41), index=10
+  while.53 = pred[1024,8]{1,0} get-tuple-element(while.41), index=11
+  while.54 = f32[1024,8]{1,0} get-tuple-element(while.41), index=12
+  while.55 = f32[1024,8,16]{2,1,0} get-tuple-element(while.41), index=13
+  while.56 = f32[1024,8,8]{2,1,0} get-tuple-element(while.41), index=14
+  while.57 = f32[1024,8,8]{2,1,0} get-tuple-element(while.41), index=15
+  while.58 = f32[1024,8,16]{2,1,0} get-tuple-element(while.41), index=16
+  while.59 = f32[1024,8,16]{2,1,0} get-tuple-element(while.41), index=17
+  while.60 = f32[1024,4,8]{2,1,0} get-tuple-element(while.41), index=18
+  while.61 = f32[1024,16,8]{2,1,0} get-tuple-element(while.41), index=19
+  while.62 = f32[1024,8,8]{2,1,0} get-tuple-element(while.41), index=20
+  while.63 = f32[1024,8,16]{2,1,0} get-tuple-element(while.41), index=21
+  while.64 = f32[1024,16,8]{2,1,0} get-tuple-element(while.41), index=22
+  while.65 = f32[1024,4,16]{2,1,0} get-tuple-element(while.41), index=23
+  while.66 = f32[1024,16,16]{2,1,0} get-tuple-element(while.41), index=24
+  while.67 = f32[1024,16,16]{2,1,0} get-tuple-element(while.41), index=25
+  jit_cholesky_.16 = pred[8,8]{1,0} get-tuple-element(jit_cholesky_.15), index=0
+  jit_cholesky_.17 = f32[8,8]{1,0} get-tuple-element(jit_cholesky_.15), index=1
+  jit__solve_triangular_.13 = pred[8,8]{1,0} call(), to_apply=_solve_triangular.3
+  jit_diagonal_.12 = f32[8,8]{1,0} get-tuple-element(jit_diagonal_.10), index=1
+  jit_diagonal_.13 = s32[8,2]{1,0} get-tuple-element(jit_diagonal_.10), index=2
+  jit__cholesky_.16 = pred[8,8]{1,0} get-tuple-element(jit__cholesky_.15), index=0
+  jit__cholesky_.17 = f32[8,8]{1,0} get-tuple-element(jit__cholesky_.15), index=1
+  jit__cho_solve_.15 = (pred[8,8]{1,0}, pred[8,8]{1,0}) call(), to_apply=_cho_solve.7
+  jit__cho_solve_.16 = pred[8,8]{1,0} get-tuple-element(jit__cho_solve_.15), index=0
+  jit__cho_solve_.17 = pred[8,8]{1,0} get-tuple-element(jit__cho_solve_.15), index=1
+  while.68 = (s32[], f32[8,16]{1,0}, f32[8]{0}, f32[8,8]{1,0}, f32[16,16]{1,0}, /*index=5*/f32[16]{0}, f32[16,16]{1,0}, f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, /*index=10*/f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, /*index=25*/f32[1024,16,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, /*index=30*/f32[1024,16,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[8,16]{1,0}, f32[16,8]{0,1}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, s32[], /*index=40*/f32[8,8]{1,0}, s32[8,2]{1,0}, f32[16,8]{0,1}, pred[8,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, f32[16,16]{1,0}, f32[16,16]{0,1}) tuple(constant.266, broadcast_in_dim.55, broadcast.78, broadcast_in_dim.54, broadcast.70, broadcast.69, broadcast.70, broadcast.71, broadcast_in_dim.56, broadcast.70, while.46, while.47, while.48, while.49, while.50, while.51, while.52, while.53, while.54, while.55, while.56, while.57, while.58, while.59, while.60, while.61, while.62, while.63, while.64, while.65, while.66, while.67, params_emissions_weights.1, transpose.59, jit_cholesky_.16, jit_cholesky_.17, jit_cholesky_.18, jit_tril_.8, jit__solve_triangular_.13, jit_diagonal_.11, jit_diagonal_.12, jit_diagonal_.13, transpose.60, jit__cholesky_.16, jit__cholesky_.17, jit__cholesky_.18, jit__cho_solve_.16, jit__cho_solve_.17, params_dynamics_weights.1, transpose.61)
+  while.69 = (s32[], f32[8,16]{1,0}, f32[8]{0}, f32[8,8]{1,0}, f32[16,16]{1,0}, /*index=5*/f32[16]{0}, f32[16,16]{1,0}, f32[4]{0}, f32[4,16]{1,0}, f32[16,16]{1,0}, /*index=10*/f32[1024,4,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,4]{2,1,0}, /*index=15*/f32[1024,8,8]{2,1,0}, f32[1024,4,8]{2,1,0}, pred[1024,8]{1,0}, f32[1024,8]{1,0}, f32[1024,8,16]{2,1,0}, /*index=20*/f32[1024,8,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,4,8]{2,1,0}, /*index=25*/f32[1024,16,8]{2,1,0}, f32[1024,8,8]{2,1,0}, f32[1024,8,16]{2,1,0}, f32[1024,16,8]{2,1,0}, f32[1024,4,16]{2,1,0}, /*index=30*/f32[1024,16,16]{2,1,0}, f32[1024,16,16]{2,1,0}, f32[8,16]{1,0}, f32[16,8]{0,1}, pred[8,8]{1,0}, /*index=35*/f32[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, s32[], /*index=40*/f32[8,8]{1,0}, s32[8,2]{1,0}, f32[16,8]{0,1}, pred[8,8]{1,0}, f32[8,8]{1,0}, /*index=45*/pred[8,8]{1,0}, pred[8,8]{1,0}, pred[8,8]{1,0}, f32[16,16]{1,0}, f32[16,16]{0,1}) while(while.68), condition=region_22.64, body=region_9.63
+  while.70 = s32[] get-tuple-element(while.69), index=0
+  while.77 = f32[4]{0} get-tuple-element(while.69), index=7
+  while.78 = f32[4,16]{1,0} get-tuple-element(while.69), index=8
+  reduce_sum.103 = f32[16]{0} reduce(while.78, constant.267), dimensions={0}, to_apply=region_23.65
+  constant.239 = f32[] constant(0.1)
+  broadcast.68 = f32[16]{0} broadcast(constant.239), dimensions={}
+  mul.94 = f32[16]{0} multiply(reduce_sum.103, broadcast.68)
+  opt_state_0__mu_initial_mean.1 = f32[16]{0} parameter(11), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  constant.238 = f32[] constant(0.9)
+  broadcast.67 = f32[16]{0} broadcast(constant.238), dimensions={}
+  mul.95 = f32[16]{0} multiply(opt_state_0__mu_initial_mean.1, broadcast.67)
+  add.139 = f32[16]{0} add(mul.94, mul.95)
+  constant.265 = f32[] constant(1)
+  constant.262 = f32[] constant(0.9)
+  opt_state_0__count.1 = s32[] parameter(10), sharding={replicated}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, []>"}
+  constant.260 = s32[] constant(2147483647)
+  lt.11 = pred[] compare(opt_state_0__count.1, constant.260), direction=LT
+  constant.264 = s32[] constant(1)
+  add.155 = s32[] add(opt_state_0__count.1, constant.264)
+  jit__where_.2 = s32[] call(lt.11, add.155, constant.260), to_apply=_where.66
+  pow.4 = f32[] convert(jit__where_.2)
+  pow.5 = f32[] power(constant.262, pow.4)
+  sub.40 = f32[] subtract(constant.265, pow.5)
+  div.65 = f32[16]{0} broadcast(sub.40), dimensions={}
+  div.66 = f32[16]{0} divide(add.139, div.65)
+  integer_pow.8 = f32[16]{0} multiply(reduce_sum.103, reduce_sum.103)
+  constant.229 = f32[] constant(0.001)
+  broadcast.62 = f32[16]{0} broadcast(constant.229), dimensions={}
+  mul.110 = f32[16]{0} multiply(integer_pow.8, broadcast.62)
+  opt_state_0__nu_initial_mean.1 = f32[16]{0} parameter(21), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  constant.228 = f32[] constant(0.999)
+  broadcast.61 = f32[16]{0} broadcast(constant.228), dimensions={}
+  mul.111 = f32[16]{0} multiply(opt_state_0__nu_initial_mean.1, broadcast.61)
+  add.147 = f32[16]{0} add(mul.110, mul.111)
+  constant.261 = f32[] constant(0.999)
+  pow.6 = f32[] convert(jit__where_.2)
+  pow.7 = f32[] power(constant.261, pow.6)
+  sub.41 = f32[] subtract(constant.265, pow.7)
+  div.81 = f32[16]{0} broadcast(sub.41), dimensions={}
+  div.82 = f32[16]{0} divide(add.147, div.81)
+  sqrt.8 = f32[16]{0} sqrt(div.82)
+  constant.219 = f32[] constant(1e-08)
+  broadcast.56 = f32[16]{0} broadcast(constant.219), dimensions={}
+  add.156 = f32[16]{0} add(sqrt.8, broadcast.56)
+  div.97 = f32[16]{0} divide(div.66, add.156)
+  constant.214 = f32[] constant(-0.01)
+  broadcast.53 = f32[16]{0} broadcast(constant.214), dimensions={}
+  mul.126 = f32[16]{0} multiply(div.97, broadcast.53)
+  add.164 = f32[16]{0} add(params_initial_mean.1, mul.126)
+  add.172 = f32[16]{0} custom-call(add.164), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.46 = f32[16]{0} reshape(add.172), sharding={devices=[8]<=[8]}
+  while.79 = f32[16,16]{1,0} get-tuple-element(while.69), index=9
+  constant.237 = f32[] constant(0.1)
+  broadcast.66 = f32[16,16]{1,0} broadcast(constant.237), dimensions={}
+  mul.96 = f32[16,16]{1,0} multiply(while.79, broadcast.66)
+  opt_state_0__mu_initial_cov.1 = f32[16,16]{1,0} parameter(12), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.236 = f32[] constant(0.9)
+  broadcast.65 = f32[16,16]{1,0} broadcast(constant.236), dimensions={}
+  mul.97 = f32[16,16]{1,0} multiply(opt_state_0__mu_initial_cov.1, broadcast.65)
+  add.140 = f32[16,16]{1,0} add(mul.96, mul.97)
+  div.67 = f32[16,16]{1,0} broadcast(sub.40), dimensions={}
+  div.68 = f32[16,16]{1,0} divide(add.140, div.67)
+  integer_pow.9 = f32[16,16]{1,0} multiply(while.79, while.79)
+  constant.227 = f32[] constant(0.001)
+  broadcast.60 = f32[16,16]{1,0} broadcast(constant.227), dimensions={}
+  mul.112 = f32[16,16]{1,0} multiply(integer_pow.9, broadcast.60)
+  opt_state_0__nu_initial_cov.1 = f32[16,16]{1,0} parameter(22), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.226 = f32[] constant(0.999)
+  broadcast.59 = f32[16,16]{1,0} broadcast(constant.226), dimensions={}
+  mul.113 = f32[16,16]{1,0} multiply(opt_state_0__nu_initial_cov.1, broadcast.59)
+  add.148 = f32[16,16]{1,0} add(mul.112, mul.113)
+  div.83 = f32[16,16]{1,0} broadcast(sub.41), dimensions={}
+  div.84 = f32[16,16]{1,0} divide(add.148, div.83)
+  sqrt.9 = f32[16,16]{1,0} sqrt(div.84)
+  constant.218 = f32[] constant(1e-08)
+  broadcast.55 = f32[16,16]{1,0} broadcast(constant.218), dimensions={}
+  add.157 = f32[16,16]{1,0} add(sqrt.9, broadcast.55)
+  div.98 = f32[16,16]{1,0} divide(div.68, add.157)
+  constant.213 = f32[] constant(-0.01)
+  broadcast.52 = f32[16,16]{1,0} broadcast(constant.213), dimensions={}
+  mul.127 = f32[16,16]{1,0} multiply(div.98, broadcast.52)
+  add.165 = f32[16,16]{1,0} add(params_initial_cov.1, mul.127)
+  add.173 = f32[16,16]{1,0} custom-call(add.165), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.47 = f32[16,16]{1,0} reshape(add.173), sharding={devices=[8,1]<=[8]}
+  while.74 = f32[16,16]{1,0} get-tuple-element(while.69), index=4
+  mul.98 = f32[16,16]{1,0} multiply(while.74, broadcast.66)
+  opt_state_0__mu_dynamics_weights.1 = f32[16,16]{1,0} parameter(13), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  mul.99 = f32[16,16]{1,0} multiply(opt_state_0__mu_dynamics_weights.1, broadcast.65)
+  add.141 = f32[16,16]{1,0} add(mul.98, mul.99)
+  div.69 = f32[16,16]{1,0} broadcast(sub.40), dimensions={}
+  div.70 = f32[16,16]{1,0} divide(add.141, div.69)
+  integer_pow.10 = f32[16,16]{1,0} multiply(while.74, while.74)
+  mul.114 = f32[16,16]{1,0} multiply(integer_pow.10, broadcast.60)
+  opt_state_0__nu_dynamics_weights.1 = f32[16,16]{1,0} parameter(23), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  mul.115 = f32[16,16]{1,0} multiply(opt_state_0__nu_dynamics_weights.1, broadcast.59)
+  add.149 = f32[16,16]{1,0} add(mul.114, mul.115)
+  div.85 = f32[16,16]{1,0} broadcast(sub.41), dimensions={}
+  div.86 = f32[16,16]{1,0} divide(add.149, div.85)
+  sqrt.10 = f32[16,16]{1,0} sqrt(div.86)
+  add.158 = f32[16,16]{1,0} add(sqrt.10, broadcast.55)
+  div.99 = f32[16,16]{1,0} divide(div.70, add.158)
+  mul.128 = f32[16,16]{1,0} multiply(div.99, broadcast.52)
+  add.166 = f32[16,16]{1,0} add(params_dynamics_weights.1, mul.128)
+  add.174 = f32[16,16]{1,0} custom-call(add.166), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.48 = f32[16,16]{1,0} reshape(add.174), sharding={devices=[8,1]<=[8]}
+  while.75 = f32[16]{0} get-tuple-element(while.69), index=5
+  mul.100 = f32[16]{0} multiply(while.75, broadcast.68)
+  opt_state_0__mu_dynamics_bias.1 = f32[16]{0} parameter(14), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  mul.101 = f32[16]{0} multiply(opt_state_0__mu_dynamics_bias.1, broadcast.67)
+  add.142 = f32[16]{0} add(mul.100, mul.101)
+  div.71 = f32[16]{0} broadcast(sub.40), dimensions={}
+  div.72 = f32[16]{0} divide(add.142, div.71)
+  integer_pow.11 = f32[16]{0} multiply(while.75, while.75)
+  mul.116 = f32[16]{0} multiply(integer_pow.11, broadcast.62)
+  opt_state_0__nu_dynamics_bias.1 = f32[16]{0} parameter(24), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  mul.117 = f32[16]{0} multiply(opt_state_0__nu_dynamics_bias.1, broadcast.61)
+  add.150 = f32[16]{0} add(mul.116, mul.117)
+  div.87 = f32[16]{0} broadcast(sub.41), dimensions={}
+  div.88 = f32[16]{0} divide(add.150, div.87)
+  sqrt.11 = f32[16]{0} sqrt(div.88)
+  add.159 = f32[16]{0} add(sqrt.11, broadcast.56)
+  div.100 = f32[16]{0} divide(div.72, add.159)
+  mul.129 = f32[16]{0} multiply(div.100, broadcast.53)
+  add.167 = f32[16]{0} add(params_dynamics_bias.1, mul.129)
+  add.175 = f32[16]{0} custom-call(add.167), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.49 = f32[16]{0} reshape(add.175), sharding={devices=[8]<=[8]}
+  constant.246 = f32[16,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} })
+  add.176 = f32[16,0]{1,0} custom-call(constant.246), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.50 = f32[16,0]{1,0} reshape(add.176), sharding={devices=[8,1]<=[8]}
+  while.76 = f32[16,16]{1,0} get-tuple-element(while.69), index=6
+  mul.102 = f32[16,16]{1,0} multiply(while.76, broadcast.66)
+  opt_state_0__mu_dynamics_cov.1 = f32[16,16]{1,0} parameter(16), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  mul.103 = f32[16,16]{1,0} multiply(opt_state_0__mu_dynamics_cov.1, broadcast.65)
+  add.143 = f32[16,16]{1,0} add(mul.102, mul.103)
+  div.73 = f32[16,16]{1,0} broadcast(sub.40), dimensions={}
+  div.74 = f32[16,16]{1,0} divide(add.143, div.73)
+  integer_pow.12 = f32[16,16]{1,0} multiply(while.76, while.76)
+  mul.118 = f32[16,16]{1,0} multiply(integer_pow.12, broadcast.60)
+  opt_state_0__nu_dynamics_cov.1 = f32[16,16]{1,0} parameter(26), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  mul.119 = f32[16,16]{1,0} multiply(opt_state_0__nu_dynamics_cov.1, broadcast.59)
+  add.151 = f32[16,16]{1,0} add(mul.118, mul.119)
+  div.89 = f32[16,16]{1,0} broadcast(sub.41), dimensions={}
+  div.90 = f32[16,16]{1,0} divide(add.151, div.89)
+  sqrt.12 = f32[16,16]{1,0} sqrt(div.90)
+  add.160 = f32[16,16]{1,0} add(sqrt.12, broadcast.55)
+  div.101 = f32[16,16]{1,0} divide(div.74, add.160)
+  mul.130 = f32[16,16]{1,0} multiply(div.101, broadcast.52)
+  add.168 = f32[16,16]{1,0} add(params_dynamics_cov.1, mul.130)
+  add.177 = f32[16,16]{1,0} custom-call(add.168), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.51 = f32[16,16]{1,0} reshape(add.177), sharding={devices=[8,1]<=[8]}
+  while.71 = f32[8,16]{1,0} get-tuple-element(while.69), index=1
+  constant.235 = f32[] constant(0.1)
+  mul.91 = f32[8,16]{1,0} broadcast(constant.235), dimensions={}
+  mul.104 = f32[8,16]{1,0} multiply(while.71, mul.91)
+  opt_state_0__mu_emissions_weights.1 = f32[8,16]{1,0} parameter(17), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.234 = f32[] constant(0.9)
+  mul.90 = f32[8,16]{1,0} broadcast(constant.234), dimensions={}
+  mul.105 = f32[8,16]{1,0} multiply(opt_state_0__mu_emissions_weights.1, mul.90)
+  add.144 = f32[8,16]{1,0} add(mul.104, mul.105)
+  div.75 = f32[8,16]{1,0} broadcast(sub.40), dimensions={}
+  div.76 = f32[8,16]{1,0} divide(add.144, div.75)
+  integer_pow.13 = f32[8,16]{1,0} multiply(while.71, while.71)
+  constant.225 = f32[] constant(0.001)
+  mul.87 = f32[8,16]{1,0} broadcast(constant.225), dimensions={}
+  mul.120 = f32[8,16]{1,0} multiply(integer_pow.13, mul.87)
+  opt_state_0__nu_emissions_weights.1 = f32[8,16]{1,0} parameter(27), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.224 = f32[] constant(0.999)
+  mul.86 = f32[8,16]{1,0} broadcast(constant.224), dimensions={}
+  mul.121 = f32[8,16]{1,0} multiply(opt_state_0__nu_emissions_weights.1, mul.86)
+  add.152 = f32[8,16]{1,0} add(mul.120, mul.121)
+  div.91 = f32[8,16]{1,0} broadcast(sub.41), dimensions={}
+  div.92 = f32[8,16]{1,0} divide(add.152, div.91)
+  sqrt.13 = f32[8,16]{1,0} sqrt(div.92)
+  constant.217 = f32[] constant(1e-08)
+  add.138 = f32[8,16]{1,0} broadcast(constant.217), dimensions={}
+  add.161 = f32[8,16]{1,0} add(sqrt.13, add.138)
+  div.102 = f32[8,16]{1,0} divide(div.76, add.161)
+  constant.212 = f32[] constant(-0.01)
+  mul.83 = f32[8,16]{1,0} broadcast(constant.212), dimensions={}
+  mul.131 = f32[8,16]{1,0} multiply(div.102, mul.83)
+  add.169 = f32[8,16]{1,0} add(params_emissions_weights.1, mul.131)
+  add.178 = f32[8,16]{1,0} custom-call(add.169), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.52 = f32[8,16]{1,0} reshape(add.178), sharding={devices=[8,1]<=[8]}
+  while.72 = f32[8]{0} get-tuple-element(while.69), index=2
+  constant.233 = f32[] constant(0.1)
+  broadcast.64 = f32[8]{0} broadcast(constant.233), dimensions={}
+  mul.106 = f32[8]{0} multiply(while.72, broadcast.64)
+  opt_state_0__mu_emissions_bias.1 = f32[8]{0} parameter(18), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  constant.232 = f32[] constant(0.9)
+  broadcast.63 = f32[8]{0} broadcast(constant.232), dimensions={}
+  mul.107 = f32[8]{0} multiply(opt_state_0__mu_emissions_bias.1, broadcast.63)
+  add.145 = f32[8]{0} add(mul.106, mul.107)
+  div.77 = f32[8]{0} broadcast(sub.40), dimensions={}
+  div.78 = f32[8]{0} divide(add.145, div.77)
+  integer_pow.14 = f32[8]{0} multiply(while.72, while.72)
+  constant.223 = f32[] constant(0.001)
+  broadcast.58 = f32[8]{0} broadcast(constant.223), dimensions={}
+  mul.122 = f32[8]{0} multiply(integer_pow.14, broadcast.58)
+  opt_state_0__nu_emissions_bias.1 = f32[8]{0} parameter(28), sharding={devices=[8]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}]>"}
+  constant.222 = f32[] constant(0.999)
+  broadcast.57 = f32[8]{0} broadcast(constant.222), dimensions={}
+  mul.123 = f32[8]{0} multiply(opt_state_0__nu_emissions_bias.1, broadcast.57)
+  add.153 = f32[8]{0} add(mul.122, mul.123)
+  div.93 = f32[8]{0} broadcast(sub.41), dimensions={}
+  div.94 = f32[8]{0} divide(add.153, div.93)
+  sqrt.14 = f32[8]{0} sqrt(div.94)
+  constant.216 = f32[] constant(1e-08)
+  broadcast.54 = f32[8]{0} broadcast(constant.216), dimensions={}
+  add.162 = f32[8]{0} add(sqrt.14, broadcast.54)
+  div.103 = f32[8]{0} divide(div.78, add.162)
+  constant.211 = f32[] constant(-0.01)
+  broadcast.51 = f32[8]{0} broadcast(constant.211), dimensions={}
+  mul.132 = f32[8]{0} multiply(div.103, broadcast.51)
+  add.170 = f32[8]{0} add(params_emissions_bias.1, mul.132)
+  add.179 = f32[8]{0} custom-call(add.170), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.53 = f32[8]{0} reshape(add.179), sharding={devices=[8]<=[8]}
+  constant.247 = f32[8,0]{1,0} constant({ {}, {}, {}, {}, {}, {}, {}, {} })
+  add.180 = f32[8,0]{1,0} custom-call(constant.247), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.54 = f32[8,0]{1,0} reshape(add.180), sharding={devices=[8,1]<=[8]}
+  while.73 = f32[8,8]{1,0} get-tuple-element(while.69), index=3
+  constant.231 = f32[] constant(0.1)
+  mul.89 = f32[8,8]{1,0} broadcast(constant.231), dimensions={}
+  mul.108 = f32[8,8]{1,0} multiply(while.73, mul.89)
+  opt_state_0__mu_emissions_cov.1 = f32[8,8]{1,0} parameter(20), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.230 = f32[] constant(0.9)
+  mul.88 = f32[8,8]{1,0} broadcast(constant.230), dimensions={}
+  mul.109 = f32[8,8]{1,0} multiply(opt_state_0__mu_emissions_cov.1, mul.88)
+  add.146 = f32[8,8]{1,0} add(mul.108, mul.109)
+  div.79 = f32[8,8]{1,0} broadcast(sub.40), dimensions={}
+  div.80 = f32[8,8]{1,0} divide(add.146, div.79)
+  integer_pow.15 = f32[8,8]{1,0} multiply(while.73, while.73)
+  constant.221 = f32[] constant(0.001)
+  mul.85 = f32[8,8]{1,0} broadcast(constant.221), dimensions={}
+  mul.124 = f32[8,8]{1,0} multiply(integer_pow.15, mul.85)
+  opt_state_0__nu_emissions_cov.1 = f32[8,8]{1,0} parameter(30), sharding={devices=[8,1]<=[8]}, frontend_attributes={xla.sdy.sharding="#sdy.sharding<@mesh, [{\"fsdp\"}, {}]>"}
+  constant.220 = f32[] constant(0.999)
+  mul.84 = f32[8,8]{1,0} broadcast(constant.220), dimensions={}
+  mul.125 = f32[8,8]{1,0} multiply(opt_state_0__nu_emissions_cov.1, mul.84)
+  add.154 = f32[8,8]{1,0} add(mul.124, mul.125)
+  div.95 = f32[8,8]{1,0} broadcast(sub.41), dimensions={}
+  div.96 = f32[8,8]{1,0} divide(add.154, div.95)
+  sqrt.15 = f32[8,8]{1,0} sqrt(div.96)
+  constant.215 = f32[] constant(1e-08)
+  add.137 = f32[8,8]{1,0} broadcast(constant.215), dimensions={}
+  add.163 = f32[8,8]{1,0} add(sqrt.15, add.137)
+  div.104 = f32[8,8]{1,0} divide(div.80, add.163)
+  constant.210 = f32[] constant(-0.01)
+  mul.82 = f32[8,8]{1,0} broadcast(constant.210), dimensions={}
+  mul.133 = f32[8,8]{1,0} multiply(div.104, mul.82)
+  add.171 = f32[8,8]{1,0} add(params_emissions_cov.1, mul.133)
+  add.181 = f32[8,8]{1,0} custom-call(add.171), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.55 = f32[8,8]{1,0} reshape(add.181), sharding={devices=[8,1]<=[8]}
+  jit__where_.3 = s32[] custom-call(jit__where_.2), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, []>]>"}
+  reshape.56 = s32[] reshape(jit__where_.3), sharding={replicated}
+  add.182 = f32[16]{0} custom-call(add.139), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.57 = f32[16]{0} reshape(add.182), sharding={devices=[8]<=[8]}
+  add.183 = f32[16,16]{1,0} custom-call(add.140), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.58 = f32[16,16]{1,0} reshape(add.183), sharding={devices=[8,1]<=[8]}
+  add.184 = f32[16,16]{1,0} custom-call(add.141), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.59 = f32[16,16]{1,0} reshape(add.184), sharding={devices=[8,1]<=[8]}
+  add.185 = f32[16]{0} custom-call(add.142), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.60 = f32[16]{0} reshape(add.185), sharding={devices=[8]<=[8]}
+  add.186 = f32[16,0]{1,0} custom-call(constant.246), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.61 = f32[16,0]{1,0} reshape(add.186), sharding={devices=[8,1]<=[8]}
+  add.187 = f32[16,16]{1,0} custom-call(add.143), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.62 = f32[16,16]{1,0} reshape(add.187), sharding={devices=[8,1]<=[8]}
+  add.188 = f32[8,16]{1,0} custom-call(add.144), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.63 = f32[8,16]{1,0} reshape(add.188), sharding={devices=[8,1]<=[8]}
+  add.189 = f32[8]{0} custom-call(add.145), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.64 = f32[8]{0} reshape(add.189), sharding={devices=[8]<=[8]}
+  add.190 = f32[8,0]{1,0} custom-call(constant.247), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.65 = f32[8,0]{1,0} reshape(add.190), sharding={devices=[8,1]<=[8]}
+  add.191 = f32[8,8]{1,0} custom-call(add.146), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.66 = f32[8,8]{1,0} reshape(add.191), sharding={devices=[8,1]<=[8]}
+  add.192 = f32[16]{0} custom-call(add.147), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.67 = f32[16]{0} reshape(add.192), sharding={devices=[8]<=[8]}
+  add.193 = f32[16,16]{1,0} custom-call(add.148), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.68 = f32[16,16]{1,0} reshape(add.193), sharding={devices=[8,1]<=[8]}
+  add.194 = f32[16,16]{1,0} custom-call(add.149), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.69 = f32[16,16]{1,0} reshape(add.194), sharding={devices=[8,1]<=[8]}
+  add.195 = f32[16]{0} custom-call(add.150), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.70 = f32[16]{0} reshape(add.195), sharding={devices=[8]<=[8]}
+  add.196 = f32[16,0]{1,0} custom-call(constant.246), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.71 = f32[16,0]{1,0} reshape(add.196), sharding={devices=[8,1]<=[8]}
+  add.197 = f32[16,16]{1,0} custom-call(add.151), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.72 = f32[16,16]{1,0} reshape(add.197), sharding={devices=[8,1]<=[8]}
+  add.198 = f32[8,16]{1,0} custom-call(add.152), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.73 = f32[8,16]{1,0} reshape(add.198), sharding={devices=[8,1]<=[8]}
+  add.199 = f32[8]{0} custom-call(add.153), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}]>]>"}
+  reshape.74 = f32[8]{0} reshape(add.199), sharding={devices=[8]<=[8]}
+  add.200 = f32[8,0]{1,0} custom-call(constant.247), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.75 = f32[8,0]{1,0} reshape(add.200), sharding={devices=[8,1]<=[8]}
+  add.201 = f32[8,8]{1,0} custom-call(add.154), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, [{\"fsdp\"}, {}]>]>"}
+  reshape.76 = f32[8,8]{1,0} reshape(add.201), sharding={devices=[8,1]<=[8]}
+  while.43 = f32[4]{0} get-tuple-element(while.41), index=1
+  reduce_sum.102 = f32[] reduce(while.43, constant.267), dimensions={0}, to_apply=region_8.33
+  neg.27 = f32[] negate(reduce_sum.102)
+  constant.263 = f32[] constant(4096)
+  div.64 = f32[] divide(neg.27, constant.263)
+  div.105 = f32[] custom-call(div.64), custom_call_target="xla.sdy.FuncResultSharding", custom_call_has_side_effect=true, frontend_attributes={xla.sdy.sharding="#sdy.sharding_per_value<[<@mesh, []>]>"}
+  reshape.77 = f32[] reshape(div.105), sharding={replicated}
+  ROOT tuple.31 = (f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, f32[16,0]{1,0}, /*index=5*/f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, f32[8,8]{1,0}, /*index=10*/s32[], f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, /*index=15*/f32[16,0]{1,0}, f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, /*index=20*/f32[8,8]{1,0}, f32[16]{0}, f32[16,16]{1,0}, f32[16,16]{1,0}, f32[16]{0}, /*index=25*/f32[16,0]{1,0}, f32[16,16]{1,0}, f32[8,16]{1,0}, f32[8]{0}, f32[8,0]{1,0}, /*index=30*/f32[8,8]{1,0}, f32[]) tuple(add.172, add.173, add.174, add.175, add.176, add.177, add.178, add.179, add.180, add.181, jit__where_.3, add.182, add.183, add.184, add.185, add.186, add.187, add.188, add.189, add.190, add.191, add.192, add.193, add.194, add.195, add.196, add.197, add.198, add.199, add.200, add.201, div.105), sharding={{devices=[8]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8]<=[8]}, {devices=[8,1]<=[8]}, /*index=5*/{devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, /*index=10*/{replicated}, {devices=[8]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8]<=[8]}, /*index=15*/{devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8]<=[8]}, {devices=[8,1]<=[8]}, /*index=20*/{devices=[8,1]<=[8]}, {devices=[8]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8]<=[8]}, /*index=25*/{devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8,1]<=[8]}, {devices=[8]<=[8]}, {devices=[8,1]<=[8]}, /*index=30*/{devices=[8,1]<=[8]}, {replicated}}
+}
+

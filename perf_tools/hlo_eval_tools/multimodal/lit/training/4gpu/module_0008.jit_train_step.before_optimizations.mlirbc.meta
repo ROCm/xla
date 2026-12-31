@@ -1,0 +1,5 @@
+num_partitions=4
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_0008.jit_train_step.before_optimizations.txt
+source_sha256=283882dd91cfba9c17f6b111cf3edee8ce9fc20bd7ae518861d73856283e1599

@@ -1,0 +1,23 @@
+# Device memory is not the problem here -- this leaf fails on the **pinned host**
+# pool during a device-to-host transfer, the same way gpt_j_6b does at 2 and 4
+# GPUs:
+#   "Failed to allocate a ...-byte pinned host staging buffer ... The pinned host
+#    pool may be exhausted or fragmented (see XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB)"
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, 8 devices, DPX/NPS2),
+# XLA 033c5976d6, stock runner defaults: host pool Limit 64 GB, InUse 64 GB,
+# failing an 896 MiB staging allocation. The pool is simply full.
+#
+# Note this is an 8-GPU-only failure: 1gpu needs a 0.95 *device* pool (see
+# training/1gpu) and 2/4gpu pass stock. gpt_j_6b needs this very knob at 2 and
+# 4 GPUs; it passed unknobbed at 8 until ROCm 10.1, and now carries it there
+# too (see ../../../gpt_j_6b/training/8gpu).
+#
+# With the knob: PASS, 3421 ms, iqr 1.39%.
+#
+# 128 no longer survives, exactly as for the llama3_8b_fp8 leaf: the test's
+# cgroup on that pool caps memory at 256 GiB (the worker has ~2 TB), and a
+# 128 GB pinned pool puts the runner over it. It is SIGKILLed at execution
+# start, right after "Argument buffers are ready" -- a kill, so no allocator
+# error and no stack, just "Killed". Measured on XLA 6881b76f9a, where the fp8
+# leaf at 96 passed in the same invocation while this one at 128 died.
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=96

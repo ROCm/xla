@@ -71,6 +71,19 @@ Requirements:
 
 - An AMD GPU (or several) and a ROCm installation providing `hipcc`. No hipBLASLt.
 
+### Note: the tool exits with `_Exit`, skipping HIP runtime teardown
+
+On HIP `7.17.26434` the process segfaults **after** printing its last line
+(`Task0 byte-checksum=`), reproducibly — so a complete, correct run still
+exits non-zero. Under `AMD_LOG_LEVEL=3` every HIP call the tool makes returns
+`hipSuccess` (`hipFree`, `hipStreamDestroy`, `hipHostFree`) and no further HIP
+call is logged before the crash: it happens in the runtime's own process
+teardown, not in anything the tool does.
+
+`main` therefore calls `std::_Exit` once the benchmark has returned and
+released all its GPU resources, which skips that teardown. A crash *before*
+the final line is still a real failure and is still reported.
+
 ## Usage
 
 Run with defaults:
@@ -121,6 +134,7 @@ Flags accept both `--flag value` and `--flag=value`.
 | `--reduced-d2h-bytes N` | `11800` | Bytes copied back when reduced-D2H is enabled. |
 | `--d2d-bytes N` | `0` | Bytes for the D2D copy. `0` = mirror the input (B) size. |
 | `--d2d-peer` | off | Make D2D a cross-GPU copy to the neighbor device. Requires `--num-gpus >= 2`. |
+| `--no-d2d-peer` | | Keep D2D on the same GPU. Lets a later flag undo an earlier `--d2d-peer`. |
 | `--preload-weights` | off | Copy weights A to GPU once at startup instead of H2D'ing them every request. |
 | `--no-preload-weights` | | H2D weights A every request. |
 | `--extra-h2d-bytes N` | `0` | Bytes for each extra H2D copy. `0` disables extra H2D traffic. |

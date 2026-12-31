@@ -60,7 +60,9 @@ def parse_workload_hierarchy(leaf: str) -> dict[str, str]:
             "gpu": "unknown",
         }
     mode = parts[2]
-    gpu = parts[3] if mode == "inference" and len(parts) > 3 else "training"
+    # Training and inference are both split by device count
+    # (`<model>/<mode>/<N>gpu`); a leaf without that split reports "training".
+    gpu = parts[3] if len(parts) > 3 else "training"
     return {
         "category": parts[0],
         "model": parts[1],

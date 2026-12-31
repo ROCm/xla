@@ -1,0 +1,20 @@
+# Does not fit one DPX device. Skipped by default; run it on an SPX worker or
+# at >1 GPU with RUN_SKIPPED=1 to re-test.
+#
+# Pure resident state, and already at the smallest shape the corpus dumps: this
+# is an HF FlaxGPTJForCausalLM dump (dumpers/hf_llm_train_dump.py), not MaxText,
+# with BATCH=4 SEQ=128 hardcoded. 6B params at fp32 with adamw is ~16 bytes per
+# parameter (4 weights + 4 grads + 8 optimizer state) ~= 96 GiB before any
+# activation, so it fills the arena and then dies on a crumb. Measured on
+# Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6 --
+# resident / request:
+#   0.75 (107.99 GiB) -> 107.99 / 256 MiB    0.90 (129.59) -> 129.59 / 64 MiB
+#   0.95 (136.79 GiB) -> 135.25 / 9.38 GiB
+# It takes the whole pool at every size, so no fraction helps, and slop 80-95
+# changes nothing.
+#
+# None of the MaxText knobs reach it (wrong dumper). Making it fit would mean
+# editing hf_llm_train_dump.py for bf16 state or a stateless optimizer, which
+# changes the model rather than the measurement conditions -- a deliberate
+# decision, not a default.
+SKIP = pure fp32 weight/grad/adam state fills any pool; not a MaxText dump, so no config knob applies

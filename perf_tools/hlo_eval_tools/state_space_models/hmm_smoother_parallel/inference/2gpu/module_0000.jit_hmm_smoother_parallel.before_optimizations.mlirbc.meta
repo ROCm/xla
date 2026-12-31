@@ -1,0 +1,5 @@
+num_partitions=2
+stablehlo_target=1.13.1
+strip_debuginfo=false
+source=module_0000.jit_hmm_smoother_parallel.before_optimizations.txt
+source_sha256=05b58e6e981870a38dd88d70e96a29724690cae2a9ae754af1d5f7431da62d34

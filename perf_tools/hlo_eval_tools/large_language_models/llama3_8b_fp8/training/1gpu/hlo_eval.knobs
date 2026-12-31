@@ -1,0 +1,11 @@
+# Same story as the bf16 llama3_8b leaf: resident-bound, so only pool size
+# helps. The runner's 0.75 default is 107.99 GiB on a DPX worker (~143.99 GiB).
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA 033c5976d6.
+# The failing allocation stayed at 45.23 GiB for every pool below 0.95:
+#   0.75 (107.99 GiB) -> OOM 45.23 GiB   (also OOM with slop 85)
+#   0.90 (129.59 GiB) -> OOM 45.23 GiB   (also OOM with slop 85)
+#   0.95 (136.79 GiB) -> OK, 3187 ms
+# --xla_gpu_memory_limit_slop_factor=85 is deliberately absent: it produced a
+# byte-identical request at every fraction, so it does nothing here.
+RUNNER_ARGS = --gpu_client_mem_fraction=0.95

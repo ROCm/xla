@@ -865,6 +865,7 @@ static void print_usage(const char* prog) {
       "  --reduced-d2h-bytes N     bytes for reduced D2H [%zu]\n"
       "  --d2d-bytes N             bytes for the D2D copy; 0 = input B size [%zu]\n"
       "  --d2d-peer                D2D targets the neighbor GPU (needs >=2 GPUs) [%s]\n"
+      "  --no-d2d-peer             D2D stays on the same GPU\n"
       "  --preload-weights         copy weights A to GPU once at startup [%s]\n"
       "  --no-preload-weights      H2D weights A on every request\n"
       "  --extra-h2d-bytes N       bytes for each extra H2D copy; 0 = disabled [%zu]\n"
@@ -982,6 +983,8 @@ static ParseResult parse_args(int argc, char** argv) {
       if (!parse_size_arg(i, "--d2d-bytes", g_cfg.d2d_bytes)) return ParseResult::kError;
     } else if (arg == "--d2d-peer") {
       g_cfg.d2d_peer = true;
+    } else if (arg == "--no-d2d-peer") {
+      g_cfg.d2d_peer = false;
     } else if (arg == "--preload-weights") {
       g_cfg.preload_weights = true;
     } else if (arg == "--no-preload-weights") {
@@ -1035,7 +1038,7 @@ static ParseResult parse_args(int argc, char** argv) {
   return ParseResult::kOk;
 }
 
-int main(int argc, char** argv) {
+static int run_benchmark(int argc, char** argv) {
   const ParseResult parse_result = parse_args(argc, argv);
   if (parse_result == ParseResult::kExitSuccess) return EXIT_SUCCESS;
   if (parse_result == ParseResult::kError) return EXIT_FAILURE;
@@ -1265,3 +1268,11 @@ int main(int argc, char** argv) {
   return 0;
 }
 
+int main(int argc, char** argv) {
+  const int rc = run_benchmark(argc, argv);
+  // The HIP runtime's process teardown segfaults on HIP 7.17.26434 after a
+  // complete run. run_benchmark has released every GPU resource it owns by
+  // then, so skip it.
+  std::fflush(nullptr);
+  std::_Exit(rc);
+}
