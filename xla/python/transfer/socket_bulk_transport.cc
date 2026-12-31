@@ -78,6 +78,26 @@ uint32_t ZeroCopySendAckTable::Seal(absl::AnyInvocable<void() &&> on_done) {
   return ack_id;
 }
 
+void ZeroCopySendAckTable::SealCopied(absl::AnyInvocable<void() &&> on_done) {
+  {
+    absl::MutexLock l(mu_);
+    auto& ack = acks_.back();
+    ack.acks_count += 1 + n_acks_in_batch_;
+    if (ack.acks_count != 0) {
+      ack.on_done = std::move(on_done);
+      on_done = nullptr;
+    }
+    n_acks_in_batch_ = 0;
+    acks_.emplace_back();
+    // No send took the last id: the next batch's first send takes it.
+    ack_ids_.back() = acks_start_ + static_cast<uint32_t>(acks_.size() - 1);
+    GCTables();
+  }
+  if (on_done) {
+    std::move(on_done)();
+  }
+}
+
 void ZeroCopySendAckTable::HandleAck(uint32_t v) {
   absl::AnyInvocable<void() &&> on_done;
   {
@@ -212,19 +232,32 @@ class SendConnectionHandler : public PollEventLoop::Handler {
     no_more_messages_.store(true);
 #else
     size_t offset = 0;
+    int flags = MSG_ZEROCOPY;
     while (offset < msg.size) {
-      ssize_t send_count = send(
-          *fd_, reinterpret_cast<char*>(msg.data) + offset,
-          std::min(msg.size - offset, artificial_send_limit_), MSG_ZEROCOPY);
+      ssize_t send_count =
+          send(*fd_, reinterpret_cast<char*>(msg.data) + offset,
+               std::min(msg.size - offset, artificial_send_limit_), flags);
+      if (send_count < 0 && errno == ENOBUFS && flags == MSG_ZEROCOPY) {
+        // The kernel pins no more pages for this process (RLIMIT_MEMLOCK or
+        // net.core.optmem_max): copy the rest of the message.
+        flags = 0;
+        continue;
+      }
       if (send_count <= 0) {
         break;
       }
       offset += send_count;
       if (offset == msg.size) {
-        table_.Seal(std::move(msg.on_done));
+        if (flags == MSG_ZEROCOPY) {
+          table_.Seal(std::move(msg.on_done));
+        } else {
+          table_.SealCopied(std::move(msg.on_done));
+        }
         return ReturnToNotReadyFromSending();
       }
-      table_.Send();
+      if (flags == MSG_ZEROCOPY) {
+        table_.Send();
+      }
     }
     auto ack_id = table_.Seal(std::move(msg.on_done));
     no_more_messages_.store(true);

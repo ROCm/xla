@@ -374,5 +374,25 @@ TEST(AckTableTest, Basic) {
   EXPECT_EQ(cbs_count, 0);
 }
 
+TEST(AckTableTest, SealCopied) {
+  ZeroCopySendAckTable table;
+  std::vector<size_t> ack_list;
+  // A message copied whole is done at once and takes no ack id.
+  table.SealCopied([&ack_list]() { ack_list.push_back(0); });
+  EXPECT_EQ(ack_list.size(), 1);
+  ack_list.clear();
+  // A message whose first send was zero-copy (ack id 0) and the rest copied.
+  table.Send();
+  table.SealCopied([&ack_list]() { ack_list.push_back(1); });
+  EXPECT_EQ(ack_list.size(), 0);
+  // The next message's zero-copy send takes ack id 1.
+  table.Seal([&ack_list]() { ack_list.push_back(2); });
+  HandleAckAndExpectDone(table, 0, 1, ack_list);
+  HandleAckAndExpectDone(table, 1, 2, ack_list);
+  auto [ids_count, cbs_count] = table.GetTableSizes();
+  EXPECT_EQ(ids_count, 0);
+  EXPECT_EQ(cbs_count, 0);
+}
+
 }  // namespace
 }  // namespace aux
