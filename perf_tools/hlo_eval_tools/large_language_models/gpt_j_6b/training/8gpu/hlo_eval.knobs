@@ -1,0 +1,22 @@
+# Pinned host pool exhaustion, the same failure the 2gpu and 4gpu leaves carry
+# this knob for -- this leaf passed unknobbed until ROCm 10.1. It is **stack
+# dependent**: it fails on 10.1 and 10.2 and passes on 7.14.1 and 10.3.0rc2, so
+# 10.1/10.2 use more pinned host memory for the same transfers, and 10.3 has
+# already stopped doing so.
+#
+# Measured on Buildbarn linux_x64_multigpu_8 (MI350X, DPX/NPS2), XLA
+# 6881b76f9a, ROCm 10.2.0, stock 64 GB pool:
+#   RESOURCE_EXHAUSTED on a 32 MiB device-to-host staging buffer, with
+#   xla_gpu_host_bfc at Limit 64.00 GiB / InUse 64.00 GiB -- the pool is
+#   completely full. Device memory is fine (this model peaks under 1 GiB).
+# The 2gpu and 4gpu leaves pass on the same stack at 128.
+#
+# 96 rather than their 128 because this leaf runs at 8 devices, where 128 puts
+# the runner over the pool's 256 GiB cgroup cap and gets it SIGKILLed; 96 is
+# the value proven at 8 GPUs by the llama3_8b leaves. The knob is a cap on a
+# growing pool, so the stacks that already pass at 64 are unaffected by it --
+# one value is correct for the whole matrix, and this needs no revisit when
+# 10.1/10.2 age out.
+#
+# With the knob, on ROCm 10.2.0: PASS, 102.1 ms, iqr 0.04%.
+RUNNER_ENV = XLA_PJRT_GPU_HOST_MEMORY_LIMIT_GB=96

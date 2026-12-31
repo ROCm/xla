@@ -8,8 +8,9 @@
 # failing an 896 MiB staging allocation. The pool is simply full.
 #
 # Note this is an 8-GPU-only failure: 1gpu needs a 0.95 *device* pool (see
-# training/1gpu) and 2/4gpu pass stock. Conversely gpt_j_6b, which needs this
-# very knob at 2 and 4 GPUs, passes unknobbed at 8.
+# training/1gpu) and 2/4gpu pass stock. gpt_j_6b needs this very knob at 2 and
+# 4 GPUs; it passed unknobbed at 8 until ROCm 10.1, and now carries it there
+# too (see ../../../gpt_j_6b/training/8gpu).
 #
 # With the knob: PASS, 3421 ms, iqr 1.39%.
 #
