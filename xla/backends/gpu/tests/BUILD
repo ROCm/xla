@@ -311,8 +311,7 @@ xla_test(
 xla_test(
     name = "horizontal_fusion_test",
     srcs = ["horizontal_fusion_test.cc"],
-    backends = NVIDIA_GPU_DEFAULT_BACKENDS,
-    tags = ["cuda-only"],
+    backends = NVIDIA_GPU_DEFAULT_BACKENDS + AMD_GPU_DEFAULT_BACKENDS,
     deps = [
         ":gpu_pjrt_codegen_test",
         "//xla:error_spec",

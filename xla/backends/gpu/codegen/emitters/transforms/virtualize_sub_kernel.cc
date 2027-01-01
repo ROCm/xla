@@ -13,18 +13,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 
+#include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/strings/str_cat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "mlir/Dialect/LLVMIR/LLVMArithOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
+#include "mlir/Dialect/LLVMIR/LLVMCallOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMConstantOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMIntegerIntrinsicOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMMemoryOps.h"
@@ -32,11 +38,14 @@ limitations under the License.
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/LLVMIR/NVVMIndexSRegOps.h"
 #include "mlir/Dialect/LLVMIR/NVVMSyncOps.h"
+#include "mlir/Dialect/LLVMIR/ROCDLIndexOps.h"
+#include "mlir/Dialect/LLVMIR/ROCDLSyncOps.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -149,32 +158,70 @@ mlir::Value CreateI32Const(mlir::ImplicitLocOpBuilder& b, int64_t val) {
       b, b.getI32Type(), b.getI32IntegerAttr(static_cast<int32_t>(val)));
 }
 
+// A read of a hardware ID or dimension along `axis` (0, 1, 2 for x, y, z).
+struct HardwareRead {
+  bool is_dim;
+  int axis;
+};
+
+using HardwareReadClassifier =
+    llvm::function_ref<std::optional<HardwareRead>(mlir::Operation*)>;
+
 template <typename IdXOp, typename IdYOp, typename IdZOp, typename DimXOp,
           typename DimYOp, typename DimZOp>
-mlir::LogicalResult VirtualizeIds(mlir::LLVM::LLVMFuncOp func,
-                                  mlir::ImplicitLocOpBuilder& b, int64_t dim_x,
-                                  int64_t dim_y, int64_t dim_z,
-                                  mlir::Value linear_id) {
-  llvm::SmallVector<mlir::Operation*> x_ops;
-  llvm::SmallVector<mlir::Operation*> y_ops;
-  llvm::SmallVector<mlir::Operation*> z_ops;
-  llvm::SmallVector<mlir::Operation*> dim_x_ops;
-  llvm::SmallVector<mlir::Operation*> dim_y_ops;
-  llvm::SmallVector<mlir::Operation*> dim_z_ops;
+std::optional<HardwareRead> ClassifyNvvmRead(mlir::Operation* op) {
+  if (mlir::isa<IdXOp>(op)) return HardwareRead{false, 0};
+  if (mlir::isa<IdYOp>(op)) return HardwareRead{false, 1};
+  if (mlir::isa<IdZOp>(op)) return HardwareRead{false, 2};
+  if (mlir::isa<DimXOp>(op)) return HardwareRead{true, 0};
+  if (mlir::isa<DimYOp>(op)) return HardwareRead{true, 1};
+  if (mlir::isa<DimZOp>(op)) return HardwareRead{true, 2};
+  return std::nullopt;
+}
+
+// ROCDL has ID ops but no dimension ops: `gpu.block_dim` / `gpu.grid_dim`
+// lower to calls of `__ockl_get_local_size` / `__ockl_get_num_groups` with the
+// axis as a constant argument.
+template <typename IdXOp, typename IdYOp, typename IdZOp>
+std::optional<HardwareRead> ClassifyRocdlRead(mlir::Operation* op,
+                                              llvm::StringRef dim_callee) {
+  if (mlir::isa<IdXOp>(op)) return HardwareRead{false, 0};
+  if (mlir::isa<IdYOp>(op)) return HardwareRead{false, 1};
+  if (mlir::isa<IdZOp>(op)) return HardwareRead{false, 2};
+  auto call = mlir::dyn_cast<mlir::LLVM::CallOp>(op);
+  if (call == nullptr || call.getCallee() != dim_callee ||
+      call.getNumOperands() != 1) {
+    return std::nullopt;
+  }
+  llvm::APInt axis;
+  if (!mlir::matchPattern(call.getOperand(0), mlir::m_ConstantInt(&axis)) ||
+      axis.getZExtValue() > 2) {
+    return std::nullopt;
+  }
+  return HardwareRead{true, static_cast<int>(axis.getZExtValue())};
+}
+
+// Replaces the reads that `classify` recognizes with virtual ones: dimensions
+// with constants, IDs with `make_linear_id()` delinearized over the dims.
+mlir::LogicalResult VirtualizeIds(
+    mlir::LLVM::LLVMFuncOp func, mlir::ImplicitLocOpBuilder& b,
+    HardwareReadClassifier classify, int64_t dim_x, int64_t dim_y,
+    int64_t dim_z, bool allow_nested_id_x,
+    llvm::function_ref<mlir::Value()> make_linear_id) {
+  std::array<llvm::SmallVector<mlir::Operation*>, 3> id_ops;
+  std::array<llvm::SmallVector<mlir::Operation*>, 3> dim_ops;
   auto module = func->getParentOfType<mlir::ModuleOp>();
   mlir::WalkResult walk_res = module.walk([&](mlir::Operation* op) {
-    if (op == linear_id.getDefiningOp()) {
-      return mlir::WalkResult::advance();
-    }
-    if (!mlir::isa<IdXOp, IdYOp, IdZOp, DimXOp, DimYOp, DimZOp>(op)) {
+    std::optional<HardwareRead> read = classify(op);
+    if (!read.has_value()) {
       return mlir::WalkResult::advance();
     }
     if (op->getParentOfType<mlir::LLVM::LLVMFuncOp>() != func) {
       // Nested sub-kernels (e.g. phases of a `PhasedBlockClusterFusion`) have
-      // already been virtualized and may contain 1D `nvvm.read.ptx.sreg.tid.x`
-      // reads, which remain valid when the outer sub-kernel is also 1D in
-      // threads.
-      if (mlir::isa<mlir::NVVM::ThreadIdXOp>(op) && dim_y == 1 && dim_z == 1) {
+      // already been virtualized and may contain 1D thread ID x reads, which
+      // remain valid when the outer sub-kernel is also 1D in threads.
+      if (allow_nested_id_x && !read->is_dim && read->axis == 0 && dim_y == 1 &&
+          dim_z == 1) {
         return mlir::WalkResult::advance();
       }
       op->emitError(
@@ -182,36 +229,41 @@ mlir::LogicalResult VirtualizeIds(mlir::LLVM::LLVMFuncOp func,
           "supported in horizontal fusion.");
       return mlir::WalkResult::interrupt();
     }
-    if (mlir::isa<IdXOp>(op)) {
-      x_ops.push_back(op);
-    } else if (mlir::isa<IdYOp>(op)) {
-      y_ops.push_back(op);
-    } else if (mlir::isa<IdZOp>(op)) {
-      z_ops.push_back(op);
-    } else if (mlir::isa<DimXOp>(op)) {
-      dim_x_ops.push_back(op);
-    } else if (mlir::isa<DimYOp>(op)) {
-      dim_y_ops.push_back(op);
-    } else if (mlir::isa<DimZOp>(op)) {
-      dim_z_ops.push_back(op);
-    }
+    (read->is_dim ? dim_ops : id_ops)[read->axis].push_back(op);
     return mlir::WalkResult::advance();
   });
   if (walk_res.wasInterrupted()) {
     return mlir::failure();
   }
+  if (absl::c_all_of(id_ops, [](const auto& ops) { return ops.empty(); }) &&
+      absl::c_all_of(dim_ops, [](const auto& ops) { return ops.empty(); })) {
+    return mlir::success();
+  }
 
   mlir::Value dim_x_const = CreateI32Const(b, dim_x);
   mlir::Value dim_y_const = CreateI32Const(b, dim_y);
   mlir::Value dim_z_const = CreateI32Const(b, dim_z);
-  ReplaceAllAndErase(b, dim_x_ops, dim_x_const);
-  ReplaceAllAndErase(b, dim_y_ops, dim_y_const);
-  ReplaceAllAndErase(b, dim_z_ops, dim_z_const);
+  const int64_t dims[3] = {dim_x, dim_y, dim_z};
+  const mlir::Value dim_consts[3] = {dim_x_const, dim_y_const, dim_z_const};
+  for (int axis = 0; axis < 3; ++axis) {
+    for (mlir::Operation* op : dim_ops[axis]) {
+      // `__ockl_*` calls return i64, NVVM dimension reads i32.
+      mlir::Type type = op->getResult(0).getType();
+      mlir::Value dim_const = dim_consts[axis];
+      if (!type.isInteger(32)) {
+        dim_const = mlir::LLVM::ConstantOp::create(
+            b, type, b.getIntegerAttr(type, dims[axis]));
+      }
+      ReplaceAllAndErase(b, {op}, dim_const);
+    }
+  }
 
+  const auto& [x_ops, y_ops, z_ops] = id_ops;
   if (x_ops.empty() && y_ops.empty() && z_ops.empty()) {
     return mlir::success();
   }
 
+  mlir::Value linear_id = make_linear_id();
   mlir::Value zero = CreateI32Const(b, 0);
   int64_t total_dim = dim_x * dim_y * dim_z;
   if (total_dim <= std::numeric_limits<int32_t>::max()) {
@@ -256,10 +308,20 @@ mlir::LogicalResult RewritePartialCtaBarriers(mlir::ModuleOp module,
       barrier_ops.push_back(bar);
     }
   });
-  if (barrier_ops.empty()) {
+  bool has_rocdl_barrier = false;
+  module.walk([&](mlir::Operation* op) {
+    has_rocdl_barrier |=
+        mlir::isa<mlir::ROCDL::BarrierOp, mlir::ROCDL::SBarrierOp>(op);
+  });
+  if (barrier_ops.empty() && !has_rocdl_barrier) {
     return mlir::success();
   }
 
+  // AMDGPU `s_barrier` waits only for the waves of the workgroup that have not
+  // ended, and the backend branches waves with an empty exec mask around
+  // regions containing a barrier. Waves past `sub_threads` therefore skip the
+  // sub-kernel and end, so its barriers need no thread count, as long as it
+  // covers whole waves.
   if (warp_size > 0 && sub_threads % warp_size != 0) {
     return module.emitError(absl::StrCat(
         "Sub-kernel uses CTA barriers with ", sub_threads,
@@ -375,25 +437,53 @@ class VirtualizeSubKernelPass
       func.setArgAttrsAttr(b.getArrayAttr(new_arg_attrs));
     }
 
-    // 3. Virtualize NVVM block IDs and grid dims.
-    if (mlir::failed(
-            VirtualizeIds<mlir::NVVM::BlockIdXOp, mlir::NVVM::BlockIdYOp,
-                          mlir::NVVM::BlockIdZOp, mlir::NVVM::GridDimXOp,
-                          mlir::NVVM::GridDimYOp, mlir::NVVM::GridDimZOp>(
-                func, b, block_dim_x_, block_dim_y_, block_dim_z_,
-                rel_bid_i32))) {
+    // 3. Virtualize NVVM / ROCDL block IDs and grid dims.
+    auto rel_bid = [&] { return rel_bid_i32; };
+    if (mlir::failed(VirtualizeIds(
+            func, b,
+            ClassifyNvvmRead<mlir::NVVM::BlockIdXOp, mlir::NVVM::BlockIdYOp,
+                             mlir::NVVM::BlockIdZOp, mlir::NVVM::GridDimXOp,
+                             mlir::NVVM::GridDimYOp, mlir::NVVM::GridDimZOp>,
+            block_dim_x_, block_dim_y_, block_dim_z_,
+            /*allow_nested_id_x=*/false, rel_bid)) ||
+        mlir::failed(VirtualizeIds(
+            func, b,
+            [](mlir::Operation* op) {
+              return ClassifyRocdlRead<mlir::ROCDL::BlockIdXOp,
+                                       mlir::ROCDL::BlockIdYOp,
+                                       mlir::ROCDL::BlockIdZOp>(
+                  op, "__ockl_get_num_groups");
+            },
+            block_dim_x_, block_dim_y_, block_dim_z_,
+            /*allow_nested_id_x=*/false, rel_bid))) {
       signalPassFailure();
       return;
     }
 
-    // 4. Virtualize NVVM thread IDs and block dims.
-    mlir::Value raw_tid = mlir::NVVM::ThreadIdXOp::create(b, b.getI32Type());
-    if (mlir::failed(
-            VirtualizeIds<mlir::NVVM::ThreadIdXOp, mlir::NVVM::ThreadIdYOp,
-                          mlir::NVVM::ThreadIdZOp, mlir::NVVM::BlockDimXOp,
-                          mlir::NVVM::BlockDimYOp, mlir::NVVM::BlockDimZOp>(
-                func, b, thread_dim_x_, thread_dim_y_, thread_dim_z_,
-                raw_tid))) {
+    // 4. Virtualize NVVM / ROCDL thread IDs and block dims.
+    if (mlir::failed(VirtualizeIds(
+            func, b,
+            ClassifyNvvmRead<mlir::NVVM::ThreadIdXOp, mlir::NVVM::ThreadIdYOp,
+                             mlir::NVVM::ThreadIdZOp, mlir::NVVM::BlockDimXOp,
+                             mlir::NVVM::BlockDimYOp, mlir::NVVM::BlockDimZOp>,
+            thread_dim_x_, thread_dim_y_, thread_dim_z_,
+            /*allow_nested_id_x=*/true,
+            [&] {
+              return mlir::NVVM::ThreadIdXOp::create(b, b.getI32Type());
+            })) ||
+        mlir::failed(VirtualizeIds(
+            func, b,
+            [](mlir::Operation* op) {
+              return ClassifyRocdlRead<mlir::ROCDL::ThreadIdXOp,
+                                       mlir::ROCDL::ThreadIdYOp,
+                                       mlir::ROCDL::ThreadIdZOp>(
+                  op, "__ockl_get_local_size");
+            },
+            thread_dim_x_, thread_dim_y_, thread_dim_z_,
+            /*allow_nested_id_x=*/true,
+            [&] {
+              return mlir::ROCDL::ThreadIdXOp::create(b, b.getI32Type());
+            }))) {
       signalPassFailure();
       return;
     }
